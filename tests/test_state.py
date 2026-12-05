@@ -1,0 +1,128 @@
+"""Unit tests for chrome_cdp.state."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from chrome_cdp import state
+
+
+def test_state_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom = tmp_path / "custom-home"
+    xdg = tmp_path / "xdg-state"
+
+    monkeypatch.setenv("CHROME_CDP_HOME", str(custom))
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg))
+    assert state.state_dir() == custom
+
+    monkeypatch.delenv("CHROME_CDP_HOME")
+    assert state.state_dir() == xdg / "chrome-cdp"
+
+
+def test_state_save_load_and_permissions(tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    path = directory / "state.json"
+    record = state.State(
+        pid=1234,
+        port=9222,
+        bind="127.0.0.1",
+        endpoint="ws://127.0.0.1:9222/devtools/browser/abc",
+        user_data_dir=str(directory / "chrome-profile"),
+        log_path=str(directory / "chrome.log"),
+        chrome="/usr/bin/google-chrome",
+        headless=False,
+        extra_args=["--lang=en-US"],
+    )
+    record.save(path)
+
+    assert (directory.stat().st_mode & 0o777) == 0o700
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert state.State.load(path) == record
+
+
+def test_state_load_backward_compatible_and_corrupt(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    # Simulate an older v0.2 state file without headless/extra_args and with an extra field.
+    path.write_text(
+        json.dumps(
+            {
+                "pid": 100,
+                "port": 9222,
+                "bind": "0.0.0.0",
+                "endpoint": "ws://127.0.0.1:9222/devtools/browser/1",
+                "user_data_dir": "/tmp/p",
+                "log_path": "/tmp/chrome.log",
+                "chrome": "/usr/bin/chrome",
+                "legacy_unused": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = state.State.load(path)
+    assert loaded is not None
+    assert loaded.headless is True
+    assert loaded.extra_args == []
+    assert loaded.endpoint_url == "http://127.0.0.1:9222"
+
+    # Corrupt JSON returns None cleanly.
+    path.write_text("{not valid json", encoding="utf-8")
+    assert state.State.load(path) is None
+
+
+@pytest.mark.parametrize(
+    ("bind", "port", "expected_url"),
+    [
+        ("127.0.0.1", 9222, "http://127.0.0.1:9222"),
+        ("0.0.0.0", 9222, "http://127.0.0.1:9222"),
+        ("192.168.1.20", 9333, "http://192.168.1.20:9333"),
+        ("::1", 9222, "http://[::1]:9222"),
+        ("::", 9222, "http://[::1]:9222"),
+    ],
+)
+def test_state_endpoint_url_formats_bind(bind: str, port: int, expected_url: str) -> None:
+    record = state.State(
+        pid=1,
+        port=port,
+        bind=bind,
+        endpoint="ws://example",
+        user_data_dir="/tmp/p",
+        log_path="/tmp/l",
+        chrome="chrome",
+    )
+    assert record.endpoint_url == expected_url
+
+
+def test_locked_blocks_until_released_and_times_out(tmp_path: Path) -> None:
+    directory = tmp_path / "lockdir"
+    events: list[str] = []
+    ready = threading.Event()
+
+    def holder() -> None:
+        with state.locked(directory, timeout=2.0) as acquired:
+            assert acquired
+            events.append("holder-acquired")
+            ready.set()
+            time.sleep(0.25)
+            events.append("holder-releasing")
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert ready.wait(timeout=2.0)
+
+    # Non-blocking attempt fails immediately while held.
+    with state.locked(directory, timeout=0.0) as acquired_now:
+        assert not acquired_now
+
+    # Blocking attempt with sufficient timeout waits and acquires cleanly.
+    with state.locked(directory, timeout=2.0, poll_interval=0.02) as acquired_later:
+        assert acquired_later
+        events.append("waiter-acquired")
+
+    thread.join(timeout=2.0)
+    assert events == ["holder-acquired", "holder-releasing", "waiter-acquired"]
+    assert ((directory / "lock").stat().st_mode & 0o777) == 0o600

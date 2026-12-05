@@ -1,0 +1,245 @@
+"""Unit tests for chrome_cdp.cli."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from chrome_cdp import cli, server, state
+
+
+def _make_state(home: Path, **overrides: Any) -> state.State:
+    defaults: dict[str, Any] = {
+        "pid": 43210,
+        "port": 9222,
+        "bind": "127.0.0.1",
+        "endpoint": "ws://127.0.0.1:9222/devtools/browser/test-id",
+        "user_data_dir": str(home / "chrome-profile"),
+        "log_path": str(home / "chrome.log"),
+        "chrome": "/usr/bin/google-chrome",
+        "headless": True,
+    }
+    defaults.update(overrides)
+    return state.State(**defaults)
+
+
+def test_settings_env_and_cli_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHROME_CDP_PORT", "9333")
+    monkeypatch.setenv("CHROME_CDP_BIND", "0.0.0.0")
+    monkeypatch.setenv("CHROME_CDP_PROFILE", str(tmp_path / "env-prof"))
+    monkeypatch.setenv("CHROME_CDP_CHROME", "/opt/env-chrome")
+    monkeypatch.setenv("CHROME_CDP_ARGS", "--lang=zh-CN --window-size=1280,800")
+
+    args = cli.build_parser().parse_args(["start"])
+    settings = cli._settings(args)
+    assert settings.port == 9333
+    assert settings.bind == "0.0.0.0"
+    assert settings.profile == tmp_path / "env-prof"
+    assert settings.chrome == "/opt/env-chrome"
+    assert settings.extra == ["--lang=zh-CN", "--window-size=1280,800"]
+    assert settings.headless is True
+
+    args_override = cli.build_parser().parse_args(
+        ["start", "--port", "9444", "--bind", "::1", "--headed"]
+    )
+    over = cli._settings(args_override)
+    assert over.port == 9444
+    assert over.bind == "::1"
+    assert over.headless is False
+
+
+def test_start_reuses_and_warns_on_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home, port=9222, headless=True)
+    record.save(home / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == record.pid)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda port, bind="127.0.0.1": {
+            "Browser": "Chrome/130.0",
+            "webSocketDebuggerUrl": record.endpoint,
+        },
+    )
+
+    rc = cli.main(["start", "--headed", "--port", "9333"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "http://127.0.0.1:9222" in captured.out
+    assert "warning: reusing existing instance" in captured.err
+    assert "--headed" in captured.err
+    assert "--port 9333" in captured.err
+
+
+def test_status_json_and_url_ws(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home, bind="::1", port=9222)
+    record.save(home / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == record.pid)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda port, bind="127.0.0.1": {
+            "Browser": "Chrome/130.0",
+            "webSocketDebuggerUrl": "ws://[::1]:9222/devtools/browser/live",
+        },
+    )
+
+    assert cli.main(["status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["running"] is True
+    assert payload["url"] == "http://[::1]:9222"
+    assert payload["ws_url"] == "ws://[::1]:9222/devtools/browser/live"
+
+    assert cli.main(["url"]) == 0
+    assert capsys.readouterr().out.strip() == "http://[::1]:9222"
+
+    assert cli.main(["url", "--ws"]) == 0
+    assert capsys.readouterr().out.strip() == "ws://[::1]:9222/devtools/browser/live"
+
+
+def test_status_stopped_and_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+
+    assert cli.main(["status", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"running": False, "state": "stopped"}
+
+    record = _make_state(home)
+    record.save(home / "state.json")
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+
+    assert cli.main(["status", "--json"]) == 1
+    stale = json.loads(capsys.readouterr().out)
+    assert stale["running"] is False
+    assert stale["state"] == "stale"
+
+
+def test_stop_and_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home)
+    record.save(home / "state.json")
+
+    stopped_pids: list[int] = []
+    monkeypatch.setattr(server, "alive", lambda pid: pid == record.pid)
+    monkeypatch.setattr(server, "owns_process", lambda pid, prof: pid == record.pid)
+    monkeypatch.setattr(server, "stop", lambda pid: stopped_pids.append(pid))
+
+    assert cli.main(["stop"]) == 0
+    assert stopped_pids == [record.pid]
+    assert not (home / "state.json").exists()
+    assert capsys.readouterr().out.strip() == "stopped"
+
+    # Restart when stopped launches a fresh instance.
+    record.save(home / "state.json")
+    launched: list[int] = []
+
+    def fake_launch(
+        settings: cli.RunSettings,
+        directory: Path,
+        state_path: Path,
+        log_path: Path,
+    ) -> tuple[state.State, dict[str, str]]:
+        launched.append(settings.port)
+        fresh = _make_state(directory, pid=99999, port=settings.port, headless=settings.headless)
+        fresh.save(state_path)
+        return fresh, {"Browser": "Chrome/131.0", "webSocketDebuggerUrl": fresh.endpoint}
+
+    monkeypatch.setattr(cli, "_launch_and_record", fake_launch)
+    assert cli.main(["restart", "--port", "9555", "--headed"]) == 0
+    assert stopped_pids == [record.pid, record.pid]
+    assert launched == [9555]
+    assert "http://127.0.0.1:9555" in capsys.readouterr().out
+
+
+def test_logs_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+
+    assert cli.main(["logs"]) == 1
+    assert "no log file" in capsys.readouterr().err
+
+    home.mkdir(parents=True)
+    (home / "chrome.log").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    assert cli.main(["logs", "-n", "2"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["line2", "line3"]
+
+
+def test_build_mcp_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
+    monkeypatch.delenv("CHROME_CDP_MCP_PACKAGE", raising=False)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+
+    args = cli.build_parser().parse_args(
+        ["mcp", "--mcp-package", "chrome-devtools-mcp@1.0.0", "--", "--isolated"]
+    )
+    exe, argv = cli._build_mcp_argv(args, "http://127.0.0.1:9222")
+    assert exe == "/usr/bin/npx"
+    assert argv == [
+        "/usr/bin/npx",
+        "-y",
+        "chrome-devtools-mcp@1.0.0",
+        "--browserUrl",
+        "http://127.0.0.1:9222",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+        "--isolated",
+    ]
+
+    # Local binary bypasses npx completely.
+    local_bin = tmp_path / "chrome-devtools-mcp"
+    local_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    local_bin.chmod(0o755)
+    monkeypatch.setenv("CHROME_CDP_MCP_BIN", str(local_bin))
+    args_opt_in = cli.build_parser().parse_args(
+        ["mcp", "--usage-statistics", "--performance-crux"]
+    )
+    exe2, argv2 = cli._build_mcp_argv(args_opt_in, "http://127.0.0.1:9222")
+    assert exe2 == str(local_bin)
+    assert argv2 == [str(local_bin), "--browserUrl", "http://127.0.0.1:9222"]
+
+
+def test_doctor_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/google-chrome")
+    monkeypatch.setattr(cli, "_probe_chrome_version", lambda _p: "Google Chrome 130.0")
+    monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
+
+    assert cli.main(["doctor", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["chrome"]["ok"] is True
+    assert report["chrome"]["version"] == "Google Chrome 130.0"
+    assert report["server"]["running"] is False

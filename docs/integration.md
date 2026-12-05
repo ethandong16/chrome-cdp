@@ -1,17 +1,17 @@
-# 接入 chrome-cdp
+# Integrating chrome-cdp
 
-## 准备
+## Prerequisites
 
-客户端默认连 `http://127.0.0.1:9222`。先确认服务在运行：
+Clients connect to `http://127.0.0.1:9222` by default. Start the server first:
 
 ```bash
 chrome-cdp start
 chrome-cdp status
 ```
 
-`chrome-cdp mcp` 会自动启动浏览器；其它客户端需要自己保证服务已启动。
+`chrome-cdp mcp` starts Chrome on demand. Other clients expect the server to be running already.
 
-## Playwright（Python，同步）
+## Playwright (Python, sync)
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -25,9 +25,9 @@ with sync_playwright() as p:
     page.close()
 ```
 
-`connect_over_cdp` 复用已有浏览器。`browser.contexts[0]` 是默认 context；并发任务应各自调用 `browser.new_context()`，这样 cookie 和 localStorage 互不影响。
+`browser.contexts[0]` is the default context shared by every client. For concurrent tasks that need separate cookies and localStorage, call `browser.new_context()`.
 
-## Playwright（Python，异步）
+## Playwright (Python, async)
 
 ```python
 import asyncio
@@ -46,7 +46,7 @@ async def main():
 asyncio.run(main())
 ```
 
-## Playwright（Node）
+## Playwright (Node.js)
 
 ```js
 const { chromium } = require("playwright");
@@ -74,20 +74,11 @@ const puppeteer = require("puppeteer-core");
 })();
 ```
 
-`puppeteer-core` 只负责连接，不会另外下载浏览器。
+`puppeteer-core` connects over CDP without downloading its own Chromium binary.
 
-## MCP
+## MCP clients
 
-magpie 的 Library 里已经有一条 `chrome-cdp`，命令是 `chrome-cdp mcp`，标记为仅本机（`--local`），不会随 WebDAV、S3 或 GitHub 同步到其他电脑。
-
-```bash
-magpie library mcp show chrome-cdp
-magpie library mcp agents chrome-cdp claude,codex
-magpie library mcp off chrome-cdp
-magpie library mcp on chrome-cdp
-```
-
-其它 MCP 客户端的配置：
+Standard stdio config (Claude, Cursor, OpenCode, Codex, and similar clients):
 
 ```json
 {
@@ -100,37 +91,50 @@ magpie library mcp on chrome-cdp
 }
 ```
 
-如果客户端更愿意直接调用官方的 `chrome-devtools-mcp`：
+Forwarding extra arguments to `chrome-devtools-mcp`:
 
 ```json
 {
   "mcpServers": {
-    "chrome-devtools": {
-      "command": "npx",
-      "args": [
-        "-y", "chrome-devtools-mcp@latest",
-        "--browserUrl", "http://127.0.0.1:9222"
-      ]
+    "chrome-cdp": {
+      "command": "chrome-cdp",
+      "args": ["mcp", "--", "--viewport", "1280x800"]
     }
   }
 }
 ```
 
-两种方式的区别：`chrome-cdp mcp` 会启动缺失的浏览器，并传入 `--no-usage-statistics` 和 `--no-performance-crux`。
+Running offline with a local `chrome-devtools-mcp` binary instead of `npx`:
 
-## 远程访问
+```json
+{
+  "mcpServers": {
+    "chrome-cdp": {
+      "command": "chrome-cdp",
+      "args": ["mcp"],
+      "env": {
+        "CHROME_CDP_MCP_BIN": "/usr/local/bin/chrome-devtools-mcp"
+      }
+    }
+  }
+}
+```
 
-推荐 SSH 隧道，服务保持只绑定本机：
+## Remote access
+
+Keep `chrome-cdp` bound to `127.0.0.1` and forward the port over SSH:
 
 ```bash
 ssh -N -L 9222:127.0.0.1:9222 user@host
 ```
 
-本地客户端照常连 `http://127.0.0.1:9222`。只有在有防火墙和认证代理时才使用 `--bind 0.0.0.0`。
+Local clients then connect to `http://127.0.0.1:9222` as usual. Use `--bind 0.0.0.0` only behind a firewall and an authenticating reverse proxy.
 
-## 作为 systemd 用户服务
+## Running as a service
 
-`~/.config/systemd/user/chrome-cdp.service`：
+### Linux (systemd user service)
+
+Create `~/.config/systemd/user/chrome-cdp.service`:
 
 ```ini
 [Unit]
@@ -140,7 +144,6 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/chrome-cdp start --console
-ExecStop=%h/.local/bin/chrome-cdp stop
 Restart=on-failure
 RestartSec=3
 
@@ -148,33 +151,70 @@ RestartSec=3
 WantedBy=default.target
 ```
 
+Enable and start it:
+
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now chrome-cdp
 ```
 
-`journalctl --user -u chrome-cdp -f` 看启动器的输出；Chrome 自己的输出仍在 `~/.local/state/chrome-cdp/chrome.log`。
+When stopping the unit, `systemd` sends `SIGTERM`. `chrome-cdp start --console` catches it, stops Chrome's process group, and removes `state.json`. Launcher output goes to `journalctl --user -u chrome-cdp -f`; Chrome output is in `chrome-cdp logs -f`.
 
-## 多实例
+### macOS (`launchd` LaunchAgent)
 
-用不同的状态目录和端口隔离：
+Create `~/Library/LaunchAgents/com.chrome-cdp.server.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chrome-cdp.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOUR_USER/.local/bin/chrome-cdp</string>
+    <string>start</string>
+    <string>--console</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+</dict>
+</plist>
+```
+
+Load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.plist
+```
+
+## Multiple instances
+
+Give each instance its own `CHROME_CDP_HOME` and port:
 
 ```bash
 CHROME_CDP_HOME=~/.local/state/chrome-cdp-b chrome-cdp start --port 9223
+CHROME_CDP_HOME=~/.local/state/chrome-cdp-b chrome-cdp url
 ```
 
-每个 `CHROME_CDP_HOME` 有独立的 `state.json`、日志和 Chrome profile。
+Each `CHROME_CDP_HOME` has its own `state.json`, `lock`, `chrome.log`, and `chrome-profile/`.
 
-## 排错
+## Troubleshooting
 
-端口被占用：先 `chrome-cdp status`，再 `chrome-cdp stop`；也可以用 `ss -ltnp | grep 9222` 看是谁占着。
+Run `chrome-cdp doctor` first to check Chrome discovery, port availability, state directory permissions, and `npx`.
 
-Chrome 起不来：`start` 会打印日志末尾几行，完整日志在 `~/.local/state/chrome-cdp/chrome.log`。
+If the port is already in use, check `chrome-cdp status` and run `chrome-cdp stop`, or see what holds the socket with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 
-`Multiple targets are not supported in headless mode`：手写 Chrome 参数时用了空格分隔。Chrome 只认 `--switch=value` 这种形式。
+If Chrome fails to start, read the log with `chrome-cdp logs -n 100`.
 
-profile 被占用：同一个 `--user-data-dir` 同时只能开一个 Chrome。换一个 profile，或先关掉占用它的实例。
+If Chrome exits with `Multiple targets are not supported in headless mode`, check `CHROME_CDP_ARGS`: Chrome expects `--switch=value`, and treats a space-separated value as a second target.
 
-MCP 起不来：确认 `command -v npx` 有输出；直接运行 `chrome-cdp mcp`，原因会写在 stderr。
+If Chrome complains that the profile is in use, another Chrome process already holds that `--user-data-dir`. Pass a different `--profile` or stop the other process.
 
-沙箱报错：默认开启 Chrome 沙箱。确实需要时再临时加 `CHROME_CDP_ARGS=--no-sandbox`，这会降低隔离。
+If Chrome fails inside a container without user namespaces, set `CHROME_CDP_ARGS=--no-sandbox`. Leave the sandbox on everywhere else.

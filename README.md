@@ -1,52 +1,66 @@
 # chrome-cdp
 
-一个受管的本机 headless Chrome。启动后开放 CDP 端口，Playwright、Puppeteer 和 MCP 客户端都能连到同一个浏览器。
+Supervise a local Chrome or Chromium process over the Chrome DevTools Protocol (CDP), with a built-in stdio MCP bridge. Playwright, Puppeteer, scripts, and MCP agents share one browser process on Linux and macOS.
 
 ```bash
 chrome-cdp start
 chrome-cdp status
 ```
 
-`start` 在后台启动 Chrome，记录 pid 和日志；重复执行会复用已有实例。`stop` 结束整个进程组，不会留下孤儿子进程。
+`start` launches Chrome in the background and records its state. Concurrent `start` or `mcp` calls wait on an exclusive file lock and reuse the running browser. `stop` checks process ownership against the recorded profile before signaling the process group, so stale PIDs never touch unrelated processes and no child processes stay behind.
 
-## 安装
+The package uses only the Python 3.10+ standard library. By default it binds to `127.0.0.1`, keeps the Chrome sandbox on, sets state directory permissions to `0700` and state files to `0600`, rotates `chrome.log` at 5 MiB, and disables `chrome-devtools-mcp` telemetry and CrUX requests.
+
+## Installation
+
+You need Python 3.10+ and a local Chrome, Chromium, Brave, or Edge binary. The `mcp` subcommand also needs Node.js (`npx`) or a local `chrome-devtools-mcp` binary.
+
+With [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-cd ~/Projects/chrome-cdp
+uv tool install chrome-cdp
+```
+
+From source:
+
+```bash
+git clone https://github.com/ethandong16/chrome-cdp.git
+cd chrome-cdp
 uv tool install --editable .
 ```
 
-`chrome-cdp` 会装到 `~/.local/bin`，这个目录已在 PATH 里。开发时用 `uv run chrome-cdp ...` 即可，不必重装。
-
-运行需要本机有 Chrome 或 Chromium；`mcp` 子命令还需要 Node 和 `npx`。
-
-## 命令
+## Commands
 
 ```bash
-chrome-cdp start              # 后台启动，默认 127.0.0.1:9222
-chrome-cdp start --console    # 前台运行，Ctrl-C 停止
-chrome-cdp status             # pid、Chrome 版本、profile、日志位置
-chrome-cdp url                # 只输出 CDP 地址，方便脚本拼接
-chrome-cdp stop               # 停止 Chrome 和它的子进程
-chrome-cdp mcp                # 在 stdio 上提供 chrome-devtools-mcp
+chrome-cdp start              # Start Chrome in the background (default 127.0.0.1:9222)
+chrome-cdp start --console    # Run in the foreground; Ctrl-C or SIGTERM stops cleanly
+chrome-cdp stop               # Stop Chrome and its entire process group
+chrome-cdp restart            # Stop (if running) and start with new options
+chrome-cdp status             # Show PID, browser version, endpoints, mode, profile, log
+chrome-cdp status --json      # Emit machine-readable JSON status
+chrome-cdp url                # Print the HTTP CDP endpoint (for shell composition)
+chrome-cdp url --ws           # Print the WebSocket debugger URL
+chrome-cdp logs [-n 50] [-f]  # Inspect or follow chrome.log
+chrome-cdp doctor [--json]    # Verify Chrome, state directory, port, and MCP tooling
+chrome-cdp mcp                # Ensure Chrome is running and exec chrome-devtools-mcp on stdio
 ```
 
-| 参数 | 说明 |
-| --- | --- |
-| `--port N` | 监听端口。`0` 表示自动选一个空闲端口 |
-| `--bind ADDR` | 监听地址，默认 `127.0.0.1` |
-| `--headed` | 显示浏览器窗口，方便观察 |
-| `--profile DIR` | 复用已有的 Chrome 用户目录 |
-| `--chrome PATH` | 指定浏览器二进制 |
-| `--console` | 前台运行，`start` 专用 |
+### Run flags (`start`, `restart`, `mcp`)
 
-## 环境变量
+| Flag | Environment variable | Description |
+| --- | --- | --- |
+| `--port N` | `CHROME_CDP_PORT` | CDP port (default `9222`; `0` picks any free port) |
+| `--bind ADDR` | `CHROME_CDP_BIND` | Listen address (default `127.0.0.1`; supports IPv6) |
+| `--headed` | — | Show the browser window |
+| `--profile DIR` | `CHROME_CDP_PROFILE` | Chrome `--user-data-dir` to reuse |
+| `--chrome PATH` | `CHROME_CDP_CHROME` / `CHROME_PATH` | Browser executable path |
+| `--console` | — | Run in the foreground (`start` and `restart` only) |
+| — | `CHROME_CDP_ARGS` | Extra Chrome flags (shell-split; use `--flag=value`) |
+| — | `CHROME_CDP_HOME` | State directory (default `$XDG_STATE_HOME/chrome-cdp`) |
 
-每个参数都有对应的环境变量：`CHROME_CDP_PORT`、`CHROME_CDP_BIND`、`CHROME_CDP_PROFILE`、`CHROME_CDP_CHROME`、`CHROME_CDP_ARGS`（追加给 Chrome 的参数）、`CHROME_CDP_HOME`（状态目录）。
+## Connecting clients
 
-## 接入客户端
-
-Python 里最短的一段：
+### Playwright (Python)
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -56,38 +70,58 @@ with sync_playwright() as p:
     page = browser.contexts[0].new_page()
     page.goto("https://example.com")
     print(page.title())
+    page.close()
 ```
 
-Node、Puppeteer、MCP 和多实例的写法见 [docs/integration.md](docs/integration.md)。
+### MCP clients
 
-## 作为 MCP 服务
+Works with Claude, Codex, Cursor, OpenCode, and other stdio MCP clients:
 
-`chrome-cdp mcp` 先确认浏览器在跑（没有就启动），再把 stdio 交给 `chrome-devtools-mcp`。不发送使用统计，也不请求 CrUX 数据。
-
-它已经注册到 magpie 的 Library，名称 `chrome-cdp`，只在本机生效：
-
-```bash
-magpie library mcp show chrome-cdp
+```json
+{
+  "mcpServers": {
+    "chrome-cdp": {
+      "command": "chrome-cdp",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
-magpie 会把它写进已安装 agent 的配置，目前覆盖 12 个 agent；Qwen Code 和 Muse Code 没有加入。
+`chrome-cdp mcp` starts the browser if it is not running, then execs `chrome-devtools-mcp` against it with `--no-usage-statistics` and `--no-performance-crux`.
 
-## 安全
+Additional MCP options:
 
-CDP 没有鉴权。能访问端口的人可以控制浏览器，读取 profile 里的 cookie。默认只监听 `127.0.0.1`；需要远程使用时走 SSH 隧道，不要把端口直接暴露到公网。
+- `--mcp-package SPEC` or `CHROME_CDP_MCP_PACKAGE` overrides the pinned npm package (default `chrome-devtools-mcp@1.15.0`).
+- `CHROME_CDP_MCP_BIN` points to a local `chrome-devtools-mcp` binary so `mcp` runs offline without `npx`.
+- `--usage-statistics` and `--performance-crux` turn telemetry or CrUX lookups back on.
+- `-- <args...>` forwards extra arguments to `chrome-devtools-mcp`.
 
-## 状态文件
+Async Playwright, Node.js, Puppeteer, SSH tunnels, systemd, macOS `launchd`, and multi-instance examples are in [docs/integration.md](docs/integration.md).
 
-`~/.local/state/chrome-cdp/` 下有 `state.json`、`chrome.log` 和 `chrome-profile/`。删除这个目录等于重置。
+## State files
 
-## 开发
+State lives in `~/.local/state/chrome-cdp/` (mode `0700`):
+
+- `state.json` (`0600`): PID, port, bind address, WebSocket URL, profile, and log path.
+- `chrome.log` (`0600`): browser stdout and stderr, rotated to `chrome.log.1` at 5 MiB.
+- `chrome-profile/`: isolated Chrome user data directory.
+
+Stop the server and delete this directory to reset everything.
+
+## Security
+
+CDP has no authentication. Any process that can reach the port can drive the browser and read cookies from the profile. Keep the default `127.0.0.1` bind and use an SSH tunnel for remote access. See [SECURITY.md](SECURITY.md).
+
+## Development
 
 ```bash
 uv sync
-uv run --with pytest pytest -q tests
-uv run scripts/smoke_test.py
+uv run pytest
+uv run ruff check .
+uv run mypy
 ```
 
-## 来历
+## License
 
-最初的说明来自一段 `byoklive/byok-browser-core` 的安装命令，那个仓库在 GitHub 上不存在。项目按同样的目标重写：托管一个 headless Chrome，开放 CDP 端口。
+[MIT](LICENSE)
