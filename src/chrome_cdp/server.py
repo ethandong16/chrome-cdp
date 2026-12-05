@@ -90,7 +90,6 @@ def compose_flags(
         "--disable-extensions",
         "--disable-sync",
         "--disable-gpu",
-        "--no-sandbox",
     ]
     if headless:
         flags += ["--headless=new", "--hide-scrollbars", "--mute-audio"]
@@ -152,6 +151,21 @@ def alive(process_id: int) -> bool:
     except (FileNotFoundError, IndexError):
         return True
     return state != "Z"
+
+
+def owns_process(process_id: int, profile: str) -> bool:
+    """Whether a pid is a Chrome started with ``profile``.
+
+    Guards against killing an unrelated process that reused a stale pid.
+    """
+    try:
+        raw = Path(f"/proc/{process_id}/cmdline").read_bytes()
+    except OSError:
+        return False
+    # Chrome rewrites its command line into one space-joined argument, so
+    # compare against the NUL-stripped text rather than single argv entries.
+    text = raw.replace(b"\0", b" ").decode(errors="replace")
+    return f"--user-data-dir={profile}" in text
 
 
 def kill_group(process_id: int, sig: int) -> None:

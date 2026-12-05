@@ -1,27 +1,30 @@
-"""Command line: start / stop / status / url.
+"""Command line: start / stop / status / url / mcp.
 
-``start``  — launch headless Chrome in the background (or --console foreground)
-``stop``   — shut it down
-``status`` — show whether it is up and the endpoint to put in Playwright
-``url``    — print the endpoint only, for shell composition
+``start``  launch headless Chrome in the background (or --console foreground)
+``stop``   shut it down
+``status`` show whether it is up and the endpoint to put in Playwright
+``url``    print the endpoint only, for shell composition
+``mcp``    run chrome-devtools-mcp over this browser, on stdio
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import shlex
+import shutil
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import server, state
+from . import __version__, server, state
 
 DEFAULT_PORT = 9222
 DEFAULT_BIND = "127.0.0.1"
+MCP_PACKAGE = "chrome-devtools-mcp@latest"
 
 
 def _state_paths() -> tuple[Path, Path, Path]:
@@ -48,37 +51,31 @@ def _settings(args: argparse.Namespace) -> dict:
 # ---- start ---------------------------------------------------------------
 
 
-def cmd_start(args: argparse.Namespace) -> int:
+def _ensure_detached(settings: dict) -> state.State:
+    """Return a live server, starting one if needed.
+
+    Raises ``server.ServerError`` when Chrome cannot start. Safe to call from
+    several processes at once: the lock makes the second caller reuse the
+    first caller's server.
+    """
     directory, state_path, log_path = _state_paths()
-    settings = _settings(args)
-
     with state.locked(directory) as acquired:
+        current = state.State.load(state_path)
+        if current and current.alive() and server.endpoint_alive(current.port):
+            return current
         if not acquired:
-            current = state.State.load(state_path)
-            if current and current.alive():
-                print(f"already running (pid {current.pid}) at {current.endpoint}")
-            else:
-                print("another start is in progress", file=sys.stderr)
-                return 1
-            return 0
+            raise server.ServerError("another start is in progress")
+        if current and current.alive() and server.owns_process(
+            current.pid, current.user_data_dir
+        ):
+            # Left over from a crashed run: the pid lives but CDP does not answer.
+            server.stop(current.pid)
+            state_path.unlink(missing_ok=True)
 
-        existing = state.State.load(state_path)
-        if existing and existing.alive() and server.endpoint_alive(existing.port):
-            print(f"already running (pid {existing.pid}) at {existing.endpoint}")
-            return 0
-
-        try:
-            chrome = server.find_chrome(settings["chrome"])
-        except server.ServerError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-
-        port = settings["port"]
-        if port == 0:
-            port = server.free_port()
-        elif not server.port_available(port, settings["bind"]):
-            print(f"error: port {port} is already in use", file=sys.stderr)
-            return 1
+        chrome = server.find_chrome(settings["chrome"])
+        port = settings["port"] or server.free_port()
+        if settings["port"] and not server.port_available(port, settings["bind"]):
+            raise server.ServerError(f"port {port} is already in use")
 
         profile = settings["profile"] or directory / "chrome-profile"
         flags = server.compose_flags(
@@ -89,18 +86,12 @@ def cmd_start(args: argparse.Namespace) -> int:
             headless=settings["headless"],
             extra_args=settings["extra"],
         )
-
-        if args.console:
-            return _run_foreground(flags, settings, port, directory, state_path, log_path)
-
         pid = server.launch(flags, log_path)
         try:
             info = server.wait_ready(port, pid)
-        except server.ServerError as exc:
+        except server.ServerError:
             server.stop(pid)
-            _tail(log_path)
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
+            raise
 
         current = state.State(
             pid=pid,
@@ -112,16 +103,51 @@ def cmd_start(args: argparse.Namespace) -> int:
             chrome=chrome,
         )
         current.save(state_path)
-        print(f"listening on {current.endpoint_url}")
-        print(f"browser    {info['Browser']}")
-        return 0
+        return current
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    settings = _settings(args)
+    _, _, log_path = _state_paths()
+
+    if args.console:
+        directory, state_path, _ = _state_paths()
+        try:
+            chrome = server.find_chrome(settings["chrome"])
+            port = settings["port"] or server.free_port()
+            if settings["port"] and not server.port_available(port, settings["bind"]):
+                raise server.ServerError(f"port {port} is already in use")
+            profile = settings["profile"] or directory / "chrome-profile"
+            flags = server.compose_flags(
+                chrome=chrome,
+                port=port,
+                bind=settings["bind"],
+                user_data_dir=profile,
+                headless=settings["headless"],
+                extra_args=settings["extra"],
+            )
+        except server.ServerError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return _run_foreground(flags, settings, port, profile, state_path, log_path)
+
+    try:
+        current = _ensure_detached(settings)
+    except server.ServerError as exc:
+        _tail(log_path)
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"listening on {current.endpoint_url}")
+    info = server.endpoint_alive(current.port) or {}
+    print(f"browser    {info.get('Browser', 'unknown')}")
+    return 0
 
 
 def _run_foreground(
     flags: list[str],
     settings: dict,
     port: int,
-    directory: Path,
+    profile: Path,
     state_path: Path,
     log_path: Path,
 ) -> int:
@@ -138,7 +164,7 @@ def _run_foreground(
         port=port,
         bind=settings["bind"],
         endpoint=info["webSocketDebuggerUrl"],
-        user_data_dir=str(settings["profile"] or directory / "chrome-profile"),
+        user_data_dir=str(profile),
         log_path=str(log_path),
         chrome=flags[0],
     )
@@ -171,6 +197,34 @@ def _tail(log_path: Path, lines: int = 15) -> None:
         print(f"  {line}", file=sys.stderr)
 
 
+# ---- mcp -----------------------------------------------------------------
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """stdio MCP server: chrome-devtools-mcp attached to our Chrome."""
+    settings = _settings(args)
+    # The MCP client owns stdout; everything from the launcher goes to stderr.
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            current = _ensure_detached(settings)
+        except server.ServerError as exc:
+            print(f"chrome-cdp: {exc}", file=sys.stderr)
+            return 1
+
+    npx = shutil.which("npx")
+    if not npx:
+        print("chrome-cdp: npx not found in PATH", file=sys.stderr)
+        return 1
+    argv = [
+        npx, "-y", MCP_PACKAGE,
+        "--browserUrl", current.endpoint_url,
+        "--no-usage-statistics",
+        "--no-performance-crux",
+    ]
+    os.execv(npx, argv)
+    return 1  # unreachable
+
+
 # ---- stop / status / url -------------------------------------------------
 
 
@@ -184,7 +238,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
         if not current:
             print("not running")
             return 0
-        server.stop(current.pid)
+        if current.alive() and server.owns_process(current.pid, current.user_data_dir):
+            server.stop(current.pid)
         state_path.unlink(missing_ok=True)
         print("stopped")
         return 0
@@ -198,7 +253,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 1
     info = server.endpoint_alive(current.port)
     if not current.alive() or info is None:
-        print(f"stale state (pid {current.pid} gone) — run `chrome-cdp start`")
+        print(f"stale state (pid {current.pid} gone); run `chrome-cdp start`")
         return 1
     print(f"running     pid {current.pid}")
     print(f"browser     {info['Browser']}")
@@ -218,21 +273,25 @@ def cmd_url(args: argparse.Namespace) -> int:
 
 # ---- wiring --------------------------------------------------------------
 
+def _add_run_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--port", type=int, help=f"default {DEFAULT_PORT}, 0 = any free")
+    parser.add_argument("--bind", help=f"default {DEFAULT_BIND}")
+    parser.add_argument("--headed", action="store_true", help="show the browser window")
+    parser.add_argument("--profile", help="Chrome --user-data-dir to reuse")
+    parser.add_argument("--chrome", help="explicit browser binary")
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chrome-cdp",
         description="Headless Chrome exposed over the DevTools Protocol.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     start = sub.add_parser("start", help="launch the headless CDP server")
-    start.add_argument("--port", type=int, help=f"default {DEFAULT_PORT}, 0 = any free")
-    start.add_argument("--bind", help=f"default {DEFAULT_BIND}")
+    _add_run_flags(start)
     start.add_argument("--console", action="store_true", help="run in the foreground")
-    start.add_argument("--headed", action="store_true", help="show the browser window")
-    start.add_argument("--profile", help="Chrome --user-data-dir to reuse")
-    start.add_argument("--chrome", help="explicit browser binary")
     start.set_defaults(func=cmd_start)
 
     stop = sub.add_parser("stop", help="stop the server")
@@ -243,6 +302,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     url = sub.add_parser("url", help="print the CDP endpoint")
     url.set_defaults(func=cmd_url)
+
+    mcp = sub.add_parser("mcp", help="serve chrome-devtools-mcp on stdio")
+    _add_run_flags(mcp)
+    mcp.set_defaults(func=cmd_mcp)
     return parser
 
 

@@ -1,4 +1,4 @@
-"""Tests for server.compose_flags (pure, no browser needed)."""
+"""Tests for server flag composition (pure, no browser needed)."""
 
 from __future__ import annotations
 
@@ -41,3 +41,13 @@ def test_extra_args_come_before_the_target():
     )
     assert flags[-1] == "about:blank"
     assert flags[-2] == "--lang=en-US"
+
+
+def test_sandbox_stays_on():
+    flags = server.compose_flags(
+        chrome="chrome",
+        port=1,
+        bind="127.0.0.1",
+        user_data_dir=Path("/tmp/p"),
+    )
+    assert "--no-sandbox" not in flags
