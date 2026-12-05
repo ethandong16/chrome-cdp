@@ -97,6 +97,25 @@ def test_state_endpoint_url_formats_bind(bind: str, port: int, expected_url: str
     assert record.endpoint_url == expected_url
 
 
+def test_tighten_permissions_upgrades_legacy_files(tmp_path: Path) -> None:
+    directory = tmp_path / "legacy"
+    directory.mkdir(mode=0o755)
+    for name in ("state.json", "chrome.log"):
+        path = directory / name
+        path.write_text("x", encoding="utf-8")
+        path.chmod(0o644)
+
+    state.tighten_permissions(directory)
+
+    assert (directory / "state.json").stat().st_mode & 0o777 == 0o600
+    assert (directory / "chrome.log").stat().st_mode & 0o777 == 0o600
+
+    # Locked startup also tightens the directory it manages.
+    with state.locked(directory, timeout=0.0):
+        pass
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
 def test_locked_blocks_until_released_and_times_out(tmp_path: Path) -> None:
     directory = tmp_path / "lockdir"
     events: list[str] = []

@@ -35,6 +35,16 @@ def ensure_state_dir(directory: Path) -> Path:
     return directory
 
 
+def tighten_permissions(directory: Path) -> None:
+    """Tighten state files left world-readable by older versions."""
+    for name in ("state.json", "chrome.log", "chrome.log.1", "lock"):
+        path = directory / name
+        if not path.exists():
+            continue
+        with contextlib.suppress(OSError):
+            os.chmod(path, FILE_MODE)
+
+
 @dataclass
 class State:
     pid: int
@@ -107,6 +117,7 @@ def locked(
     - ``timeout>0`` retries until acquired or the deadline expires.
     """
     ensure_state_dir(directory)
+    tighten_permissions(directory)
     lock_path = directory / "lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, FILE_MODE)
     with contextlib.suppress(OSError):
