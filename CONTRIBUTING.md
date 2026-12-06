@@ -37,18 +37,18 @@ uv run scripts/smoke_test.py
 
 ## Releasing
 
-Push an annotated tag; CI verifies the tree, builds the wheel and sdist, and creates a GitHub Release with them attached.
+Push an annotated tag. CI runs the checks, builds the wheel and sdist, and attaches both files to a GitHub Release.
 
 ```bash
 git tag -a v0.3.0 -m "chrome-cdp 0.3.0"
 git push origin v0.3.0
 ```
 
-Publishing to PyPI is gated behind the repository variable `PYPI_PUBLISH`. It stays off until a Trusted Publisher for this repository exists on PyPI:
+Publishing to PyPI only runs when the repository variable `PYPI_PUBLISH` is `true`. Leave it unset until you add a Trusted Publisher on PyPI:
 
-1. On PyPI, open Account settings -> Publishing, add a pending publisher for project `chrome-cdp`: owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, environment `pypi`.
-2. Set the repository variable: `gh variable set PYPI_PUBLISH --body true`.
-3. Re-run the failed `pypi` job, or push the next tag.
+1. On PyPI, open Account settings -> Publishing and add a pending publisher for project `chrome-cdp` with owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, and environment `pypi`.
+2. Set the variable: `gh variable set PYPI_PUBLISH --body true`.
+3. In the Actions tab, re-run all jobs for that tag's workflow run, or push the next tag.
 
 Keep `version` in `pyproject.toml`, `src/chrome_cdp/__init__.py`, and the tag name in sync. Move the `Unreleased` entries in `CHANGELOG.md` under the new version before tagging.
 
