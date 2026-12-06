@@ -48,7 +48,7 @@ Publishing to PyPI only runs when the repository variable `PYPI_PUBLISH` is `tru
 
 1. On PyPI, open Account settings -> Publishing and add a pending publisher for project `chrome-cdp` with owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, and environment `pypi`.
 2. Set the variable: `gh variable set PYPI_PUBLISH --body true`.
-3. In the Actions tab, re-run all jobs for that tag's workflow run, or push the next tag.
+3. Publish an existing tag without moving it: `gh workflow run release.yml -f tag=v0.3.0`. Pushing the next tag works too.
 
 Keep `version` in `pyproject.toml`, `src/chrome_cdp/__init__.py`, and the tag name in sync. Move the `Unreleased` entries in `CHANGELOG.md` under the new version before tagging.
 
