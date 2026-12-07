@@ -169,10 +169,16 @@ def _address_family(bind: str) -> int:
 
 
 def port_available(port: int, bind: str = "127.0.0.1") -> bool:
-    """Return whether ``(bind, port)`` can currently be bound."""
+    """Return whether ``(bind, port)`` can currently be bound.
+
+    Uses ``SO_REUSEADDR`` (matching Chrome's own listener) so recently closed
+    ``TIME_WAIT`` connections do not trigger false "port in use" failures on
+    immediate restarts, while still returning ``False`` for active listeners.
+    """
     clean = bind.strip().strip("[]") or "127.0.0.1"
     family = _address_family(clean)
     with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((clean, port))
         except OSError:

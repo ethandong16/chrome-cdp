@@ -411,3 +411,22 @@ def test_format_duration() -> None:
     assert server.format_duration(900) == "15m"
     assert server.format_duration(3900) == "1h05m"
     assert server.format_duration(90000) == "1d1h"
+
+
+def test_port_available_handles_active_listener_and_time_wait() -> None:
+    # Active listener must still be reported as unavailable.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        assert server.port_available(port, "127.0.0.1") is False
+
+        # Establish and actively close from server side to put (127.0.0.1, port) into TIME_WAIT.
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as client:
+            conn, _ = listener.accept()
+            conn.close()
+            client.recv(1)
+
+    # Once the listener is gone, TIME_WAIT must not block reuse.
+    assert server.port_available(port, "127.0.0.1") is True
