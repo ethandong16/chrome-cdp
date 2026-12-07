@@ -390,6 +390,19 @@ def _is_hidden_ignored(raw_node: dict[str, Any]) -> bool:
     return False
 
 
+def _is_icon_glyph_only(text: str) -> bool:
+    """Return True if ``text`` consists solely of Private Use Area icon-font glyphs / whitespace."""
+    has_char = False
+    for ch in text:
+        if ch.isspace():
+            continue
+        has_char = True
+        code = ord(ch)
+        if not (0xE000 <= code <= 0xF8FF or 0xF0000 <= code <= 0xFFFFD):
+            return False
+    return has_char
+
+
 def build_snapshot_from_ax_tree(
     raw_nodes: list[dict[str, Any]],
     *,
@@ -401,6 +414,7 @@ def build_snapshot_from_ax_tree(
     max_text: int = 120,
     include_urls: bool = False,
     vision_regions: list[VisionRegion] | None = None,
+    clickable_backend_ids: set[int] | None = None,
 ) -> Snapshot:
     """Compress a raw CDP ``Accessibility.getFullAXTree`` node list into a ``Snapshot``."""
     by_id: dict[str, dict[str, Any]] = {}
@@ -428,7 +442,14 @@ def build_snapshot_from_ax_tree(
         ref_counter += 1
         return f"e{ref_counter}"
 
-    def _walk(node_id: str, depth: int, ancestor_names: tuple[str, ...]) -> None:
+    clickable_set = clickable_backend_ids or set()
+
+    def _walk(
+        node_id: str,
+        depth: int,
+        ancestor_names: tuple[str, ...],
+        inside_interactive: bool = False,
+    ) -> None:
         if node_id in visited:
             return
         visited.add(node_id)
@@ -444,7 +465,7 @@ def build_snapshot_from_ax_tree(
             if _is_hidden_ignored(raw):
                 return
             for cid in children:
-                _walk(cid, depth, ancestor_names)
+                _walk(cid, depth, ancestor_names, inside_interactive)
             return
 
         role_raw = _ax_str(raw.get("role")) or "generic"
@@ -452,7 +473,7 @@ def build_snapshot_from_ax_tree(
 
         if role_lower in ("rootwebarea", "webarea"):
             for cid in children:
-                _walk(cid, depth, ancestor_names)
+                _walk(cid, depth, ancestor_names, inside_interactive)
             return
 
         name = _ax_str(raw.get("name"))
@@ -481,9 +502,30 @@ def build_snapshot_from_ax_tree(
 
         # StaticText deduplication against ancestor labels (major token savings).
         if role_lower == "statictext":
-            if interactive_only or not name:
+            if not name:
                 return
             if any(name == anc or (len(name) >= 2 and name in anc) for anc in ancestor_names[-2:]):
+                return
+            is_pointer_clickable = (
+                not inside_interactive
+                and backend_id is not None
+                and backend_id in clickable_set
+                and len(name) <= 80
+                and not _is_icon_glyph_only(name)
+            )
+            if is_pointer_clickable:
+                result_nodes.append(
+                    SnapshotNode(
+                        ref=_next_ref(),
+                        role="clickable",
+                        name=_truncate(name, max_text * 2),
+                        depth=depth,
+                        backend_node_id=backend_id,
+                        interactive=True,
+                    )
+                )
+                return
+            if interactive_only:
                 return
             ref = _next_ref() if (all_refs and backend_id is not None) else ""
             result_nodes.append(
@@ -498,10 +540,12 @@ def build_snapshot_from_ax_tree(
             )
             return
 
+        next_inside_interactive = inside_interactive or is_interactive
+
         # Drop purely decorative / unnamed layout containers while hoisting children.
         if role_lower in HOIST_ROLES and not is_interactive:
             for cid in children:
-                _walk(cid, depth, ancestor_names)
+                _walk(cid, depth, ancestor_names, next_inside_interactive)
             return
 
         if role_lower in ("inlinetextbox", "linebreak"):
@@ -511,7 +555,7 @@ def build_snapshot_from_ax_tree(
             # In interactive-only mode, hoist all non-interactive containers cleanly.
             next_anc = (*ancestor_names, name) if name else ancestor_names
             for cid in children:
-                _walk(cid, depth, next_anc)
+                _walk(cid, depth, next_anc, next_inside_interactive)
             return
 
         # Skip unnamed structural containers with no useful state.
@@ -524,7 +568,7 @@ def build_snapshot_from_ax_tree(
             and not states
         ):
             for cid in children:
-                _walk(cid, depth, ancestor_names)
+                _walk(cid, depth, ancestor_names, next_inside_interactive)
             return
 
         # Skip unnamed empty images/SVGs.
@@ -534,7 +578,7 @@ def build_snapshot_from_ax_tree(
         # Landmarks without names only add noise; hoist their children.
         if role_lower in LANDMARK_ROLES and not name and not states and not is_interactive:
             for cid in children:
-                _walk(cid, depth, ancestor_names)
+                _walk(cid, depth, ancestor_names, next_inside_interactive)
             return
 
         normalized_role = "img" if role_lower == "image" else role_lower
@@ -567,7 +611,7 @@ def build_snapshot_from_ax_tree(
         next_anc = (*ancestor_names, name) if name else ancestor_names
         next_depth = depth + 1 if not interactive_only else 0
         for cid in children:
-            _walk(cid, next_depth, next_anc)
+            _walk(cid, next_depth, next_anc, next_inside_interactive)
 
     for root_id in roots:
         _walk(root_id, 0, ())

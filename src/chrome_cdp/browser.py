@@ -494,6 +494,46 @@ class BrowserPage:
 
         return merged
 
+    def _collect_pointer_backend_ids(self) -> set[int]:
+        """Collect ``backendNodeId``s whose computed CSS ``cursor`` is ``pointer``."""
+        try:
+            ds = self.client.send("DOMSnapshot.captureSnapshot", {"computedStyles": ["cursor"]})
+        except cdp.CDPError as exc:
+            _debug(f"DOMSnapshot.captureSnapshot skipped: {exc}")
+            return set()
+        strings = ds.get("strings")
+        if not isinstance(strings, list):
+            return set()
+        pointer_ids: set[int] = set()
+        for doc in ds.get("documents") or ():
+            if not isinstance(doc, dict):
+                continue
+            nodes = _as_dict(doc.get("nodes"))
+            layout = _as_dict(doc.get("layout"))
+            bids = nodes.get("backendNodeId")
+            n_idxs = layout.get("nodeIndex")
+            styles = layout.get("styles")
+            if not (
+                isinstance(bids, list) and isinstance(n_idxs, list) and isinstance(styles, list)
+            ):
+                continue
+            for ni, style_idxs in zip(n_idxs, styles, strict=False):
+                if (
+                    isinstance(ni, int)
+                    and 0 <= ni < len(bids)
+                    and isinstance(style_idxs, list)
+                    and style_idxs
+                ):
+                    str_idx = style_idxs[0]
+                    if (
+                        isinstance(str_idx, int)
+                        and 0 <= str_idx < len(strings)
+                        and strings[str_idx] == "pointer"
+                        and isinstance(bids[ni], int)
+                    ):
+                        pointer_ids.add(bids[ni])
+        return pointer_ids
+
     def snap(
         self,
         *,
@@ -536,6 +576,7 @@ class BrowserPage:
             raw_nodes = self._collect_full_ax_tree(max_depth=max_depth)
 
         regions = self._detect_vision_regions() if vision_hints else []
+        pointer_ids = self._collect_pointer_backend_ids()
         curr = snapshot.build_snapshot_from_ax_tree(
             raw_nodes,
             url=url,
@@ -546,6 +587,7 @@ class BrowserPage:
             max_text=max_text,
             include_urls=include_urls,
             vision_regions=regions,
+            clickable_backend_ids=pointer_ids,
         )
         curr.scope = scope
         self._preserve_som_marks(curr, latest)
@@ -593,7 +635,13 @@ class BrowserPage:
             self.enable("Accessibility")
             url, title = self.page_info()
             raw_nodes = self._collect_full_ax_tree()
-            curr = snapshot.build_snapshot_from_ax_tree(raw_nodes, url=url, title=title)
+            pointer_ids = self._collect_pointer_backend_ids()
+            curr = snapshot.build_snapshot_from_ax_tree(
+                raw_nodes,
+                url=url,
+                title=title,
+                clickable_backend_ids=pointer_ids,
+            )
             self._preserve_som_marks(curr, latest if latest is not None else baseline)
             self._save_snapshot(curr)
             if full_snap or baseline is None:

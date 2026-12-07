@@ -276,3 +276,36 @@ def test_bundled_js_helpers_load() -> None:
     injected = snapshot.build_som_inject_js(42)
     assert injected.endswith("(42)")
     assert "drawMark" in injected
+
+
+def test_pointer_cursor_non_aria_nodes_get_clickable_refs() -> None:
+    raw = [
+        _ax("1", "RootWebArea", "SPA", children=["2", "3", "4", "5"]),
+        _ax("2", "StaticText", "待办任务", backend_id=501),
+        _ax("3", "StaticText", "普通标题", backend_id=502),
+        _ax("4", "StaticText", "\ue60c", backend_id=503),
+        _ax("5", "button", "保存", backend_id=504, children=["5a"]),
+        _ax("5a", "StaticText", "确认", backend_id=505),
+    ]
+    snap = snapshot.build_snapshot_from_ax_tree(
+        raw,
+        url="https://spa.local",
+        title="SPA",
+        clickable_backend_ids={501, 503, 505},
+    )
+    text = snapshot.format_snapshot(snap)
+    assert '[e1] clickable "待办任务"' in text
+    assert '"普通标题"' in text and 'clickable "普通标题"' not in text
+    assert "\ue60c" not in text or "clickable" not in next(
+        line for line in text.splitlines() if "\ue60c" in line
+    )
+    # Text nested inside an already-interactive <button> must not receive a duplicate ref.
+    assert 'clickable "确认"' not in text
+
+    # Also included in interactive_only (-i) mode.
+    inter = snapshot.build_snapshot_from_ax_tree(
+        raw,
+        interactive_only=True,
+        clickable_backend_ids={501, 503, 505},
+    )
+    assert any(n.role == "clickable" and n.name == "待办任务" and n.ref for n in inter.nodes)
