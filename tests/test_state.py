@@ -145,3 +145,29 @@ def test_locked_blocks_until_released_and_times_out(tmp_path: Path) -> None:
     thread.join(timeout=2.0)
     assert events == ["holder-acquired", "holder-releasing", "waiter-acquired"]
     assert ((directory / "lock").stat().st_mode & 0o777) == 0o600
+
+
+def test_multi_instance_dirs_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path))
+    monkeypatch.delenv("CHROME_CDP_NAME", raising=False)
+
+    assert state.state_dir() == tmp_path
+    assert state.state_dir("default") == tmp_path
+    assert state.state_dir("work") == tmp_path / "instances" / "work"
+
+    with pytest.raises(ValueError, match="invalid name"):
+        state.validate_instance_name("../escape")
+    with pytest.raises(ValueError, match="invalid name"):
+        state.validate_instance_name("bad name")
+
+    (tmp_path / "chrome-profile").mkdir()
+    (tmp_path / "instances" / "alpha").mkdir(parents=True)
+    (tmp_path / "instances" / "beta").mkdir(parents=True)
+    assert [n for n, _ in state.list_instance_dirs()] == ["default", "alpha", "beta"]
+
+    state.set_active_target(tmp_path, "TAB-1")
+    assert state.get_active_target(tmp_path) == "TAB-1"
+    state.set_active_target(tmp_path, None)
+    assert state.get_active_target(tmp_path) is None

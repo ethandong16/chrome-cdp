@@ -1,4 +1,4 @@
-"""Persistent state and file locking for a managed CDP server."""
+"""Persistent state, multi-instance paths, and file locking for chrome-cdp."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import tempfile
 import time
 from collections.abc import Iterator
@@ -16,15 +17,60 @@ from . import server
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
+DEFAULT_INSTANCE = "default"
+
+_INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
-def state_dir() -> Path:
-    """Return ``$CHROME_CDP_HOME`` or ``$XDG_STATE_HOME/chrome-cdp``."""
+def validate_instance_name(name: str) -> str:
+    """Validate and return a safe instance name."""
+    cleaned = name.strip()
+    if not cleaned or cleaned in (".", "..") or not _INSTANCE_NAME_RE.match(cleaned):
+        raise ValueError(
+            f"invalid name {name!r}: must start with alphanumeric and contain only "
+            "letters, digits, '.', '_', '-' (max 64 chars)"
+        )
+    return cleaned
+
+
+def base_state_dir() -> Path:
+    """Return the root state directory (``$CHROME_CDP_HOME`` or XDG default)."""
     override = os.environ.get("CHROME_CDP_HOME")
     if override:
         return Path(override).expanduser()
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "chrome-cdp"
+
+
+def resolve_instance_name(name: str | None = None) -> str:
+    """Resolve the active instance name from explicit argument or ``CHROME_CDP_NAME``."""
+    raw = name if name is not None else os.environ.get("CHROME_CDP_NAME")
+    if not raw or raw.strip() == DEFAULT_INSTANCE:
+        return DEFAULT_INSTANCE
+    return validate_instance_name(raw)
+
+
+def state_dir(name: str | None = None) -> Path:
+    """Return the state directory for ``name`` (default instance uses root dir)."""
+    resolved = resolve_instance_name(name)
+    root = base_state_dir()
+    if resolved == DEFAULT_INSTANCE:
+        return root
+    return root / "instances" / resolved
+
+
+def list_instance_dirs() -> list[tuple[str, Path]]:
+    """Return ``(name, directory)`` pairs for default and all named instances."""
+    root = base_state_dir()
+    result: list[tuple[str, Path]] = []
+    if (root / "state.json").exists() or (root / "chrome-profile").exists():
+        result.append((DEFAULT_INSTANCE, root))
+    instances_root = root / "instances"
+    if instances_root.is_dir():
+        for entry in sorted(instances_root.iterdir(), key=lambda p: p.name):
+            if entry.is_dir() and _INSTANCE_NAME_RE.match(entry.name):
+                result.append((entry.name, entry))
+    return result
 
 
 def ensure_state_dir(directory: Path) -> Path:
@@ -35,14 +81,67 @@ def ensure_state_dir(directory: Path) -> Path:
     return directory
 
 
+def write_private_text(path: Path, content: str) -> None:
+    """Atomically write ``content`` to ``path`` with mode ``0600``."""
+    ensure_state_dir(path.parent)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    try:
+        os.fchmod(fd, FILE_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def tighten_permissions(directory: Path) -> None:
     """Tighten state files left world-readable by older versions."""
-    for name in ("state.json", "chrome.log", "chrome.log.1", "lock"):
+    for name in (
+        "state.json",
+        "chrome.log",
+        "chrome.log.1",
+        "supervisor.log",
+        "lock",
+        "active_target",
+    ):
         path = directory / name
         if not path.exists():
             continue
         with contextlib.suppress(OSError):
             os.chmod(path, FILE_MODE)
+
+
+def get_active_target(directory: Path) -> str | None:
+    """Return the last selected tab target ID for an instance, if any."""
+    try:
+        value = (directory / "active_target").read_text(encoding="utf-8").strip()
+        return value or None
+    except OSError:
+        return None
+
+
+def set_active_target(directory: Path, target_id: str | None) -> None:
+    """Persist or clear the remembered active tab target ID."""
+    path = directory / "active_target"
+    if not target_id:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        return
+    with contextlib.suppress(OSError):
+        write_private_text(path, f"{target_id}\n")
+
+
+def snapshot_cache_dir(directory: Path) -> Path:
+    """Return the private directory storing AX/SoM snapshot caches."""
+    return ensure_state_dir(directory / "cache")
 
 
 @dataclass
@@ -56,6 +155,17 @@ class State:
     chrome: str
     headless: bool = True
     extra_args: list[str] = field(default_factory=list)
+    name: str = DEFAULT_INSTANCE
+    started_at: float | None = None
+    supervisor_pid: int | None = None
+    restart_count: int = 0
+    gpu: bool = False
+    extensions: list[str] = field(default_factory=list)
+    proxy: str | None = None
+    viewport: str | None = None
+    user_agent: str | None = None
+    auto_restart: bool = False
+    max_memory_mb: int | None = None
 
     @property
     def probe_host(self) -> str:
@@ -81,27 +191,14 @@ class State:
             return None
 
     def save(self, path: Path) -> None:
-        ensure_state_dir(path.parent)
         payload = json.dumps(asdict(self), indent=2) + "\n"
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=path.parent,
-        )
-        try:
-            os.fchmod(fd, FILE_MODE)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_name)
-            raise
+        write_private_text(path, payload)
 
     def alive(self) -> bool:
         return server.alive(self.pid)
+
+    def supervisor_alive(self) -> bool:
+        return self.supervisor_pid is not None and server.alive(self.supervisor_pid)
 
 
 @contextlib.contextmanager
