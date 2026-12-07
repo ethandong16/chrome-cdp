@@ -5,36 +5,37 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
-- **Named multi-instance management**: `start [name]`, `--name`, `CHROME_CDP_NAME`, `ls` (PID, endpoint, mode, RSS memory, tab count, uptime), `stop --all`, and `rm <name> [--force]`.
-- **Headed login takeover**: `chrome-cdp login [url]` temporarily opens a visible window on the same profile for manual login/2FA, then resumes headless on close (`--no-resume` to leave stopped).
-- **Process supervisor**: `--console` foreground mode and detached `--supervise` daemon with crash auto-restart exponential backoff (`--auto-restart`), process-group RSS memory watchdog (`--max-memory MB`), and periodic runtime copytruncate log rotation.
-- **Tab inspection and pruning**: `tabs [ls|new|focus|close|prune]` with `--keep`, `--blank-only`, `--duplicates`, `--match`, and `--dry-run`.
-- **Explicit launch flags**: `--gpu` / `--no-gpu`, `--headless`, `--extension` (repeatable), `--proxy`, `--viewport`, `--user-agent`, and `--extra-arg`.
-- **Pure-Python CDP browser runtime (zero Node.js)**:
-  - RFC 6455 WebSocket + CDP client (`chrome_cdp.cdp`) with dialog-interrupt support (`send_or_event`).
-  - Compressed AX tree snapshots with `[eN]` refs, isolated full-tree diff baselines (so filtered `snap -i` / `--selector` calls do not bloat subsequent diffs), and incremental diffs after actions.
-  - Bundled browser JS helpers (`chrome_cdp/js/*.js`) for `<canvas>` / WebGL / complex `<svg>` / cross-origin `<iframe>` detection, temporary Set-of-Marks (`shot --som`) overlays with `[mN]`/`[cN]` clickable refs, and Markdown extraction.
-  - Core CLI commands: `open`, `snap`, `click` (with `--on-dialog accept|dismiss`), `fill` (with `--append` and `--delay-ms`), `press`, `select`, `scroll`, `wait`, `eval`, `text` (`--markdown`), `shot` (`--som`), and sequential JSON `run` batches; selectors support `>>>` Shadow DOM piercing.
-  - Native zero-Node stdio MCP server: `mcp --native` (9 tools) and `mcp --slim` (4 tools), with automatic fallback when `npx` is absent and `--devtools` to bridge `chrome-devtools-mcp`.
-- **Testing & benchmarks**: opt-in live headless Chrome E2E test suite (`CHROME_CDP_E2E=1`), CI E2E/JS-check/wheel-asset jobs, and reproducible `benchmarks/compare.py` and `benchmarks/real_sites.py`.
-- **Clickable non-ARIA refs**: `snap` now inspects `DOMSnapshot` computed `cursor: pointer` styles so clickable Vue/React `<div>`/`<span>` elements without ARIA roles receive `[eN] clickable` refs.
+- Named multi-instance management: `start [name]`, `--name`, `CHROME_CDP_NAME`, `ls` (`list`) showing PID, endpoint, mode, RSS memory, tab count, and uptime, `stop --all`, and `rm <name> [--force]`.
+- Headed login takeover: `chrome-cdp login [url]` opens a visible window on the same profile for manual login or 2FA, then resumes headless when closed (`--no-resume` leaves the instance stopped).
+- Process supervisor: `--console` foreground mode and detached `--supervise` daemon with crash auto-restart exponential backoff (`--auto-restart`), process-group RSS memory watchdog (`--max-memory MB`), and periodic copy-truncate log rotation.
+- Tab management: `tabs [ls|new|focus|close|prune]` with `--keep`, `--blank-only`, `--duplicates`, `--match`, and `--dry-run`.
+- Explicit launch flags: `--gpu` / `--no-gpu`, `--headless`, `--extension` (repeatable), `--proxy`, `--viewport`, `--user-agent`, and `--extra-arg`.
+- Pure-Python CDP browser runtime with zero Node.js dependencies:
+  - RFC 6455 WebSocket + CDP client (`chrome_cdp.cdp`) with dialog-interrupt handling (`send_or_event`).
+  - Compressed AX tree snapshots with `[eN]` refs, isolated full-tree diff baselines (so filtered `snap -i` or `--selector` calls do not overwrite the diff baseline), and incremental diffs after actions.
+  - Non-ARIA clickable refs: `snap` inspects `DOMSnapshot` computed `cursor: pointer` styles so clickable `<div>` and `<span>` elements without ARIA roles receive `[eN] clickable` refs.
+  - Bundled browser JS helpers (`chrome_cdp/js/*.js`) for `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` detection, temporary Set-of-Marks (`shot --som`) overlays with `[mN]`/`[cN]` refs, and Markdown extraction.
+  - Page CLI commands: `open`, `snap`, `click` (with `--on-dialog accept|dismiss`), `fill` (with `--append` and `--delay-ms`), `press`, `select`, `scroll`, `wait`, `eval`, `text` (`--markdown`), `shot` (`--som`), and sequential JSON `run` batches; selectors support `>>>` open Shadow DOM piercing.
+  - Native zero-Node stdio MCP server: `mcp --native` (9 tools) and `mcp --slim` (4 tools), falling back to `--native` when `npx` and `CHROME_CDP_MCP_BIN` are absent, plus `--devtools` to bridge `chrome-devtools-mcp`.
+- Opt-in live headless Chrome E2E test suite (`CHROME_CDP_E2E=1`), CI E2E/JS-check/wheel-asset jobs, and reproducible benchmark scripts `benchmarks/compare.py` and `benchmarks/real_sites.py`.
 
 ### Fixed
-- `port_available()` now sets `SO_REUSEADDR` so `TIME_WAIT` sockets after a recent disconnect no longer trigger false "port in use" failures on immediate restarts.
-- `snap()`, `_after_action()`, `text()`, `wait --text`, `vision_detect.js`, and `som_inject.js` now traverse child iframes (stitching child AX subtrees under their owning `<iframe>` and recursing into same-origin `iframe.contentDocument`).
+- `restart` and `stop` now wait for process-group exit and TCP port release before relaunching Chrome.
+- `port_available()` now sets `SO_REUSEADDR` so `TIME_WAIT` sockets after a recent disconnect do not trigger false "port in use" failures on immediate restarts.
+- `snap()`, `_after_action()`, `text()`, `wait --text`, `vision_detect.js`, and `som_inject.js` now traverse child iframes, stitching child AX subtrees under their owning `<iframe>` and recursing into same-origin `iframe.contentDocument`.
 - `open --snap` now briefly settles (up to 1.5s) when a client-side rendered SPA initially reports an empty accessibility tree after `loadEventFired`.
 - `login` now notes when session-only cookies (such as CAS SSO) expire on headless restart.
-- Local CDP HTTP probes now bypass `HTTP_PROXY` / `ALL_PROXY` via `urllib.request.ProxyHandler({})`.
+- Local CDP HTTP probes now bypass `HTTP_PROXY` and `ALL_PROXY` via `urllib.request.ProxyHandler({})`.
 - `restart` now preserves prior launch options recorded in `state.json` unless overridden on the CLI.
 - `--port 0` now passes `--remote-debugging-port=0` to Chrome and reads `<profile>/DevToolsActivePort` instead of probing a free port ahead of launch.
-- Added runtime copytruncate log rotation, backward-chunk streaming `tail_lines`, and inode/truncation-aware `logs -f`.
+- Added runtime copy-truncate log rotation, backward-chunk streaming `tail_lines`, and inode/truncation-aware `logs -f`.
 - `owns_process()` now matches `--user-data-dir=` at exact argument boundaries (supporting spaces in paths and preventing prefix collisions); reuse mismatch checks normalize paths with `Path.resolve()`.
 - `doctor` now verifies `CHROME_CDP_MCP_BIN` is executable and checks state directory permissions.
 - `stop` now distinguishes exited stale PIDs and PIDs reused by unrelated processes instead of printing `stopped`.
 - Removed hardcoded `--disable-gpu` and `--disable-extensions` flags when explicitly enabled.
 
 ### Changed
-- Split the CLI into a focused `chrome_cdp.cli` package (`common`, `lifecycle`, `supervisor`, `tabs`, `page`, `mcp_cmd`) alongside `targets`, `pipeline`, and `js/` asset files.
+- Split the CLI into a `chrome_cdp.cli` package (`common`, `lifecycle`, `supervisor`, `tabs`, `page`, `mcp_cmd`) alongside `targets`, `pipeline`, and `js/` asset files.
 
 ## [0.3.0] - 2026-12-06
 

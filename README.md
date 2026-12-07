@@ -1,19 +1,19 @@
 # chrome-cdp
 
-Run and supervise local Chrome instances over the Chrome DevTools Protocol (CDP), with a pure-Python browser CLI and stdio MCP server.
+`chrome-cdp` runs and supervises local Chrome instances over the Chrome DevTools Protocol (CDP), and provides a pure-Python browser CLI and stdio MCP server.
 
-Uses only the Python 3.10+ standard library. No Node.js, Playwright, or Pillow required.
+It uses only the Python 3.10+ standard library at runtime. Node.js, Playwright, and Pillow are not required.
 
 ```bash
 chrome-cdp start                     # Launch Chrome on 127.0.0.1:9222
 chrome-cdp open https://example.com --snap
-chrome-cdp click e1                  # Real CDP mouse input + incremental AX diff
-chrome-cdp ls                        # PID, endpoint, mode, RSS memory, tabs, uptime
+chrome-cdp click e1                  # Dispatch CDP mouse input and print AX diff
+chrome-cdp ls                        # Show PID, endpoint, mode, RSS memory, tabs, uptime
 ```
 
-## Example output
+## How snapshots and diffs work
 
-Opening a page with `--snap` prints a compressed accessibility tree with `[eN]` refs instead of raw HTML or full DevTools JSON:
+Opening a page with `--snap` prints a compressed accessibility (AX) tree with `[eN]` refs instead of raw HTML or full DevTools JSON:
 
 ```text
 @ http://127.0.0.1:37265/ | Playground
@@ -28,7 +28,7 @@ h1 "Playground Title"
 ! vision: [c1] <canvas> 322x182 @(8,195) center=(169,286) "Game Canvas"
 ```
 
-Subsequent actions print only what changed against the full-tree baseline:
+Subsequent actions print only what changed relative to the stored full-tree baseline:
 
 ```text
 $ chrome-cdp fill e1 "Alice" --stats
@@ -37,19 +37,21 @@ filled [e1] textbox "Name"
 # diff +0 -0 ~1 (77 vs 489 chars, -84%)
 ```
 
-Filtered snapshots (`snap -i`, `snap --selector`, `snap --max-depth`) update the ref map without overwriting the full diff baseline.
+Filtered snapshots (`snap -i`, `snap --selector`, `snap --max-depth`) update the ref map for targeting without overwriting the full diff baseline. When a large portion of the page changes at once (such as a full navigation), the diff falls back to printing a full snapshot.
 
-## Why use it
+Snapshots also traverse same-origin and out-of-process child iframes (stitching child AX subtrees under their parent `<iframe>` node) and inspect computed `cursor: pointer` styles so clickable non-ARIA `<div>` and `<span>` elements receive `[eN] clickable` refs.
 
-- **Share one warm browser**: keep Chrome alive across scripts, Playwright connections, and AI coding agents instead of cold-starting a new browser every run.
-- **Keep sessions logged in**: run `chrome-cdp login https://...` to temporarily open a visible window for SSO, 2FA, or CAPTCHAs, then automatically return to headless mode when you close the window.
-- **Smaller agent context**: compressed AX trees, incremental diffs after actions, sequential JSON `run` batches, and a `--slim` MCP mode with 4 tools (4,648 chars of schema).
-- **No Node.js required**: includes an RFC 6455 WebSocket + CDP client and stdio MCP server in pure Python, while still supporting upstream `chrome-devtools-mcp` via `--devtools`.
-- **Safe defaults**: binds to `127.0.0.1`, keeps the Chrome sandbox enabled, stores state under `0700`/`0600` permissions, uses blocking `flock` locks, bypasses `HTTP_PROXY`/`ALL_PROXY` for local CDP probes, and checks exact `--user-data-dir=` boundaries before signaling a PID.
+## Design goals
+
+- Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
+- Keep authenticated sessions isolated per instance. Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes.
+- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode with 4 tools.
+- Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
+- Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files, serialize state changes with blocking `flock`, bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
 
 ## Installation
 
-Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Edge binary on Linux or macOS.
+Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux or macOS.
 
 ```bash
 uv tool install chrome-cdp
@@ -63,7 +65,7 @@ cd chrome-cdp
 uv tool install --editable .
 ```
 
-## Commands
+## CLI reference
 
 ### Process lifecycle and multi-instance
 
@@ -84,34 +86,40 @@ chrome-cdp doctor [name] [--json]    # Check Chrome binary, port, state permissi
 chrome-cdp login [url] [--no-resume] # Open headed window for manual login, then resume headless
 ```
 
-Run flags (`start`, `restart`, `login`, `mcp`, `doctor`):
+`ls` also accepts the alias `list`. `rm` refuses to delete the `default` instance.
+
+### Launch flags and environment variables
+
+Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags override environment variables):
 
 | Flag | Env var | Description |
 | --- | --- | --- |
 | `--name NAME` | `CHROME_CDP_NAME` | Instance name (default `default`) |
 | `--port N` | `CHROME_CDP_PORT` | CDP port (default `9222`; `0` lets Chrome pick a free port) |
 | `--bind ADDR` | `CHROME_CDP_BIND` | Listen address (default `127.0.0.1`; supports IPv6) |
-| `--headed` / `--headless` | — | Show or hide window (`--headless` flips back on `restart`) |
+| `--headed` / `--headless` | - | Show or hide the browser window (`restart` keeps prior mode unless set) |
 | `--profile DIR` | `CHROME_CDP_PROFILE` | Chrome `--user-data-dir` path |
 | `--chrome PATH` | `CHROME_CDP_CHROME` / `CHROME_PATH` | Browser binary path |
 | `--gpu` / `--no-gpu` | `CHROME_CDP_GPU` | Explicitly enable or disable GPU acceleration |
-| `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Load unpacked extension directory (repeatable) |
+| `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Unpacked extension directory (`--extension` repeats; env var is comma-separated) |
 | `--proxy URL` | `CHROME_CDP_PROXY` | Proxy server URL (`http://...`, `socks5://...`) |
-| `--viewport WxH` | `CHROME_CDP_VIEWPORT` | Window size (e.g. `1280x800`) |
-| `--user-agent UA` | `CHROME_CDP_USER_AGENT` | Override User-Agent header |
-| `--extra-arg FLAG` | `CHROME_CDP_ARGS` | Extra Chrome flag in `--switch=value` form |
-| `--supervise` | — | Run a detached supervisor daemon |
+| `--viewport WxH` | `CHROME_CDP_VIEWPORT` | Window size (for example `1280x800`) |
+| `--user-agent UA` | `CHROME_CDP_USER_AGENT` | Override the `User-Agent` header |
+| `--extra-arg FLAG` | `CHROME_CDP_ARGS` | Extra Chrome flag in `--switch=value` form (env var is shell-split) |
+| `--supervise` | - | Run a detached supervisor daemon |
 | `--auto-restart` | `CHROME_CDP_AUTO_RESTART` | Restart Chrome with exponential backoff on crash |
-| `--max-memory MB` | `CHROME_CDP_MAX_MEMORY` | Restart Chrome after two consecutive RSS breaches over `MB` |
-| — | `CHROME_CDP_HOME` | Root state directory (default `$XDG_STATE_HOME/chrome-cdp`) |
-| — | `CHROME_CDP_LOG_MAX_BYTES` | Log rotation threshold in bytes (default `5242880`) |
-| — | `CHROME_CDP_DEBUG` | Set to `1` to log non-fatal CDP fallback notes to stderr |
+| `--max-memory MB` | `CHROME_CDP_MAX_MEMORY` | Restart Chrome after two consecutive process-group RSS checks over `MB` |
+| - | `CHROME_CDP_HOME` | Root state directory (default `$XDG_STATE_HOME/chrome-cdp`) |
+| - | `CHROME_CDP_LOG_MAX_BYTES` | Log rotation threshold in bytes (default `5242880`, `0` disables) |
+| - | `CHROME_CDP_DEBUG` | Set to `1` to print non-fatal CDP fallback diagnostics to stderr |
+| - | `CHROME_CDP_MCP_BIN` | Executable path for upstream `chrome-devtools-mcp` |
+| - | `CHROME_CDP_MCP_PACKAGE` | npm package spec for `npx` (default `chrome-devtools-mcp@1.15.0`) |
 
 ### Tabs
 
 ```bash
 chrome-cdp tabs [ls] [--all] [--json]
-chrome-cdp tabs new [url]
+chrome-cdp tabs new [url] [--json]
 chrome-cdp tabs focus <index|id|substring>
 chrome-cdp tabs close <target...>
 chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--match REGEX] [--dry-run]
@@ -119,29 +127,29 @@ chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--match REGEX] [
 
 ### Page interaction
 
-Every action dispatches real CDP mouse or keyboard input and prints an incremental diff (`--no-diff` to skip, `--full` for a full snapshot, `--stats` for size stats). Selectors support `host >>> inner` to pierce open Shadow DOM.
+Every page command accepts `--name` and `--target` (tab index, target ID prefix, or URL/title substring). Action commands dispatch real CDP mouse or keyboard input and print an incremental diff (`--no-diff` to skip, `--full` for a full snapshot, `--stats` for size stats, `--json` for structured output). Selectors support `host >>> inner` to pierce open Shadow DOM.
 
 ```bash
 chrome-cdp open https://example.com --snap       # Auto-starts Chrome if stopped
-chrome-cdp snap [-i] [--diff] [--selector CSS] [--urls] [--stats]
+chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats]
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
 chrome-cdp fill e2 "hello world" [--submit]
 chrome-cdp fill --selector "#email" "a@b.com"
-chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (types into focus)
+chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
 chrome-cdp press Control+a
 chrome-cdp select e3 --value ops                 # Or --label / --index
 chrome-cdp scroll down 600                       # Or into-view --ref e8
 chrome-cdp wait --text "Results" [--gone] [--timeout 15]
+chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
-chrome-cdp eval "document.title"
-chrome-cdp shot page.png [--som] [--full-page] [--selector CSS]
+chrome-cdp shot page.png [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]
 ```
 
-**Set-of-Marks (`shot --som`)**: `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM, `[cN]` for canvases), captures the image, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
+`snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-**Batching steps (`run`)**: execute a sequential JSON array of steps in one command (inline JSON, a `.json` file, or `-` for stdin). Attach `"save": "key"` to collect outputs:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[
@@ -152,79 +160,83 @@ chrome-cdp run '[
 ]'
 ```
 
+Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
+
 ### MCP server
 
-`chrome-cdp mcp` serves stdio JSON-RPC in three modes:
+`chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
 
 - `--native`: built-in pure-Python server with 9 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`).
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`).
-- `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`.
+- `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
-With no flag, `chrome-cdp mcp` uses `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
+With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 
-Copy-paste configurations for Claude Code, Cursor, OpenCode, and Codex, plus Playwright, Puppeteer, SSH forwarding, and systemd/launchd templates are in [docs/integration.md](docs/integration.md).
+Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [docs/integration.md](docs/integration.md).
 
-## Benchmark
+## Benchmarks
 
-Measured locally on Linux with Chrome 158 against a synthetic 30-row dashboard page using `uv run python benchmarks/compare.py`:
+### Synthetic dashboard (`benchmarks/compare.py`)
+
+Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row dashboard page using `uv run python benchmarks/compare.py`:
 
 | Payload | Chars | vs raw AX | vs full snap |
 | --- | ---: | ---: | ---: |
-| CDP `getFullAXTree` JSON | 237,814 | baseline | — |
-| Raw HTML | 12,177 | -94.9% | — |
+| CDP `getFullAXTree` JSON | 237,814 | baseline | - |
+| Raw HTML | 12,177 | -94.9% | - |
 | `snap` (full compressed) | 3,168 | -98.7% | baseline |
 | `snap -i` (interactive only) | 1,370 | -99.4% | -56.8% |
 | `fill` diff (right after `snap -i`) | 77 | -100.0% | -97.6% |
 | `click` diff (form submit) | 142 | -99.9% | -95.5% |
 
-- Cold start (`--port 0`): `184.2 ms`; warm `open`: `98.7 ms`
-- 4 sequential CLI calls vs single `run` pipeline: `804.1 ms` vs `421.6 ms`
+- Cold start (`--port 0`): `177.5 ms`; warm `open`: `92.0 ms`
+- 4 sequential CLI calls vs single `run` pipeline: `566.8 ms` vs `366.4 ms`
 - MCP schema size: `--native` 9 tools (`7,580` chars), `--slim` 4 tools (`4,648` chars)
 
-This is a small synthetic page served over loopback; real SPAs with dynamic frames or heavy updates will see smaller relative savings when most of the tree changes at once (in which case `diff` falls back to printing a full snapshot).
+This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 
-### Real public websites (`benchmarks/real_sites.py`)
+### Public websites (`benchmarks/real_sites.py`)
 
 Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`:
 
 | Site | Pass | Raw AX JSON | HTML | `snap` (vs AX) | `snap -i` | Action diff | `snap` p50 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Hacker News (page 1 → 2) | 3/3 | 636,248 | 32,903 | 11,143 (-98.2%) | 5,879 | 11,068 *(fallback)* | 29 ms |
+| Hacker News (page 1 to 2) | 3/3 | 636,248 | 32,903 | 11,143 (-98.2%) | 5,879 | 11,068 (fallback) | 29 ms |
 | Playwright TodoMVC (Unicode) | 3/3 | 15,046 | 963 | 317 (-97.9%) | 181 | 139 | 6 ms |
-| SauceDemo (login + sort + cart) | 3/3 | 96,788 | 18,563 | 2,327 (-97.6%) | 1,186 | 134 | 11 ms |
-| MDN `IntersectionObserver` | 3/3 | 1,335,623 | 73,060 | 31,717 (-97.6%) | 17,813 | 248 *(search)* | 62 ms |
+| SauceDemo (login, sort, cart) | 3/3 | 96,788 | 18,563 | 2,327 (-97.6%) | 1,186 | 134 | 11 ms |
+| MDN `IntersectionObserver` | 3/3 | 1,335,623 | 73,060 | 31,717 (-97.6%) | 17,813 | 248 (search) | 62 ms |
 | GitHub `astral-sh/ruff` Issues | 3/3 | 708,504 | 327,017 | 14,337 (-98.0%) | 7,871 | 3,487 | 55 ms |
 | Excalidraw Canvas + MDN Shadow | 3/3 | 92,359 | 61,604 | 1,902 (-97.9%) | 1,307 | 467 | 9 ms |
 
-In an end-to-end comparison with the same LLM (Gemini 4 Neon High, fresh sessions per task) across those 6 public sites, both `chrome-cdp` and `chrome-devtools-mcp` passed 6/6, while `chrome-cdp` reduced total tool output by **65.1%** (`105,121` vs `301,202` chars), wall time by **20.2%** (`405.9s` vs `508.5s`), and total API cost by **22.7%** (`$0.876` vs `$1.133`).
+`benchmarks/real_sites.py` also includes a 7th scenario checking canvas and `shot --som` detection inside the ECharts editor's blank-`src` iframe.
 
 ## Comparison and limitations
 
 | Tool | Best for | Trade-offs vs `chrome-cdp` |
 | --- | --- | --- |
-| **Playwright** | Cross-browser E2E suites, network mocking, tracing, rich assertions | Heavier install; pairs well *on top of* `chrome-cdp` via `connect_over_cdp` |
-| **`chrome-devtools-mcp`** | Full DevTools inspection (network, console, Lighthouse, performance traces) | Requires Node.js and exposes a larger tool surface; usable via `chrome-cdp mcp --devtools` |
-| **`chrome-cdp`** | Persistent supervised Chrome, low-token page interaction without Node.js | Chromium-only; no built-in network interception, closed Shadow DOM piercing, or Firefox/WebKit support |
+| Playwright | Cross-browser E2E suites, network mocking, tracing, assertions | Heavier install; connects cleanly to `chrome-cdp` via `connect_over_cdp` |
+| `chrome-devtools-mcp` | Full DevTools inspection (network, console, Lighthouse, performance traces) | Requires Node.js and exposes a larger tool schema; bridged via `chrome-cdp mcp --devtools` |
+| `chrome-cdp` | Supervised local Chrome, compact snapshots/diffs, zero-Node MCP | Chromium-only; no built-in network interception, closed Shadow DOM piercing, or Firefox/WebKit support |
 
 Known boundaries:
 
-- Not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in interactively once with `chrome-cdp login` and reuse the profile (for sites issuing session-only cookies such as CAS SSO, keep Chrome running with `chrome-cdp start --headed` instead of restarting into headless).
-- JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed by Chrome when a standalone CLI connection closes; handle them inline with `click --on-dialog accept|dismiss`.
-- Linux and macOS only (uses `flock`, process groups, and `/proc` or `ps`).
+- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. For sites that rely on session-only cookies (such as CAS SSO) that disappear when Chrome restarts into headless mode, keep Chrome running with `chrome-cdp start --headed` instead.
+- Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
+- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`).
 
-## State files
+## State files and security
 
-Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); named instances live in `~/.local/state/chrome-cdp/instances/<name>/`:
+Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); named instances live in `~/.local/state/chrome-cdp/instances/<name>/` (mode `0700`):
 
 - `state.json` (`0600`): PID, supervisor PID, port, bind address, WebSocket URL, launch flags, profile path, and log path.
-- `chrome.log` (`0600`): browser stdout/stderr, rotated to `chrome.log.1` at 5 MiB (on launch and periodically under supervision).
+- `lock` (`0600`): exclusive `flock` coordination file.
+- `active_target` (`0600`): remembered active tab target ID.
+- `chrome.log` (`0600`): browser stdout/stderr, rotated to `chrome.log.1` at 5 MiB.
 - `supervisor.log` (`0600`): supervisor crash-restart and memory watchdog log.
 - `chrome-profile/`: isolated Chrome `--user-data-dir`.
-- `cache/` (`0600`): per-tab AX/SoM ref cache (`<target>.json`) and full diff baseline (`<target>.baseline.json`).
+- `cache/` (`0700` dir, `0600` files): per-tab ref cache (`<target>.json`) and full diff baseline (`<target>.baseline.json`).
 
-## Security
-
-CDP has no authentication. Any process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH for remote hosts. See [SECURITY.md](SECURITY.md).
+CDP itself has no authentication. Any local process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH when accessing a remote host. See [SECURITY.md](SECURITY.md) for details.
 
 ## Development
 
@@ -233,7 +245,9 @@ uv sync
 uv run pytest
 uv run ruff check .
 uv run mypy
-CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v   # Live headless Chrome suite
+for f in src/chrome_cdp/js/*.js; do node --check "$f"; done
+CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v
+uv build
 ```
 
 ## License
