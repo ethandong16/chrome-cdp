@@ -2,14 +2,14 @@
 
 ## Prerequisites
 
-Clients connect to `http://127.0.0.1:9222` by default. Start the server first:
+Start the default instance (listens on `http://127.0.0.1:9222`):
 
 ```bash
 chrome-cdp start
 chrome-cdp status
 ```
 
-`chrome-cdp mcp` starts Chrome on demand. Other clients expect the server to be running already.
+`chrome-cdp open`, `chrome-cdp run`, and `chrome-cdp mcp` start Chrome automatically if it is not running. External clients (Playwright, Puppeteer) expect it to be running already.
 
 ## Playwright (Python, sync)
 
@@ -25,7 +25,7 @@ with sync_playwright() as p:
     page.close()
 ```
 
-`browser.contexts[0]` is the default context shared by every client. For concurrent tasks that need separate cookies and localStorage, call `browser.new_context()`.
+`browser.contexts[0]` shares cookies and storage across callers. Call `browser.new_context()` when you need an isolated session inside the same browser process.
 
 ## Playwright (Python, async)
 
@@ -34,7 +34,7 @@ import asyncio
 from playwright.async_api import async_playwright
 
 
-async def main():
+async def main() -> None:
     async with async_playwright() as p:
         browser = await p.chromium.connect_over_cdp("http://127.0.0.1:9222")
         page = await browser.contexts[0].new_page()
@@ -74,95 +74,113 @@ const puppeteer = require("puppeteer-core");
 })();
 ```
 
-`puppeteer-core` connects over CDP without downloading its own Chromium binary.
-
 ## MCP clients
 
-Standard stdio config (Claude, Cursor, OpenCode, Codex, and similar clients):
+`chrome-cdp mcp` supports:
+
+- `--native`: built-in pure-Python server (9 tools, no Node.js required)
+- `--slim`: built-in pure-Python server (4 tools, smallest schema footprint)
+- `--devtools`: upstream `chrome-devtools-mcp` via `npx` or `CHROME_CDP_MCP_BIN`
+
+Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) if your client does not inherit your shell `PATH`.
+
+### Claude Code / Claude Desktop / Cursor
 
 ```json
 {
   "mcpServers": {
     "chrome-cdp": {
       "command": "chrome-cdp",
-      "args": ["mcp"]
+      "args": ["mcp", "--native"]
     }
   }
 }
 ```
 
-Forwarding extra arguments to `chrome-devtools-mcp`:
+### OpenCode
 
 ```json
 {
-  "mcpServers": {
+  "mcp": {
     "chrome-cdp": {
-      "command": "chrome-cdp",
-      "args": ["mcp", "--", "--viewport", "1280x800"]
+      "type": "local",
+      "command": ["chrome-cdp", "mcp", "--slim"],
+      "enabled": true
     }
   }
 }
 ```
 
-Running offline with a local `chrome-devtools-mcp` binary instead of `npx`:
+### Codex (`~/.codex/config.toml`)
 
-```json
-{
-  "mcpServers": {
-    "chrome-cdp": {
-      "command": "chrome-cdp",
-      "args": ["mcp"],
-      "env": {
-        "CHROME_CDP_MCP_BIN": "/usr/local/bin/chrome-devtools-mcp"
-      }
-    }
-  }
-}
+```toml
+[mcp_servers.chrome-cdp]
+command = "chrome-cdp"
+args = ["mcp", "--native"]
 ```
 
-## Remote access
+To bind an MCP client to a dedicated named instance, add `"--name", "work"` to `args`.
 
-Keep `chrome-cdp` bound to `127.0.0.1` and forward the port over SSH:
+## Multiple instances
+
+Use named instances so each profile, port, log, and lock stays isolated under `~/.local/state/chrome-cdp/instances/<name>/`:
 
 ```bash
-ssh -N -L 9222:127.0.0.1:9222 user@host
+chrome-cdp start work --port 0 --auto-restart
+chrome-cdp start personal --port 0
+chrome-cdp ls
+chrome-cdp open https://example.com --name work --snap
+chrome-cdp stop --all
+chrome-cdp rm personal
 ```
 
-Local clients then connect to `http://127.0.0.1:9222` as usual. Use `--bind 0.0.0.0` only behind a firewall and an authenticating reverse proxy.
+You can also export `CHROME_CDP_NAME=work` to avoid passing `--name` on every command.
 
-## Running as a service
+## Remote Chrome over SSH
 
-### Linux (systemd user service)
+Keep Chrome bound to `127.0.0.1` on the remote host and forward the port with standard OpenSSH:
 
-Create `~/.config/systemd/user/chrome-cdp.service`:
+```bash
+# On the remote host:
+chrome-cdp start --port 9222
+
+# On your local machine:
+ssh -N -T -o ExitOnForwardFailure=yes -L 9222:127.0.0.1:9222 user@remote-host
+```
+
+Then point Playwright, Puppeteer, or `chrome-cdp` at `http://127.0.0.1:9222`.
+
+## Running as an OS service
+
+### Linux (`systemd` user unit)
+
+Save to `~/.config/systemd/user/chrome-cdp.service`:
 
 ```ini
 [Unit]
 Description=chrome-cdp headless Chrome
-After=graphical-session.target
+After=network.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/chrome-cdp start --console
+ExecStart=%h/.local/bin/chrome-cdp start --console --auto-restart --max-memory 2048
 Restart=on-failure
-RestartSec=3
+RestartSec=2
 
 [Install]
 WantedBy=default.target
 ```
 
-Enable and start it:
+Enable and start:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now chrome-cdp
+systemctl --user enable --now chrome-cdp.service
 ```
-
-When stopping the unit, `systemd` sends `SIGTERM`. `chrome-cdp start --console` catches it, stops Chrome's process group, and removes `state.json`. Launcher output goes to `journalctl --user -u chrome-cdp -f`; Chrome output is in `chrome-cdp logs -f`.
 
 ### macOS (`launchd` LaunchAgent)
 
-Create `~/Library/LaunchAgents/com.chrome-cdp.server.plist`:
+Save to `~/Library/LaunchAgents/com.chrome-cdp.server.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -176,6 +194,7 @@ Create `~/Library/LaunchAgents/com.chrome-cdp.server.plist`:
     <string>/Users/YOUR_USER/.local/bin/chrome-cdp</string>
     <string>start</string>
     <string>--console</string>
+    <string>--auto-restart</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -194,27 +213,11 @@ Load it:
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.plist
 ```
 
-## Multiple instances
-
-Give each instance its own `CHROME_CDP_HOME` and port:
-
-```bash
-CHROME_CDP_HOME=~/.local/state/chrome-cdp-b chrome-cdp start --port 9223
-CHROME_CDP_HOME=~/.local/state/chrome-cdp-b chrome-cdp url
-```
-
-Each `CHROME_CDP_HOME` has its own `state.json`, `lock`, `chrome.log`, and `chrome-profile/`.
-
 ## Troubleshooting
 
-Run `chrome-cdp doctor` first to check Chrome discovery, port availability, state directory permissions, and `npx`.
-
-If the port is already in use, check `chrome-cdp status` and run `chrome-cdp stop`, or see what holds the socket with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
-
-If Chrome fails to start, read the log with `chrome-cdp logs -n 100`.
-
-If Chrome exits with `Multiple targets are not supported in headless mode`, check `CHROME_CDP_ARGS`: Chrome expects `--switch=value`, and treats a space-separated value as a second target.
-
-If Chrome complains that the profile is in use, another Chrome process already holds that `--user-data-dir`. Pass a different `--profile` or stop the other process.
-
-If Chrome fails inside a container without user namespaces, set `CHROME_CDP_ARGS=--no-sandbox`. Leave the sandbox on everywhere else.
+- Run `chrome-cdp doctor` first to verify Chrome discovery, port availability, state directory permissions, and MCP tooling.
+- If a port is in use, check `chrome-cdp ls` or inspect the socket with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
+- If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.
+- Set `CHROME_CDP_DEBUG=1` to print non-fatal CDP fallback diagnostics to stderr.
+- If Chrome exits with `Multiple targets are not supported in headless mode`, check `CHROME_CDP_ARGS` or `--extra-arg`: Chrome expects `--switch=value`, not space-separated values.
+- If Chrome fails inside a container without kernel user namespaces, pass `--extra-arg=--no-sandbox` (or `CHROME_CDP_ARGS=--no-sandbox`). Leave the sandbox enabled everywhere else.

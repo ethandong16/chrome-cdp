@@ -1,7 +1,7 @@
 [project]
 name = "chrome-cdp"
 version = "0.3.0"
-description = "Supervised headless Chrome exposed over the DevTools Protocol and MCP"
+description = "Supervised local Chrome manager, low-token browser CLI, and zero-Node MCP server over CDP"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
