@@ -241,6 +241,11 @@ def cmd_login(args: argparse.Namespace) -> int:
             "Complete your login in the browser window, "
             "then close the window (or press Ctrl-C) to continue."
         )
+        if resume_headless:
+            print(
+                "Note: sites using session-only cookies (e.g. CAS SSO) expire on restart; "
+                "use `chrome-cdp start --headed` instead if a session must stay live."
+            )
         while not interrupted and server.alive(headed_record.pid):
             time.sleep(0.25)
     except server.ServerError as exc:

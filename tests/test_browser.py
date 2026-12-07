@@ -288,3 +288,42 @@ def test_snap_stitches_child_iframe_ax_tree(tmp_path: Path) -> None:
     assert '[e1] link "Notice 1"' in text
     node = snap_obj.find_ref("e1")
     assert isinstance(node, snapshot.SnapshotNode) and node.backend_node_id == 202
+
+
+def test_open_snap_settles_empty_csr_page(tmp_path: Path) -> None:
+    ax_calls = {"n": 0}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.navigate":
+            return {"loaderId": "L1"}
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://spa.local/", "title": "SPA"}}}
+            return {"result": {"value": []}}
+        if method == "Accessibility.getFullAXTree":
+            ax_calls["n"] += 1
+            if ax_calls["n"] == 1:
+                return {"nodes": [{"nodeId": "1", "role": {"value": "RootWebArea"}}]}
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "heading"},
+                        "name": {"value": "Hydrated"},
+                        "backendDOMNodeId": 10,
+                    },
+                ]
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.open("https://spa.local/", snap_after=True, timeout=2.0)
+    assert ax_calls["n"] >= 2
+    assert "Hydrated" in res.diff

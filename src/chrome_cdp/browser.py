@@ -879,7 +879,12 @@ class BrowserPage:
         if timed_out:
             summary += " [load timeout]"
         if snap_after:
-            _, snap_text = self.snap(interactive=interactive, stats=stats)
+            snap_obj, snap_text = self.snap(interactive=interactive, stats=stats)
+            if not snap_obj.nodes and target_url.startswith(("http://", "https://")):
+                settle_deadline = time.monotonic() + min(1.5, max(0.2, timeout))
+                while time.monotonic() < settle_deadline and not snap_obj.nodes:
+                    time.sleep(0.15)
+                    snap_obj, snap_text = self.snap(interactive=interactive, stats=stats)
             return ActionResult(
                 summary=summary, diff=snap_text, data={"url": final_url, "title": title}
             )

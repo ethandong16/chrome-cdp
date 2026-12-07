@@ -407,7 +407,9 @@ def test_login_headed_takeover_and_resume_headless(
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     assert cli.main(["login", "https://github.com/login"]) == 0
     assert launches == [(False, "https://github.com/login"), (True, "about:blank")]
-    assert "resumed headless" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "resumed headless" in out
+    assert "session-only cookies" in out
 
 
 def test_supervisor_argv_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
