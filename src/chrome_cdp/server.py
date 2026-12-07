@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, TextIO
@@ -436,6 +437,69 @@ def list_targets(
     if not isinstance(data, list):
         return []
     return [item for item in data if isinstance(item, dict)]
+
+
+def new_target(
+    port: int,
+    target_url: str = "about:blank",
+    bind: str = "127.0.0.1",
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Open a new tab via ``/json/new`` (PUT, falling back to GET for older Chrome)."""
+    base = format_http_url(probe_host(bind), port)
+    query = urllib.parse.quote(target_url, safe=":/?&=#%+-_.~")
+    url = f"{base}/json/new?{query}" if target_url else f"{base}/json/new"
+    try:
+        raw = _local_http_read(url, method="PUT", timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 405):
+            try:
+                raw = _local_http_read(url, method="GET", timeout=timeout)
+            except (urllib.error.URLError, OSError) as inner:
+                raise ServerError(f"failed to open tab: {inner}") from inner
+        else:
+            raise ServerError(f"failed to open tab: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise ServerError(f"failed to open tab: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        raise ServerError(f"invalid /json/new response: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ServerError("unexpected /json/new response payload")
+    return data
+
+
+def close_target(
+    port: int,
+    target_id: str,
+    bind: str = "127.0.0.1",
+    timeout: float = 2.0,
+) -> bool:
+    """Close a CDP target via ``/json/close/<id>``."""
+    base = format_http_url(probe_host(bind), port)
+    url = f"{base}/json/close/{urllib.parse.quote(target_id, safe='')}"
+    try:
+        _local_http_read(url, timeout=timeout)
+        return True
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def activate_target(
+    port: int,
+    target_id: str,
+    bind: str = "127.0.0.1",
+    timeout: float = 2.0,
+) -> bool:
+    """Activate (focus) a CDP target via ``/json/activate/<id>``."""
+    base = format_http_url(probe_host(bind), port)
+    url = f"{base}/json/activate/{urllib.parse.quote(target_id, safe='')}"
+    try:
+        _local_http_read(url, timeout=timeout)
+        return True
+    except (urllib.error.URLError, OSError):
+        return False
 
 
 def read_devtools_active_port(user_data_dir: Path) -> tuple[int, str] | None:

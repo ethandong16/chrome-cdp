@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from .. import __version__
-from . import common, lifecycle, mcp_cmd, supervisor
+from . import common, lifecycle, mcp_cmd, supervisor, tabs
 
 DEFAULT_PORT = common.DEFAULT_PORT
 DEFAULT_BIND = common.DEFAULT_BIND
@@ -140,6 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_run_flags(doctor_p)
     doctor_p.add_argument("--json", action="store_true", help="emit JSON output")
     doctor_p.set_defaults(func=lifecycle.cmd_doctor)
+
+    tabs.register_tabs_parser(sub)
 
     mcp_p = sub.add_parser("mcp", help="serve chrome-devtools-mcp on stdio")
     add_run_flags(mcp_p)
