@@ -232,3 +232,61 @@ def test_stop_escalates_to_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "kill_group", lambda _pid, sig: signals_sent.append(sig))
     server.stop(12345, timeout=0.05)
     assert signals_sent == [signal.SIGTERM, signal.SIGKILL]
+
+
+def test_owns_process_boundary_and_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        server,
+        "_process_cmdline",
+        lambda _pid: "/opt/chrome --user-data-dir=/tmp/prof-ab --headless=new",
+    )
+    assert not server.owns_process(1234, "/tmp/prof-a")
+    assert server.owns_process(1234, "/tmp/prof-ab")
+
+    monkeypatch.setattr(
+        server,
+        "_process_cmdline",
+        lambda _pid: "/opt/chrome --user-data-dir=/tmp/my prof --headless=new",
+    )
+    assert not server.owns_process(1234, "/tmp/my")
+    assert server.owns_process(1234, "/tmp/my prof")
+
+    monkeypatch.setattr(
+        server,
+        "_process_cmdline",
+        lambda _pid: "/opt/chrome --user-data-dir=/tmp/prof-a about:blank",
+    )
+    assert server.owns_process(1234, "/tmp/prof-a")
+
+
+def test_local_opener_bypasses_system_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.server
+    import json
+    import socketserver
+    import threading
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            raw = json.dumps({"Browser": "Chrome/Test"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    for var in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(var, "http://127.0.0.1:1")
+
+    with socketserver.TCPServer(("127.0.0.1", 0), _Handler) as httpd:
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            info = server.endpoint_alive(port, bind="127.0.0.1", timeout=2.0)
+            assert info == {"Browser": "Chrome/Test"}
+        finally:
+            httpd.shutdown()
+            thread.join(timeout=2.0)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -32,6 +33,8 @@ MACOS_APP_CANDIDATES = (
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 )
+
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class ServerError(RuntimeError):
@@ -215,6 +218,13 @@ def launch(
     return process.pid
 
 
+def _local_http_read(url: str, *, method: str = "GET", timeout: float = 2.0) -> bytes:
+    """Perform a direct HTTP request bypassing ``HTTP_PROXY`` / ``ALL_PROXY``."""
+    request = urllib.request.Request(url, method=method)
+    with _LOCAL_OPENER.open(request, timeout=timeout) as response:
+        return bytes(response.read())
+
+
 def endpoint_alive(
     port: int,
     bind: str = "127.0.0.1",
@@ -223,9 +233,9 @@ def endpoint_alive(
     """Return ``/json/version`` for a live CDP endpoint, else ``None``."""
     url = f"{format_http_url(probe_host(bind), port)}/json/version"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
-            data = json.load(response)
-            return data if isinstance(data, dict) else None
+        raw = _local_http_read(url, timeout=timeout)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else None
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
@@ -317,6 +327,27 @@ def alive(process_id: int) -> bool:
     return state_code != "Z"
 
 
+def _cmdline_has_user_data_dir(cmdline: str, profile: str) -> bool:
+    """Match ``--user-data-dir=<profile>`` at exact argument boundaries.
+
+    Avoids substring collisions such as ``/tmp/a`` matching ``/tmp/ab`` or
+    ``/tmp/a b --headless=new``, while still supporting profile paths containing spaces.
+    """
+    candidates = [profile]
+    resolved = str(Path(profile).expanduser().resolve(strict=False))
+    if resolved not in candidates:
+        candidates.append(resolved)
+
+    boundary_after = r"(?=$|\s+-|\s+(?:about|https?|file|chrome|data):|\s*$)"
+    for candidate in candidates:
+        if not candidate:
+            continue
+        pattern = rf"(?<!\S)--user-data-dir={re.escape(candidate)}{boundary_after}"
+        if re.search(pattern, cmdline):
+            return True
+    return False
+
+
 def owns_process(process_id: int, profile: str) -> bool:
     """Return whether ``process_id`` is a Chrome started with ``profile``.
 
@@ -325,7 +356,7 @@ def owns_process(process_id: int, profile: str) -> bool:
     cmdline = _process_cmdline(process_id)
     if not cmdline:
         return False
-    return f"--user-data-dir={profile}" in cmdline
+    return _cmdline_has_user_data_dir(cmdline, profile)
 
 
 def kill_group(process_id: int, sig: int) -> None:
