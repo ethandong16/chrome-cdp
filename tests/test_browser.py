@@ -1,0 +1,226 @@
+"""Unit tests for chrome_cdp.browser (coordinates, key chords, diffs, SoM cleanup)."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from chrome_cdp import browser, cdp, snapshot
+
+
+class _MockCDP:
+    def __init__(self, handler: Any) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._handler = handler
+        self._listeners: dict[str, list[Any]] = {}
+
+    def on(self, method: str, cb: Any) -> None:
+        self._listeners.setdefault(method, []).append(cb)
+
+    def send(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        payload = params or {}
+        self.calls.append((method, payload))
+        return self._handler(method, payload)
+
+    def send_or_event(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        payload = params or {}
+        self.calls.append((method, payload))
+        res = self._handler(method, payload)
+        if isinstance(res, tuple):
+            return res
+        return res, None
+
+    def poll_events(self, timeout: float = 0.0) -> list[dict[str, Any]]:
+        return []
+
+    def drain_events(self, method: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    def wait_for_event(self, method: str, **_kw: Any) -> dict[str, Any]:
+        return {"method": method, "params": {}}
+
+    def close(self) -> None:
+        pass
+
+
+def test_parse_xy_and_key_chord() -> None:
+    assert browser.parse_xy("420,310") == (420.0, 310.0)
+    assert browser.parse_xy("100x200") == (100.0, 200.0)
+    with pytest.raises(browser.BrowserError):
+        browser.parse_xy("not-a-coord")
+
+    assert browser.parse_key_chord("Control+Shift+a") == ("a", "KeyA", 65, "", 2 | 8)
+    assert browser.parse_key_chord("Enter") == ("Enter", "Enter", 13, "\r", 0)
+    assert browser.parse_key_chord("F5")[:3] == ("F5", "F5", 116)
+    with pytest.raises(browser.BrowserError):
+        browser.parse_key_chord("BogusMod+a")
+
+
+def test_shot_som_cleans_up_overlay_on_error_and_preserves_baseline(tmp_path: Path) -> None:
+    cleaned = False
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        nonlocal cleaned
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if (
+                "__chrome_cdp_som_overlay__" in expr
+                and "remove()" in expr
+                and "drawMark" not in expr
+            ):
+                cleaned = True
+                return {"result": {"type": "undefined"}}
+            if "drawMark" in expr:
+                return {
+                    "result": {
+                        "value": [
+                            {
+                                "ref": "m1",
+                                "tag": "button",
+                                "role": "button",
+                                "name": "Play",
+                                "x": 10,
+                                "y": 20,
+                                "width": 100,
+                                "height": 40,
+                                "in_shadow": False,
+                            }
+                        ]
+                    }
+                }
+            return {"result": {"value": {"url": "https://x.test", "title": "X"}}}
+        if method == "Page.captureScreenshot":
+            raise cdp.CDPCommandError(method, -32000, "capture failed")
+        return {}
+
+    mock_client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(mock_client, "T1", instance_dir=tmp_path)
+    with pytest.raises(cdp.CDPCommandError):
+        page.shot(tmp_path / "fail.png", som=True)
+    assert cleaned is True
+
+    # On a successful SoM shot with no prior snap, baseline must remain None (not empty full snap).
+    def ok_handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.captureScreenshot":
+            return {"data": base64.b64encode(b"\x89PNG").decode("ascii")}
+        return handler(method, params)
+
+    ok_client: Any = _MockCDP(ok_handler)
+    page2 = browser.BrowserPage(ok_client, "T2", instance_dir=tmp_path)
+    sres = page2.shot(som=True)
+    assert len(sres.som_marks) == 1
+    assert snapshot.load_baseline_snapshot(tmp_path, "T2") is None
+    latest = snapshot.load_cached_snapshot(tmp_path, "T2")
+    assert latest is not None and latest.find_ref("m1") is not None
+
+
+def test_snap_interactive_does_not_inflate_subsequent_action_diff(tmp_path: Path) -> None:
+    def _ax_nodes(input_val: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "nodeId": "1",
+                "role": {"value": "RootWebArea"},
+                "name": {"value": "Demo"},
+                "childIds": ["2", "3"],
+            },
+            {
+                "nodeId": "2",
+                "role": {"value": "StaticText"},
+                "name": {"value": "Static paragraph text"},
+                "backendDOMNodeId": 10,
+            },
+            {
+                "nodeId": "3",
+                "role": {"value": "textbox"},
+                "name": {"value": "Query"},
+                "value": {"value": input_val},
+                "backendDOMNodeId": 11,
+            },
+        ]
+
+    state_box = {"val": ""}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Accessibility.getFullAXTree":
+            return {"nodes": _ax_nodes(state_box["val"])}
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://demo.local", "title": "Demo"}}}
+            return {"result": {"value": []}}
+        if method == "DOM.getContentQuads":
+            return {"quads": [[0, 0, 100, 0, 100, 20, 0, 20]]}
+        if method == "Input.insertText":
+            state_box["val"] += str(params.get("text", ""))
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    # Full snap establishes baseline, then interactive snap updates only latest ref map.
+    page.snap(interactive=False, vision_hints=False)
+    # Attach a SoM mark to make sure _after_action preserves it on the same URL.
+    cached = snapshot.load_cached_snapshot(tmp_path, "T1")
+    assert cached is not None
+    cached.som_marks = [
+        snapshot.SomMark(
+            ref="m1", tag="button", role="button", name="OK", x=0, y=0, width=10, height=10
+        )
+    ]
+    snapshot.save_cached_snapshot(tmp_path, "T1", cached)
+
+    page.snap(interactive=True, vision_hints=False)
+    res = page.fill("hello", ref="e1", append=True, diff=True, wait_after=0.0)
+
+    # Static text must NOT be emitted as a spurious '+' addition!
+    assert "Static paragraph text" not in res.diff
+    assert 'val="hello"' in res.diff
+    after = snapshot.load_cached_snapshot(tmp_path, "T1")
+    assert after is not None and after.find_ref("m1") is not None
+
+
+def test_click_on_dialog_and_fill_append_focused(tmp_path: Path) -> None:
+    dialog_handled: list[dict[str, Any]] = []
+    inserted: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mousePressed":
+            return None, {
+                "method": "Page.javascriptDialogOpening",
+                "params": {"type": "confirm", "message": "Sure?"},
+            }
+        if method == "Page.handleJavaScriptDialog":
+            dialog_handled.append(params)
+            return {}
+        if method == "Input.insertText":
+            inserted.append(str(params.get("text", "")))
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.click(xy=(50.0, 60.0), on_dialog="accept", diff=False, wait_after=0.0)
+    assert dialog_handled == [{"accept": True}]
+    assert "[accepted]" in res.format_text()
+
+    # fill(..., append=True) without a target types directly into focused element.
+    res_type = page.fill("ab", append=True, delay_ms=1, diff=False, wait_after=0.0)
+    assert inserted == ["a", "b"]
+    assert "focused element" in res_type.summary
+
+    with pytest.raises(browser.BrowserError, match="fill requires"):
+        page.fill("x", diff=False)

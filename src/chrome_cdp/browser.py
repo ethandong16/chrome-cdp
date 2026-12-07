@@ -1,0 +1,1370 @@
+"""CDP page operations with real mouse/keyboard input and incremental AX diffs."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import cdp, server, snapshot, state, targets
+
+_DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
+_BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
+
+# Canonical lowercase key name -> (key, code, windowsVirtualKeyCode, text)
+_SPECIAL_KEYS: dict[str, tuple[str, str, int, str]] = {
+    "enter": ("Enter", "Enter", 13, "\r"),
+    "return": ("Enter", "Enter", 13, "\r"),
+    "tab": ("Tab", "Tab", 9, ""),
+    "escape": ("Escape", "Escape", 27, ""),
+    "esc": ("Escape", "Escape", 27, ""),
+    "backspace": ("Backspace", "Backspace", 8, ""),
+    "delete": ("Delete", "Delete", 46, ""),
+    "del": ("Delete", "Delete", 46, ""),
+    "insert": ("Insert", "Insert", 45, ""),
+    "space": (" ", "Space", 32, " "),
+    " ": (" ", "Space", 32, " "),
+    "arrowup": ("ArrowUp", "ArrowUp", 38, ""),
+    "up": ("ArrowUp", "ArrowUp", 38, ""),
+    "arrowdown": ("ArrowDown", "ArrowDown", 40, ""),
+    "down": ("ArrowDown", "ArrowDown", 40, ""),
+    "arrowleft": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "left": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "arrowright": ("ArrowRight", "ArrowRight", 39, ""),
+    "right": ("ArrowRight", "ArrowRight", 39, ""),
+    "home": ("Home", "Home", 36, ""),
+    "end": ("End", "End", 35, ""),
+    "pageup": ("PageUp", "PageUp", 33, ""),
+    "pagedown": ("PageDown", "PageDown", 34, ""),
+    "capslock": ("CapsLock", "CapsLock", 20, ""),
+    "contextmenu": ("ContextMenu", "ContextMenu", 93, ""),
+}
+for _fn in range(1, 13):
+    _SPECIAL_KEYS[f"f{_fn}"] = (f"F{_fn}", f"F{_fn}", 111 + _fn, "")
+
+_MODIFIER_BITS = {
+    "alt": 1,
+    "option": 1,
+    "control": 2,
+    "ctrl": 2,
+    "meta": 4,
+    "cmd": 4,
+    "command": 4,
+    "super": 4,
+    "shift": 8,
+}
+
+
+class BrowserError(targets.TargetError):
+    """Raised when a high-level browser action fails."""
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _debug(msg: str) -> None:
+    if os.environ.get("CHROME_CDP_DEBUG"):
+        print(f"[chrome-cdp debug] {msg}", file=sys.stderr)
+
+
+def parse_xy(spec: str) -> tuple[float, float]:
+    """Parse an ``X,Y`` or ``XxY`` coordinate string."""
+    parts = [p.strip() for p in spec.replace("x", ",").replace("X", ",").split(",")]
+    if len(parts) != 2:
+        raise BrowserError(f"invalid coordinates {spec!r}: expected X,Y (e.g. 420,310)")
+    try:
+        return float(parts[0]), float(parts[1])
+    except ValueError as exc:
+        raise BrowserError(f"invalid coordinates {spec!r}: expected numbers") from exc
+
+
+def parse_key_chord(spec: str) -> tuple[str, str, int, str, int]:
+    """Parse a key chord like ``Control+Shift+a`` or ``Enter`` into CDP key fields."""
+    raw = spec.strip()
+    if not raw:
+        raise BrowserError("key specification cannot be empty")
+    tokens = [raw] if raw == "+" else [t.strip() for t in raw.split("+") if t.strip()]
+    if not tokens:
+        raise BrowserError(f"invalid key chord {spec!r}")
+
+    modifiers = 0
+    for mod in tokens[:-1]:
+        bit = _MODIFIER_BITS.get(mod.lower())
+        if bit is None:
+            raise BrowserError(f"unknown key modifier {mod!r} in {spec!r}")
+        modifiers |= bit
+
+    main = tokens[-1]
+    special = _SPECIAL_KEYS.get(main.lower())
+    if special is not None:
+        key, code, vk, text = special
+        if modifiers & (1 | 2 | 4):
+            text = ""
+        return key, code, vk, text, modifiers
+
+    if len(main) == 1:
+        upper = main.upper()
+        if "A" <= upper <= "Z":
+            if main.isupper():
+                modifiers |= 8
+            vk = ord(upper)
+            code = f"Key{upper}"
+        elif "0" <= main <= "9":
+            vk = ord(main)
+            code = f"Digit{main}"
+        else:
+            vk = ord(main)
+            code = ""
+        text = "" if (modifiers & (1 | 2 | 4)) else main
+        return main, code, vk, text, modifiers
+
+    return main, main, 0, "", modifiers
+
+
+@dataclass
+class ActionResult:
+    summary: str
+    diff: str = ""
+    dialog: dict[str, Any] | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
+
+    def format_text(self) -> str:
+        parts = [self.summary]
+        if self.dialog:
+            dtype = self.dialog.get("type", "alert")
+            dmsg = self.dialog.get("message", "")
+            handled = self.dialog.get("_handled")
+            if handled:
+                parts.append(f"! dialog ({dtype}): {dmsg!r} [{handled}]")
+            else:
+                parts.append(
+                    f"! dialog ({dtype}): {dmsg!r} — re-run with --on-dialog accept|dismiss"
+                )
+        if self.diff:
+            parts.append(self.diff)
+        return "\n".join(parts)
+
+
+@dataclass
+class ShotResult:
+    data: bytes
+    fmt: str
+    path: Path | None = None
+    som_marks: list[snapshot.SomMark] = field(default_factory=list)
+
+    @property
+    def base64_data(self) -> str:
+        return base64.b64encode(self.data).decode("ascii")
+
+    @property
+    def mime_type(self) -> str:
+        return f"image/{self.fmt}"
+
+    def format_legend(self) -> str:
+        if not self.som_marks:
+            return ""
+        lines: list[str] = []
+        for mark in self.som_marks:
+            cx, cy = mark.center
+            label = f' "{mark.name[:50]}"' if mark.name else ""
+            shadow = " [shadow]" if mark.in_shadow else ""
+            role = mark.role or mark.tag
+            lines.append(f"[{mark.ref}] {role}{label}{shadow} @({int(cx)},{int(cy)})")
+        return "\n".join(lines)
+
+
+class BrowserPage:
+    """High-level CDP handle bound to a single Chrome page target."""
+
+    def __init__(
+        self,
+        client: cdp.CDPClient,
+        target_id: str,
+        *,
+        instance_dir: Path | None = None,
+        port: int = 9222,
+        bind: str = "127.0.0.1",
+    ) -> None:
+        self.client = client
+        self.target_id = target_id
+        self.instance_dir = instance_dir
+        self.port = port
+        self.bind = bind
+        self._enabled_domains: set[str] = set()
+        self._last_dialog: dict[str, Any] | None = None
+        self.client.on("Page.javascriptDialogOpening", self._on_dialog)
+
+    def _on_dialog(self, event: dict[str, Any]) -> None:
+        params = event.get("params")
+        self._last_dialog = params if isinstance(params, dict) else {}
+
+    @classmethod
+    def connect(
+        cls,
+        port: int,
+        bind: str = "127.0.0.1",
+        *,
+        target_spec: str | None = None,
+        instance_dir: Path | None = None,
+        new_tab: bool = False,
+        timeout: float = 15.0,
+    ) -> BrowserPage:
+        """Connect to a page target over WebSocket."""
+        if new_tab:
+            target = server.new_target(port, "about:blank", bind=bind, timeout=timeout)
+        else:
+            target = targets.resolve_target(
+                port,
+                bind=bind,
+                target_spec=target_spec,
+                instance_dir=instance_dir,
+                create_if_empty=True,
+            )
+        target_id = str(target.get("id", ""))
+        raw_ws = str(target.get("webSocketDebuggerUrl", ""))
+        if not raw_ws:
+            raise BrowserError(
+                f"target {target_id[:8] or '?'} has no webSocketDebuggerUrl "
+                "(another DevTools client may hold exclusive access)"
+            )
+        ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+        client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+        if instance_dir is not None and target_id:
+            state.set_active_target(instance_dir, target_id)
+        return cls(client, target_id, instance_dir=instance_dir, port=port, bind=bind)
+
+    def close(self) -> None:
+        self.client.close()
+
+    def __enter__(self) -> BrowserPage:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def enable(self, domain: str) -> None:
+        if domain not in self._enabled_domains:
+            self.client.send(f"{domain}.enable")
+            self._enabled_domains.add(domain)
+
+    def _load_latest_snapshot(self) -> snapshot.Snapshot | None:
+        if self.instance_dir is None:
+            return None
+        return snapshot.load_cached_snapshot(self.instance_dir, self.target_id)
+
+    def _load_baseline_snapshot(self) -> snapshot.Snapshot | None:
+        if self.instance_dir is None:
+            return None
+        return snapshot.load_baseline_snapshot(self.instance_dir, self.target_id)
+
+    def _save_snapshot(self, snap: snapshot.Snapshot) -> None:
+        if self.instance_dir is None:
+            return
+        snapshot.save_cached_snapshot(self.instance_dir, self.target_id, snap)
+
+    def _preserve_som_marks(
+        self, curr: snapshot.Snapshot, previous: snapshot.Snapshot | None
+    ) -> None:
+        if previous is not None and previous.url == curr.url and previous.som_marks:
+            curr.som_marks = previous.som_marks
+
+    def page_info(self) -> tuple[str, str]:
+        """Return ``(url, title)`` for the current page."""
+        self.enable("Runtime")
+        data = self.eval_js(
+            "({url: String(location.href || ''), title: String(document.title || '')})",
+            await_promise=False,
+        )
+        if isinstance(data, dict):
+            return str(data.get("url", "")), str(data.get("title", ""))
+        return "", ""
+
+    def eval_js(
+        self,
+        expression: str,
+        *,
+        await_promise: bool = True,
+        timeout: float = 15.0,
+    ) -> Any:
+        """Evaluate ``expression`` inside the page and return its JSON-serialized value."""
+        self.enable("Runtime")
+        res = self.client.send(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": await_promise,
+                "userGesture": True,
+            },
+            timeout=timeout,
+        )
+        exc = res.get("exceptionDetails")
+        if isinstance(exc, dict):
+            exc_obj = _as_dict(exc.get("exception"))
+            desc = exc_obj.get("description") or exc.get("text") or "JavaScript exception"
+            raise BrowserError(str(desc))
+        result_obj = res.get("result")
+        if not isinstance(result_obj, dict):
+            return None
+        if "value" in result_obj:
+            return result_obj["value"]
+        if result_obj.get("type") == "undefined":
+            return None
+        return result_obj.get("description")
+
+    def _detect_vision_regions(self) -> list[snapshot.VisionRegion]:
+        try:
+            raw = self.eval_js(snapshot.VISION_DETECT_JS, await_promise=False, timeout=5.0)
+        except (BrowserError, cdp.CDPError) as exc:
+            _debug(f"vision region detection skipped: {exc}")
+            return []
+        if not isinstance(raw, list):
+            return []
+        regions: list[snapshot.VisionRegion] = []
+        for idx, item in enumerate(raw, start=1):
+            if not isinstance(item, dict):
+                continue
+            regions.append(
+                snapshot.VisionRegion(
+                    ref=f"c{idx}",
+                    tag=str(item.get("tag", "canvas")),
+                    label=str(item.get("label", "")),
+                    x=float(item.get("x", 0.0)),
+                    y=float(item.get("y", 0.0)),
+                    width=float(item.get("width", 0.0)),
+                    height=float(item.get("height", 0.0)),
+                    webgl=bool(item.get("webgl", False)),
+                    in_shadow=bool(item.get("in_shadow", False)),
+                )
+            )
+        return regions
+
+    def _query_backend_node_id(self, selector: str) -> int:
+        """Resolve a CSS selector (supporting ``host >>> inner`` shadow pierce)."""
+        self.enable("DOM")
+        self.enable("Runtime")
+        parts = [part.strip() for part in selector.split(">>>") if part.strip()]
+        if not parts:
+            raise BrowserError(f"empty selector: {selector!r}")
+        js = (
+            "((parts) => {"
+            "  let root = document;"
+            "  let el = null;"
+            "  for (let i = 0; i < parts.length; i++) {"
+            "    el = root ? root.querySelector(parts[i]) : null;"
+            "    if (!el) return null;"
+            "    if (i < parts.length - 1) root = el.shadowRoot || null;"
+            "  }"
+            "  return el;"
+            f"}})({json.dumps(parts)})"
+        )
+        res = self.client.send(
+            "Runtime.evaluate",
+            {"expression": js, "returnByValue": False},
+        )
+        result_obj = _as_dict(res.get("result"))
+        object_id = result_obj.get("objectId")
+        if not object_id:
+            raise BrowserError(f"element not found for selector: {selector!r}")
+        try:
+            described = self.client.send("DOM.describeNode", {"objectId": object_id})
+            node = _as_dict(described.get("node"))
+            backend_id = node.get("backendNodeId")
+            if not isinstance(backend_id, int):
+                raise BrowserError(f"could not resolve DOM node for selector: {selector!r}")
+            return backend_id
+        finally:
+            self._release_object(object_id)
+
+    def _release_object(self, object_id: str) -> None:
+        with contextlib.suppress(cdp.CDPError):
+            self.client.send("Runtime.releaseObject", {"objectId": object_id})
+
+    def snap(
+        self,
+        *,
+        interactive: bool = False,
+        all_refs: bool = False,
+        diff: bool = False,
+        max_depth: int | None = None,
+        max_text: int = 120,
+        include_urls: bool = False,
+        vision_hints: bool = True,
+        selector: str | None = None,
+        stats: bool = False,
+    ) -> tuple[snapshot.Snapshot, str]:
+        """Capture a compressed AX tree snapshot (or scoped diff vs previous)."""
+        self.enable("Accessibility")
+        self.enable("Runtime")
+        scope = snapshot.make_scope(
+            interactive_only=interactive,
+            all_refs=all_refs,
+            max_depth=max_depth,
+            selector=selector,
+        )
+        latest = self._load_latest_snapshot()
+        prev_for_diff = (
+            snapshot.load_scoped_snapshot(self.instance_dir, self.target_id, scope)
+            if self.instance_dir is not None
+            else None
+        )
+
+        url, title = self.page_info()
+        if selector:
+            backend_id = self._query_backend_node_id(selector)
+            self.enable("DOM")
+            ax_res = self.client.send(
+                "Accessibility.getPartialAXTree",
+                {"backendNodeId": backend_id, "fetchRelatives": False},
+            )
+            raw_nodes = ax_res.get("nodes") or []
+        else:
+            params: dict[str, Any] = {}
+            if max_depth is not None:
+                params["depth"] = max_depth + 6
+            ax_res = self.client.send("Accessibility.getFullAXTree", params)
+            raw_nodes = ax_res.get("nodes") or []
+
+        regions = self._detect_vision_regions() if vision_hints else []
+        curr = snapshot.build_snapshot_from_ax_tree(
+            raw_nodes,
+            url=url,
+            title=title,
+            interactive_only=interactive,
+            all_refs=all_refs,
+            max_depth=max_depth,
+            max_text=max_text,
+            include_urls=include_urls,
+            vision_regions=regions,
+        )
+        curr.scope = scope
+        self._preserve_som_marks(curr, latest)
+        self._save_snapshot(curr)
+
+        if diff:
+            result = snapshot.diff_snapshots(
+                prev_for_diff,
+                curr,
+                max_text=max_text,
+                include_stats=stats,
+            )
+            return curr, result.text
+        text = snapshot.format_snapshot(
+            curr,
+            max_text=max_text,
+            include_vision_hints=vision_hints,
+            include_stats=stats,
+        )
+        return curr, text
+
+    def _after_action(
+        self,
+        summary: str,
+        *,
+        baseline: snapshot.Snapshot | None,
+        latest: snapshot.Snapshot | None = None,
+        diff: bool,
+        full_snap: bool = False,
+        wait_after: float = 0.12,
+        stats: bool = False,
+        dialog: dict[str, Any] | None = None,
+    ) -> ActionResult:
+        if dialog is not None:
+            return ActionResult(summary=summary, dialog=dialog)
+        if wait_after > 0:
+            self.client.poll_events(timeout=wait_after)
+            if self._last_dialog is not None:
+                dlg = self._last_dialog
+                self._last_dialog = None
+                return ActionResult(summary=summary, dialog=dlg)
+        if not diff and not full_snap:
+            return ActionResult(summary=summary)
+        try:
+            self.enable("Accessibility")
+            url, title = self.page_info()
+            raw_nodes = self.client.send("Accessibility.getFullAXTree").get("nodes") or []
+            curr = snapshot.build_snapshot_from_ax_tree(raw_nodes, url=url, title=title)
+            self._preserve_som_marks(curr, latest if latest is not None else baseline)
+            self._save_snapshot(curr)
+            if full_snap or baseline is None:
+                text = snapshot.format_snapshot(curr, include_stats=stats)
+                return ActionResult(summary=summary, diff=text)
+            diff_res = snapshot.diff_snapshots(baseline, curr, include_stats=stats)
+            return ActionResult(
+                summary=summary,
+                diff=diff_res.text,
+                stats={
+                    "added": diff_res.added,
+                    "removed": diff_res.removed,
+                    "changed": diff_res.changed,
+                    "diff_chars": diff_res.diff_chars,
+                    "full_chars": diff_res.full_chars,
+                    "full_fallback": diff_res.full_fallback,
+                },
+            )
+        except (cdp.CDPError, BrowserError) as exc:
+            _debug(f"post-action snapshot failed: {exc}")
+            return ActionResult(summary=summary, diff=f"# (snapshot unavailable: {exc})")
+
+    def _center_for_backend_node(self, backend_id: int) -> tuple[float, float]:
+        self.enable("DOM")
+        with contextlib.suppress(cdp.CDPError):
+            self.client.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id})
+
+        try:
+            quads_res = self.client.send("DOM.getContentQuads", {"backendNodeId": backend_id})
+            for quad in quads_res.get("quads") or []:
+                if isinstance(quad, list) and len(quad) == 8:
+                    xs, ys = quad[0::2], quad[1::2]
+                    if max(xs) - min(xs) > 0 and max(ys) - min(ys) > 0:
+                        return sum(xs) / 4.0, sum(ys) / 4.0
+        except cdp.CDPError as exc:
+            _debug(f"getContentQuads fallback for node {backend_id}: {exc}")
+
+        try:
+            box_res = self.client.send("DOM.getBoxModel", {"backendNodeId": backend_id})
+            model = _as_dict(box_res.get("model"))
+            border = model.get("border") or model.get("content")
+            if isinstance(border, list) and len(border) == 8:
+                return sum(border[0::2]) / 4.0, sum(border[1::2]) / 4.0
+        except cdp.CDPError as exc:
+            _debug(f"getBoxModel fallback for node {backend_id}: {exc}")
+
+        resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        obj = _as_dict(resolved.get("object"))
+        object_id = obj.get("objectId")
+        if not object_id:
+            raise BrowserError(f"element (backendNodeId={backend_id}) is no longer in the DOM")
+        try:
+            call = self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  this.scrollIntoView({block:'center', inline:'center'});"
+                        "  const r = this.getBoundingClientRect();"
+                        "  return {x: r.left + r.width/2, y: r.top + r.height/2,"
+                        " w: r.width, h: r.height};"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+            val = call.get("result", {}).get("value")
+            if isinstance(val, dict) and (val.get("w", 0) > 0 or val.get("h", 0) > 0):
+                return float(val["x"]), float(val["y"])
+        finally:
+            self._release_object(object_id)
+        raise BrowserError("element has zero size or is not visible on the page")
+
+    def _resolve_target_point(
+        self,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+    ) -> tuple[float, float, int | None, str]:
+        if xy is not None:
+            return xy[0], xy[1], None, f"({xy[0]:.0f},{xy[1]:.0f})"
+        if selector is not None:
+            backend_id = self._query_backend_node_id(selector)
+            cx, cy = self._center_for_backend_node(backend_id)
+            return cx, cy, backend_id, f"selector {selector!r}"
+        if ref is not None:
+            cached = self._load_latest_snapshot()
+            if cached is None:
+                raise BrowserError(
+                    f"no cached snapshot found for ref {ref!r}; run `chrome-cdp snap` first"
+                )
+            item = cached.find_ref(ref)
+            if item is None:
+                raise BrowserError(
+                    f"ref {ref!r} not found in cached snapshot; run `chrome-cdp snap` to refresh"
+                )
+            if isinstance(item, snapshot.SnapshotNode):
+                if item.backend_node_id is not None:
+                    cx, cy = self._center_for_backend_node(item.backend_node_id)
+                    label = f"[{item.ref}] {item.role}"
+                    if item.name:
+                        label += f' "{item.name[:40]}"'
+                    return cx, cy, item.backend_node_id, label
+                if item.bbox and len(item.bbox) == 4:
+                    cx = item.bbox[0] + item.bbox[2] / 2.0
+                    cy = item.bbox[1] + item.bbox[3] / 2.0
+                    return cx, cy, None, f"[{item.ref}]"
+                raise BrowserError(f"ref {ref!r} has no DOM node or bounding box")
+            cx, cy = item.center
+            return cx, cy, None, f"[{item.ref}] ({int(cx)},{int(cy)})"
+        raise BrowserError("action requires a ref (e.g. e1), --selector, or --xy X,Y")
+
+    def _try_select_native_option(self, backend_id: int) -> bool:
+        resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        obj = _as_dict(resolved.get("object"))
+        object_id = obj.get("objectId")
+        if not object_id:
+            return False
+        try:
+            call = self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  if (!(this instanceof HTMLOptionElement)) return false;"
+                        "  const sel = this.closest('select');"
+                        "  if (!sel || sel.disabled || this.disabled) return false;"
+                        "  this.selected = true;"
+                        "  sel.dispatchEvent(new Event('input', {bubbles:true}));"
+                        "  sel.dispatchEvent(new Event('change', {bubbles:true}));"
+                        "  return true;"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+            return bool(call.get("result", {}).get("value"))
+        finally:
+            self._release_object(object_id)
+
+    def _maybe_handle_dialog(
+        self,
+        dialog_event: dict[str, Any] | None,
+        on_dialog: str | None,
+        dialog_prompt: str | None,
+    ) -> dict[str, Any] | None:
+        if dialog_event is None or not on_dialog:
+            return dialog_event
+        accept = on_dialog == "accept"
+        params: dict[str, Any] = {"accept": accept}
+        if dialog_prompt is not None:
+            params["promptText"] = dialog_prompt
+        try:
+            self.client.send("Page.handleJavaScriptDialog", params, timeout=5.0)
+        except cdp.CDPError as exc:
+            _debug(f"handleJavaScriptDialog failed: {exc}")
+            return dialog_event
+        self._last_dialog = None
+        updated = dict(dialog_event)
+        updated["_handled"] = "accepted" if accept else "dismissed"
+        return updated
+
+    def open(
+        self,
+        url: str,
+        *,
+        wait: str = "load",
+        timeout: float = 30.0,
+        snap_after: bool = False,
+        interactive: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Navigate to ``url`` and wait according to ``wait`` strategy."""
+        target_url = targets.normalize_url(url)
+        self.enable("Page")
+        self.enable("Runtime")
+        if wait == "networkidle":
+            self.enable("Network")
+        self._last_dialog = None
+        self.client.drain_events()
+
+        inflight: set[str] = set()
+        last_net_change = time.monotonic()
+
+        def _track_net(ev: dict[str, Any]) -> None:
+            nonlocal last_net_change
+            method = ev.get("method")
+            req_id = str((ev.get("params") or {}).get("requestId", ""))
+            if not req_id:
+                return
+            if method == "Network.requestWillBeSent":
+                inflight.add(req_id)
+                last_net_change = time.monotonic()
+            elif method in ("Network.loadingFinished", "Network.loadingFailed"):
+                inflight.discard(req_id)
+                last_net_change = time.monotonic()
+
+        if wait == "networkidle":
+            self.client.on("*", _track_net)
+
+        nav = self.client.send("Page.navigate", {"url": target_url}, timeout=timeout)
+        error_text = nav.get("errorText")
+        if error_text:
+            raise BrowserError(f"navigation to {target_url} failed: {error_text}")
+
+        timed_out = False
+        is_same_doc = "loaderId" not in nav and target_url != "about:blank"
+        if not is_same_doc and wait != "none":
+            deadline = time.monotonic() + timeout
+            target_event = (
+                "Page.domContentEventFired" if wait == "domcontentloaded" else "Page.loadEventFired"
+            )
+            try:
+                self.client.wait_for_event(
+                    target_event,
+                    timeout=max(0.1, deadline - time.monotonic()),
+                )
+            except cdp.CDPTimeoutError:
+                timed_out = True
+            if wait == "networkidle" and not timed_out:
+                while time.monotonic() < deadline:
+                    self.client.poll_events(timeout=0.1)
+                    if not inflight and (time.monotonic() - last_net_change) >= 0.4:
+                        break
+
+        final_url, title = self.page_info()
+        summary = f"opened {final_url or target_url}"
+        if title:
+            summary += f" | {title}"
+        if timed_out:
+            summary += " [load timeout]"
+        if snap_after:
+            _, snap_text = self.snap(interactive=interactive, stats=stats)
+            return ActionResult(
+                summary=summary, diff=snap_text, data={"url": final_url, "title": title}
+            )
+        return ActionResult(summary=summary, data={"url": final_url, "title": title})
+
+    def click(
+        self,
+        ref: str | None = None,
+        *,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        button: str = "left",
+        double: bool = False,
+        wait_after: float = 0.15,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+        on_dialog: str | None = None,
+        dialog_prompt: str | None = None,
+    ) -> ActionResult:
+        """Click an element via real CDP mouse events and return an incremental AX diff."""
+        if button not in _BUTTON_MASKS:
+            raise BrowserError(f"invalid mouse button {button!r}: expected left, right, or middle")
+        self.enable("Page")
+        self._last_dialog = None
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+
+        cx, cy, backend_id, label = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+        if (
+            not double
+            and button == "left"
+            and backend_id is not None
+            and self._try_select_native_option(backend_id)
+        ):
+            return self._after_action(
+                f"selected option {label}",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                full_snap=full_snap,
+                wait_after=wait_after,
+                stats=stats,
+            )
+
+        mask = _BUTTON_MASKS[button]
+        self.client.send(
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
+        )
+        clicks = 2 if double else 1
+        dialog_event: dict[str, Any] | None = None
+        for idx in range(1, clicks + 1):
+            _, ev = self.client.send_or_event(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mousePressed",
+                    "x": cx,
+                    "y": cy,
+                    "button": button,
+                    "buttons": mask,
+                    "clickCount": idx,
+                },
+                interrupt_events=set(_DIALOG_EVENTS),
+            )
+            if ev is not None:
+                dialog_event = _as_dict(ev.get("params"))
+                break
+            _, ev = self.client.send_or_event(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mouseReleased",
+                    "x": cx,
+                    "y": cy,
+                    "button": button,
+                    "buttons": 0,
+                    "clickCount": idx,
+                },
+                interrupt_events=set(_DIALOG_EVENTS),
+            )
+            if ev is not None:
+                dialog_event = _as_dict(ev.get("params"))
+                break
+
+        verb = "double-clicked" if double else ("right-clicked" if button == "right" else "clicked")
+        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
+        if dialog_event is not None and dialog_event.get("_handled"):
+            res = self._after_action(
+                f"{verb} {label}",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                full_snap=full_snap,
+                wait_after=wait_after,
+                stats=stats,
+            )
+            res.dialog = dialog_event
+            return res
+        return self._after_action(
+            f"{verb} {label}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+            dialog=dialog_event,
+        )
+
+    def _ensure_input_cleared(self, backend_id: int) -> None:
+        try:
+            resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        except cdp.CDPError as exc:
+            _debug(f"DOM.resolveNode while clearing input failed: {exc}")
+            return
+        object_id = _as_dict(resolved.get("object")).get("objectId")
+        if not object_id:
+            return
+        try:
+            self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  if (this instanceof HTMLInputElement"
+                        " || this instanceof HTMLTextAreaElement) {"
+                        "    if (this.value !== '') {"
+                        "      const proto = Object.getPrototypeOf(this);"
+                        "      const desc = Object.getOwnPropertyDescriptor(proto, 'value');"
+                        "      if (desc && desc.set) desc.set.call(this, '');"
+                        "      else this.value = '';"
+                        "      this.dispatchEvent(new Event('input', {bubbles:true}));"
+                        "    }"
+                        "  }"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+        except cdp.CDPError as exc:
+            _debug(f"input clear fallback failed: {exc}")
+        finally:
+            self._release_object(object_id)
+
+    def _dispatch_key_chord(self, spec: str) -> dict[str, Any] | None:
+        key, code, vk, text, modifiers = parse_key_chord(spec)
+        down_params: dict[str, Any] = {
+            "type": "keyDown" if text else "rawKeyDown",
+            "key": key,
+            "modifiers": modifiers,
+        }
+        if code:
+            down_params["code"] = code
+        if vk:
+            down_params["windowsVirtualKeyCode"] = vk
+            down_params["nativeVirtualKeyCode"] = vk
+        if text:
+            down_params["text"] = text
+            down_params["unmodifiedText"] = text
+
+        _, ev = self.client.send_or_event(
+            "Input.dispatchKeyEvent",
+            down_params,
+            interrupt_events=set(_DIALOG_EVENTS),
+        )
+        if ev is not None:
+            return _as_dict(ev.get("params"))
+
+        up_params: dict[str, Any] = {
+            "type": "keyUp",
+            "key": key,
+            "modifiers": modifiers,
+        }
+        if code:
+            up_params["code"] = code
+        if vk:
+            up_params["windowsVirtualKeyCode"] = vk
+            up_params["nativeVirtualKeyCode"] = vk
+        _, ev = self.client.send_or_event(
+            "Input.dispatchKeyEvent",
+            up_params,
+            interrupt_events=set(_DIALOG_EVENTS),
+        )
+        return _as_dict(ev.get("params")) if ev is not None else None
+
+    def fill(
+        self,
+        value: str,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        append: bool = False,
+        delay_ms: int = 0,
+        submit: bool = False,
+        wait_after: float = 0.12,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Focus an input (if given), optionally clear it, and insert ``value``.
+
+        When ``append=True`` and no target is passed, text is inserted into the
+        currently focused element (replacing the separate ``type`` command).
+        """
+        self.enable("Page")
+        self.enable("DOM")
+        self._last_dialog = None
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+
+        has_target = ref is not None or selector is not None or xy is not None
+        if has_target:
+            cx, cy, backend_id, label = self._resolve_target_point(
+                ref=ref, selector=selector, xy=xy
+            )
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
+            )
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mousePressed",
+                    "x": cx,
+                    "y": cy,
+                    "button": "left",
+                    "buttons": 1,
+                    "clickCount": 1,
+                },
+            )
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mouseReleased",
+                    "x": cx,
+                    "y": cy,
+                    "button": "left",
+                    "buttons": 0,
+                    "clickCount": 1,
+                },
+            )
+            if backend_id is not None:
+                with contextlib.suppress(cdp.CDPError):
+                    self.client.send("DOM.focus", {"backendNodeId": backend_id})
+        elif append:
+            backend_id = None
+            label = "focused element"
+        else:
+            raise BrowserError(
+                "fill requires a ref, --selector, or --xy (or pass --append to type into focus)"
+            )
+
+        if not append:
+            self._dispatch_key_chord("Control+a")
+            self._dispatch_key_chord("Meta+a")
+            self._dispatch_key_chord("Backspace")
+            if backend_id is not None:
+                self._ensure_input_cleared(backend_id)
+
+        if value:
+            if delay_ms > 0:
+                delay_s = delay_ms / 1000.0
+                for ch in value:
+                    self.client.send("Input.insertText", {"text": ch})
+                    time.sleep(delay_s)
+            else:
+                self.client.send("Input.insertText", {"text": value})
+
+        dialog_event = self._dispatch_key_chord("Enter") if submit else None
+        verb = "typed into" if append and not has_target else "filled"
+        return self._after_action(
+            f"{verb} {label}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+            dialog=dialog_event,
+        )
+
+    def press(
+        self,
+        key: str,
+        *,
+        wait_after: float = 0.12,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Press a key or chord such as ``Enter``, ``Escape``, ``Control+a``."""
+        self.enable("Page")
+        self._last_dialog = None
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        dialog_event = self._dispatch_key_chord(key)
+        return self._after_action(
+            f"pressed {key}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+            dialog=dialog_event,
+        )
+
+    def select(
+        self,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        value: str | None = None,
+        label: str | None = None,
+        index: int | None = None,
+        wait_after: float = 0.12,
+        diff: bool = True,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Select an option in a ``<select>`` element by value, visible label, or index."""
+        if value is None and label is None and index is None:
+            raise BrowserError("select requires --value, --label, or --index")
+        self.enable("DOM")
+        self.enable("Runtime")
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        _, _, backend_id, desc = self._resolve_target_point(ref=ref, selector=selector)
+        if backend_id is None:
+            raise BrowserError("select requires a DOM element ref or --selector")
+
+        resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        object_id = _as_dict(resolved.get("object")).get("objectId")
+        if not object_id:
+            raise BrowserError(f"element {desc} is no longer in the DOM")
+        try:
+            call = self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "arguments": [{"value": value}, {"value": label}, {"value": index}],
+                    "functionDeclaration": (
+                        "function(val, lbl, idx) {"
+                        "  const sel = this instanceof HTMLSelectElement"
+                        " ? this : this.closest('select');"
+                        "  if (!sel) return {ok:false, err:'element is not a <select>'};"
+                        "  const opts = Array.from(sel.options);"
+                        "  let chosen = null;"
+                        "  if (idx !== null && idx !== undefined) chosen = opts[idx] || null;"
+                        "  else if (val !== null && val !== undefined)"
+                        "    chosen = opts.find(o => o.value === String(val)) || null;"
+                        "  else if (lbl !== null && lbl !== undefined)"
+                        "    chosen = opts.find(o => o.text.trim() === String(lbl).trim()) || null;"
+                        "  if (!chosen) return {ok:false, err:'matching option not found'};"
+                        "  chosen.selected = true;"
+                        "  sel.dispatchEvent(new Event('input', {bubbles:true}));"
+                        "  sel.dispatchEvent(new Event('change', {bubbles:true}));"
+                        "  return {ok:true, value: chosen.value, text: chosen.text.trim()};"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+            outcome = call.get("result", {}).get("value")
+            if not isinstance(outcome, dict) or not outcome.get("ok"):
+                err = outcome.get("err") if isinstance(outcome, dict) else "select failed"
+                raise BrowserError(f"failed to select on {desc}: {err}")
+        finally:
+            self._release_object(object_id)
+
+        return self._after_action(
+            f"selected {outcome.get('text')!r} (value={outcome.get('value')!r}) on {desc}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            wait_after=wait_after,
+            stats=stats,
+        )
+
+    def scroll(
+        self,
+        direction: str = "down",
+        amount: int = 500,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        diff: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Scroll the viewport via mouse wheel or scroll an element into view."""
+        self.enable("Page")
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        if (ref or selector) and direction == "into-view":
+            _, _, backend_id, label = self._resolve_target_point(ref=ref, selector=selector)
+            if backend_id is not None:
+                self.enable("DOM")
+                self.client.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id})
+            return self._after_action(
+                f"scrolled {label} into view",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                stats=stats,
+            )
+
+        dir_lower = direction.lower()
+        deltas = {
+            "down": (0, amount),
+            "up": (0, -amount),
+            "right": (amount, 0),
+            "left": (-amount, 0),
+        }
+        if dir_lower not in deltas:
+            raise BrowserError(
+                f"invalid scroll direction {direction!r}: "
+                "expected down, up, left, right, or into-view"
+            )
+        dx, dy = deltas[dir_lower]
+        if xy is not None or ref is not None or selector is not None:
+            px, py, _, _ = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+        else:
+            dims = self.eval_js(
+                "({w: window.innerWidth || 800, h: window.innerHeight || 600})",
+                await_promise=False,
+            )
+            px = float(dims["w"]) / 2.0 if isinstance(dims, dict) else 400.0
+            py = float(dims["h"]) / 2.0 if isinstance(dims, dict) else 300.0
+
+        self.client.send(
+            "Input.dispatchMouseEvent",
+            {"type": "mouseWheel", "x": px, "y": py, "deltaX": dx, "deltaY": dy},
+        )
+        return self._after_action(
+            f"scrolled {dir_lower} {amount}px",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            stats=stats,
+        )
+
+    def wait(
+        self,
+        *,
+        text: str | None = None,
+        selector: str | None = None,
+        url: str | None = None,
+        js: str | None = None,
+        ms: int | None = None,
+        gone: bool = False,
+        timeout: float = 15.0,
+    ) -> ActionResult:
+        """Wait for visible text, CSS selector, URL regex, JS predicate, or fixed ms."""
+        if ms is not None and text is None and selector is None and url is None and js is None:
+            time.sleep(max(0.0, ms / 1000.0))
+            return ActionResult(summary=f"waited {ms}ms")
+
+        if text is None and selector is None and url is None and js is None:
+            raise BrowserError("wait requires --text, --selector, --url, --js, or --ms")
+
+        try:
+            url_re = re.compile(url) if url is not None else None
+        except re.error as exc:
+            raise BrowserError(f"invalid --url regex {url!r}: {exc}") from exc
+
+        deadline = time.monotonic() + max(0.1, timeout)
+        while True:
+            matched = True
+            if text is not None:
+                found_text = bool(
+                    self.eval_js(
+                        "((t) => (document.body ? (document.body.innerText || '') : '')"
+                        f".includes(t))({json.dumps(text)})",
+                        await_promise=False,
+                    )
+                )
+                matched = matched and (not found_text if gone else found_text)
+            if matched and selector is not None:
+                parts = [p.strip() for p in selector.split(">>>") if p.strip()]
+                found_sel = bool(
+                    self.eval_js(
+                        "((parts) => {"
+                        "  let r = document, el = null;"
+                        "  for (let i = 0; i < parts.length; i++) {"
+                        "    el = r ? r.querySelector(parts[i]) : null;"
+                        "    if (!el) return false;"
+                        "    if (i < parts.length - 1) r = el.shadowRoot || null;"
+                        "  }"
+                        "  return Boolean(el);"
+                        f"}})({json.dumps(parts)})",
+                        await_promise=False,
+                    )
+                )
+                matched = matched and (not found_sel if gone else found_sel)
+            if matched and url_re is not None:
+                cur_url, _ = self.page_info()
+                found_url = bool(url_re.search(cur_url))
+                matched = matched and (not found_url if gone else found_url)
+            if matched and js is not None:
+                val = bool(self.eval_js(f"Boolean({js})", await_promise=True))
+                matched = matched and (not val if gone else val)
+
+            if matched:
+                return ActionResult(summary="wait condition satisfied")
+            if time.monotonic() >= deadline:
+                raise BrowserError(f"wait timed out after {timeout:.1f}s")
+            time.sleep(0.12)
+
+    def text(self, *, selector: str | None = None, markdown: bool = False) -> str:
+        """Extract clean visible text or lightweight structured Markdown."""
+        self.enable("Runtime")
+        if markdown:
+            expr = f"({snapshot.TEXT_MARKDOWN_JS})({json.dumps(selector)})"
+            out = self.eval_js(expr, await_promise=False)
+            if out is None and selector:
+                raise BrowserError(f"element not found for selector: {selector!r}")
+            return str(out or "")
+        if selector:
+            out = self.eval_js(
+                "((s) => { const el = document.querySelector(s); "
+                "return el ? (el.innerText || el.textContent || '').trim() : null; "
+                f"}})({json.dumps(selector)})",
+                await_promise=False,
+            )
+            if out is None:
+                raise BrowserError(f"element not found for selector: {selector!r}")
+            return str(out)
+        out = self.eval_js(
+            "(document.body ? document.body.innerText"
+            " : document.documentElement.innerText || '').trim()",
+            await_promise=False,
+        )
+        return str(out or "")
+
+    def shot(
+        self,
+        path: Path | None = None,
+        *,
+        full_page: bool = False,
+        fmt: str = "png",
+        quality: int | None = None,
+        som: bool = False,
+        max_marks: int = 120,
+        selector: str | None = None,
+    ) -> ShotResult:
+        """Capture a screenshot, optionally annotated with Set-of-Marks (SoM) overlays."""
+        fmt_lower = fmt.lower()
+        if fmt_lower == "jpg":
+            fmt_lower = "jpeg"
+        if fmt_lower not in ("png", "jpeg", "webp"):
+            raise BrowserError(f"unsupported screenshot format {fmt!r}: use png, jpeg, or webp")
+
+        self.enable("Page")
+        self.enable("Runtime")
+
+        marks: list[snapshot.SomMark] = []
+        if som:
+            raw_marks = self.eval_js(snapshot.build_som_inject_js(max_marks), await_promise=False)
+            if isinstance(raw_marks, list):
+                for item in raw_marks:
+                    if not isinstance(item, dict):
+                        continue
+                    marks.append(
+                        snapshot.SomMark(
+                            ref=str(item.get("ref", "")),
+                            tag=str(item.get("tag", "")),
+                            role=str(item.get("role", "")),
+                            name=str(item.get("name", "")),
+                            x=float(item.get("x", 0.0)),
+                            y=float(item.get("y", 0.0)),
+                            width=float(item.get("width", 0.0)),
+                            height=float(item.get("height", 0.0)),
+                            in_shadow=bool(item.get("in_shadow", False)),
+                        )
+                    )
+
+        try:
+            params: dict[str, Any] = {"format": fmt_lower}
+            if quality is not None and fmt_lower in ("jpeg", "webp"):
+                params["quality"] = max(0, min(100, int(quality)))
+            if selector:
+                clip = self.eval_js(
+                    "((s) => { const el = document.querySelector(s); "
+                    "if (!el) return null; "
+                    "el.scrollIntoView({block:'center', inline:'center'}); "
+                    "const r = el.getBoundingClientRect(); "
+                    "return {x: r.left + window.scrollX, y: r.top + window.scrollY, "
+                    "width: Math.max(1, r.width), height: Math.max(1, r.height), scale: 1}; "
+                    f"}})({json.dumps(selector)})",
+                    await_promise=False,
+                )
+                if not isinstance(clip, dict):
+                    raise BrowserError(f"element not found for selector: {selector!r}")
+                params["clip"] = clip
+                params["captureBeyondViewport"] = True
+            elif full_page:
+                params["captureBeyondViewport"] = True
+                metrics = self.client.send("Page.getLayoutMetrics")
+                content = metrics.get("cssContentSize") or metrics.get("contentSize") or {}
+                if isinstance(content, dict) and content.get("width") and content.get("height"):
+                    params["clip"] = {
+                        "x": 0,
+                        "y": 0,
+                        "width": float(content["width"]),
+                        "height": float(content["height"]),
+                        "scale": 1,
+                    }
+            res = self.client.send("Page.captureScreenshot", params, timeout=30.0)
+        finally:
+            if som:
+                with contextlib.suppress(cdp.CDPError, BrowserError):
+                    self.eval_js(snapshot.SOM_CLEANUP_JS, await_promise=False, timeout=5.0)
+
+        encoded = res.get("data")
+        if not isinstance(encoded, str):
+            raise BrowserError("Chrome returned empty screenshot payload")
+        raw_bytes = base64.b64decode(encoded)
+
+        if som and marks:
+            cached = self._load_latest_snapshot()
+            url, title = self.page_info()
+            if cached is None or cached.url != url:
+                # Non-full scope ensures a SoM-only shot never clobbers the diff baseline.
+                cached = snapshot.Snapshot(
+                    url=url, title=title, nodes=[], som_marks=marks, scope="som-only"
+                )
+            else:
+                cached.som_marks = marks
+            self._save_snapshot(cached)
+
+        written_path: Path | None = None
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw_bytes)
+            written_path = path
+
+        return ShotResult(data=raw_bytes, fmt=fmt_lower, path=written_path, som_marks=marks)
