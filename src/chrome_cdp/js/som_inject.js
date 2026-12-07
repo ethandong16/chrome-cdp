@@ -35,17 +35,20 @@
   const canvasMarks = [];
   const seen = new Set();
 
-  function visibleRect(el) {
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) return null;
-    if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= vh || rect.left >= vw) return null;
-    const style = window.getComputedStyle(el);
+  function visibleRect(el, ox, oy) {
+    const raw = el.getBoundingClientRect();
+    const left = ox + raw.left;
+    const top = oy + raw.top;
+    if (raw.width < 4 || raw.height < 4) return null;
+    if (top + raw.height <= 0 || left + raw.width <= 0 || top >= vh || left >= vw) return null;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(el);
     if (
       style.display === 'none' ||
       style.visibility === 'hidden' ||
       parseFloat(style.opacity || '1') < 0.05
     ) return null;
-    return rect;
+    return { left, top, width: raw.width, height: raw.height };
   }
 
   function elemLabel(el) {
@@ -71,13 +74,13 @@
     return false;
   }
 
-  function walk(root, inShadow) {
-    if (!root || !root.querySelectorAll) return;
+  function walk(root, inShadow, ox, oy, depth) {
+    if (!root || !root.querySelectorAll || depth > 4) return;
     for (const el of root.querySelectorAll(interactiveSelector)) {
       if (marks.length >= maxMarks) break;
       if (seen.has(el)) continue;
       seen.add(el);
-      const rect = visibleRect(el);
+      const rect = visibleRect(el, ox, oy);
       if (!rect) continue;
       if (isDuplicateBox(marks, rect)) continue;
       const tag = el.tagName.toLowerCase();
@@ -95,15 +98,20 @@
     }
     for (const el of root.querySelectorAll('canvas, iframe, video')) {
       if (canvasMarks.length >= 20) break;
-      const rect = visibleRect(el);
+      const rect = visibleRect(el, ox, oy);
       if (!rect || rect.width < 100 || rect.height < 60) continue;
       const tag = el.tagName.toLowerCase();
       if (tag === 'iframe') {
-        let sameOrigin = false;
+        let childDoc = null;
         try {
-          sameOrigin = Boolean(el.contentDocument && el.contentDocument.body);
-        } catch (_) {}
-        if (sameOrigin) continue;
+          if (el.contentDocument && el.contentDocument.body) childDoc = el.contentDocument;
+        } catch (_) {
+          childDoc = null;
+        }
+        if (childDoc) {
+          walk(childDoc, inShadow, rect.left, rect.top, depth + 1);
+          continue;
+        }
       }
       canvasMarks.push({
         tag,
@@ -117,11 +125,11 @@
       });
     }
     for (const host of root.querySelectorAll('*')) {
-      if (host.shadowRoot) walk(host.shadowRoot, true);
+      if (host.shadowRoot) walk(host.shadowRoot, true, ox, oy, depth + 1);
     }
   }
 
-  walk(document, false);
+  walk(document, false, 0, 0, 0);
 
   const container = document.createElement('div');
   container.id = OVERLAY_ID;

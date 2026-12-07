@@ -21,8 +21,20 @@
     const tag = node.tagName;
     if (SKIP.has(tag)) return;
     if (node.id === '__chrome_cdp_som_overlay__') return;
-    const style = window.getComputedStyle(node);
+    const win = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return;
+
+    if (tag === 'IFRAME') {
+      try {
+        if (node.contentDocument && node.contentDocument.body) {
+          out.push('\n');
+          walk(node.contentDocument.body);
+          out.push('\n');
+        }
+      } catch (_) {}
+      return;
+    }
 
     if (/^H[1-6]$/.test(tag)) {
       const level = Number(tag[1]);

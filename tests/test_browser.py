@@ -224,3 +224,67 @@ def test_click_on_dialog_and_fill_append_focused(tmp_path: Path) -> None:
 
     with pytest.raises(browser.BrowserError, match="fill requires"):
         page.fill("x", diff=False)
+
+
+def test_snap_stitches_child_iframe_ax_tree(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": "https://portal.local/#/", "title": "Portal"}}}
+        if method == "Page.getFrameTree":
+            return {
+                "frameTree": {
+                    "frame": {"id": "MAIN"},
+                    "childFrames": [{"frame": {"id": "CHILD1"}}],
+                }
+            }
+        if method == "DOM.getFrameOwner" and params.get("frameId") == "CHILD1":
+            return {"backendNodeId": 79}
+        if method == "Accessibility.getFullAXTree":
+            if params.get("frameId") == "CHILD1":
+                return {
+                    "nodes": [
+                        {
+                            "nodeId": "1",
+                            "role": {"value": "RootWebArea"},
+                            "name": {"value": "Inner"},
+                            "childIds": ["2", "3"],
+                        },
+                        {
+                            "nodeId": "2",
+                            "role": {"value": "heading"},
+                            "name": {"value": "Latest Notices"},
+                            "backendDOMNodeId": 201,
+                        },
+                        {
+                            "nodeId": "3",
+                            "role": {"value": "link"},
+                            "name": {"value": "Notice 1"},
+                            "backendDOMNodeId": 202,
+                        },
+                    ]
+                }
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "Portal"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "Iframe"},
+                        "name": {"value": ""},
+                        "backendDOMNodeId": 79,
+                    },
+                ]
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snap_obj, text = page.snap(vision_hints=False)
+    assert "Latest Notices" in text
+    assert '[e1] link "Notice 1"' in text
+    node = snap_obj.find_ref("e1")
+    assert isinstance(node, snapshot.SnapshotNode) and node.backend_node_id == 202

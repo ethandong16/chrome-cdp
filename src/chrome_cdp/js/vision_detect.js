@@ -4,16 +4,20 @@
   const vh = window.innerHeight || 800;
   const seen = new Set();
 
-  function walk(root, inShadow) {
-    if (!root || !root.querySelectorAll) return;
+  function walk(root, inShadow, ox, oy, depth) {
+    if (!root || !root.querySelectorAll || depth > 4 || results.length >= 20) return;
     const els = root.querySelectorAll('canvas, svg, iframe, video');
     for (const el of els) {
+      if (results.length >= 20) return;
       if (seen.has(el)) continue;
       seen.add(el);
       const rect = el.getBoundingClientRect();
+      const left = ox + rect.left;
+      const top = oy + rect.top;
       if (rect.width < 120 || rect.height < 80) continue;
-      if (rect.bottom < 0 || rect.right < 0 || rect.top > vh * 3 || rect.left > vw * 2) continue;
-      const style = window.getComputedStyle(el);
+      if (top + rect.height < 0 || left + rect.width < 0 || top > vh * 3 || left > vw * 2) continue;
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      const style = win.getComputedStyle(el);
       if (
         style.display === 'none' ||
         style.visibility === 'hidden' ||
@@ -26,13 +30,16 @@
         if (prims < 12) continue;
       }
       if (tag === 'iframe') {
-        let sameOrigin = false;
+        let childDoc = null;
         try {
-          sameOrigin = Boolean(el.contentDocument && el.contentDocument.body);
+          if (el.contentDocument && el.contentDocument.body) childDoc = el.contentDocument;
         } catch (_) {
-          sameOrigin = false;
+          childDoc = null;
         }
-        if (sameOrigin) continue;
+        if (childDoc) {
+          walk(childDoc, inShadow, left, top, depth + 1);
+          continue;
+        }
       }
       let webgl = false;
       if (tag === 'canvas') {
@@ -52,22 +59,21 @@
       results.push({
         tag,
         label,
-        x: Math.round(rect.left * 10) / 10,
-        y: Math.round(rect.top * 10) / 10,
+        x: Math.round(left * 10) / 10,
+        y: Math.round(top * 10) / 10,
         width: Math.round(rect.width * 10) / 10,
         height: Math.round(rect.height * 10) / 10,
         webgl,
         in_shadow: inShadow,
       });
-      if (results.length >= 20) return;
     }
     for (const host of root.querySelectorAll('*')) {
       if (host.shadowRoot) {
-        walk(host.shadowRoot, true);
+        walk(host.shadowRoot, true, ox, oy, depth + 1);
         if (results.length >= 20) return;
       }
     }
   }
-  walk(document, false);
+  walk(document, false, 0, 0, 0);
   return results;
 })()

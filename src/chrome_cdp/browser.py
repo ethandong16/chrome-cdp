@@ -389,6 +389,111 @@ class BrowserPage:
         with contextlib.suppress(cdp.CDPError):
             self.client.send("Runtime.releaseObject", {"objectId": object_id})
 
+    def _collect_full_ax_tree(self, *, max_depth: int | None = None) -> list[dict[str, Any]]:
+        """Fetch main-frame AX tree and stitch in non-empty child iframe AX subtrees."""
+        params: dict[str, Any] = {}
+        if max_depth is not None:
+            params["depth"] = max_depth + 6
+        ax_main = self.client.send("Accessibility.getFullAXTree", params)
+        main_nodes = list(ax_main.get("nodes") or [])
+        if not main_nodes:
+            return main_nodes
+
+        try:
+            self.enable("Page")
+            ft_res = self.client.send("Page.getFrameTree")
+        except cdp.CDPError as exc:
+            _debug(f"Page.getFrameTree unavailable: {exc}")
+            return main_nodes
+
+        root_ft = _as_dict(ft_res.get("frameTree"))
+        child_frame_ids: list[str] = []
+
+        def _gather_frames(node: dict[str, Any], depth: int) -> None:
+            if depth > 4 or len(child_frame_ids) >= 24:
+                return
+            for ch in node.get("childFrames") or ():
+                if not isinstance(ch, dict):
+                    continue
+                fr = _as_dict(ch.get("frame"))
+                fid = fr.get("id")
+                if isinstance(fid, str) and fid:
+                    child_frame_ids.append(fid)
+                    if len(child_frame_ids) >= 24:
+                        return
+                _gather_frames(ch, depth + 1)
+
+        _gather_frames(root_ft, 0)
+        if not child_frame_ids:
+            return main_nodes
+
+        # Index existing nodes by backendDOMNodeId so we can attach each child frame
+        # underneath its owning <iframe> AX node.
+        by_backend: dict[int, dict[str, Any]] = {}
+        for node in main_nodes:
+            bid = node.get("backendDOMNodeId")
+            if isinstance(bid, int):
+                by_backend[bid] = node
+        main_root = main_nodes[0]
+
+        merged = list(main_nodes)
+        for frame_idx, fid in enumerate(child_frame_ids, start=1):
+            child_params: dict[str, Any] = {"frameId": fid}
+            if max_depth is not None:
+                child_params["depth"] = max_depth + 6
+            try:
+                child_nodes = list(
+                    self.client.send("Accessibility.getFullAXTree", child_params).get("nodes") or []
+                )
+            except cdp.CDPError as exc:
+                _debug(f"child frame {fid} AX tree skipped: {exc}")
+                continue
+            if len(child_nodes) <= 2:
+                continue
+
+            prefix = f"f{frame_idx}:"
+            remapped: list[dict[str, Any]] = []
+            referenced: set[str] = set()
+            for raw in child_nodes:
+                if not isinstance(raw, dict) or not raw.get("nodeId"):
+                    continue
+                copied = dict(raw)
+                copied["nodeId"] = f"{prefix}{raw['nodeId']}"
+                if raw.get("parentId"):
+                    copied["parentId"] = f"{prefix}{raw['parentId']}"
+                if raw.get("childIds"):
+                    new_cids = [f"{prefix}{cid}" for cid in raw["childIds"]]
+                    copied["childIds"] = new_cids
+                    referenced.update(new_cids)
+                remapped.append(copied)
+                bid = copied.get("backendDOMNodeId")
+                if isinstance(bid, int):
+                    by_backend[bid] = copied
+
+            if not remapped:
+                continue
+            child_roots = [n["nodeId"] for n in remapped if n["nodeId"] not in referenced]
+            if not child_roots:
+                child_roots = [remapped[0]["nodeId"]]
+
+            owner_node: dict[str, Any] | None = None
+            try:
+                self.enable("DOM")
+                owner_res = self.client.send("DOM.getFrameOwner", {"frameId": fid})
+                owner_bid = owner_res.get("backendNodeId")
+                if isinstance(owner_bid, int):
+                    owner_node = by_backend.get(owner_bid)
+            except cdp.CDPError as exc:
+                _debug(f"DOM.getFrameOwner({fid}) skipped: {exc}")
+
+            attach_target = owner_node if owner_node is not None else main_root
+            existing_children = list(attach_target.get("childIds") or [])
+            existing_children.extend(child_roots)
+            attach_target["childIds"] = existing_children
+            merged.extend(remapped)
+
+        return merged
+
     def snap(
         self,
         *,
@@ -428,11 +533,7 @@ class BrowserPage:
             )
             raw_nodes = ax_res.get("nodes") or []
         else:
-            params: dict[str, Any] = {}
-            if max_depth is not None:
-                params["depth"] = max_depth + 6
-            ax_res = self.client.send("Accessibility.getFullAXTree", params)
-            raw_nodes = ax_res.get("nodes") or []
+            raw_nodes = self._collect_full_ax_tree(max_depth=max_depth)
 
         regions = self._detect_vision_regions() if vision_hints else []
         curr = snapshot.build_snapshot_from_ax_tree(
@@ -491,7 +592,7 @@ class BrowserPage:
         try:
             self.enable("Accessibility")
             url, title = self.page_info()
-            raw_nodes = self.client.send("Accessibility.getFullAXTree").get("nodes") or []
+            raw_nodes = self._collect_full_ax_tree()
             curr = snapshot.build_snapshot_from_ax_tree(raw_nodes, url=url, title=title)
             self._preserve_som_marks(curr, latest if latest is not None else baseline)
             self._save_snapshot(curr)
@@ -551,8 +652,10 @@ class BrowserPage:
                     "objectId": object_id,
                     "functionDeclaration": (
                         "function() {"
-                        "  this.scrollIntoView({block:'center', inline:'center'});"
-                        "  const r = this.getBoundingClientRect();"
+                        "  const el = this.nodeType === 3 ? this.parentElement : this;"
+                        "  if (!el || !el.getBoundingClientRect) return null;"
+                        "  el.scrollIntoView({block:'center', inline:'center'});"
+                        "  const r = el.getBoundingClientRect();"
                         "  return {x: r.left + r.width/2, y: r.top + r.height/2,"
                         " w: r.width, h: r.height};"
                         "}"
@@ -1202,8 +1305,17 @@ class BrowserPage:
             if text is not None:
                 found_text = bool(
                     self.eval_js(
-                        "((t) => (document.body ? (document.body.innerText || '') : '')"
-                        f".includes(t))({json.dumps(text)})",
+                        "((t) => {"
+                        "  function hasText(doc, d) {"
+                        "    if (!doc || d > 4) return false;"
+                        "    if (doc.body && (doc.body.innerText || '').includes(t)) return true;"
+                        "    for (const f of doc.querySelectorAll('iframe')) {"
+                        "      try { if (hasText(f.contentDocument, d + 1)) return true; } "
+                        "catch (_) {}"
+                        "    }"
+                        "    return false;"
+                        "  }"
+                        f"  return hasText(document, 0); }})({json.dumps(text)})",
                         await_promise=False,
                     )
                 )
@@ -1259,8 +1371,20 @@ class BrowserPage:
                 raise BrowserError(f"element not found for selector: {selector!r}")
             return str(out)
         out = self.eval_js(
-            "(document.body ? document.body.innerText"
-            " : document.documentElement.innerText || '').trim()",
+            "(() => {"
+            "  const chunks = [];"
+            "  function collect(doc, d) {"
+            "    if (!doc || d > 4) return;"
+            "    const t = (doc.body ? doc.body.innerText"
+            "      : (doc.documentElement ? doc.documentElement.innerText : '') || '').trim();"
+            "    if (t) chunks.push(t);"
+            "    for (const f of doc.querySelectorAll('iframe')) {"
+            "      try { if (f.contentDocument) collect(f.contentDocument, d + 1); } catch (_) {}"
+            "    }"
+            "  }"
+            "  collect(document, 0);"
+            "  return chunks.join('\\n\\n');"
+            "})()",
             await_promise=False,
         )
         return str(out or "")
