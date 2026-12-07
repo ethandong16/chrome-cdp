@@ -1,0 +1,489 @@
+"""Agent-native page interaction CLI commands."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from .. import browser, cdp, pipeline, server, targets
+from . import common
+
+
+def _open_page(
+    args: argparse.Namespace,
+    *,
+    auto_start: bool = True,
+    new_tab: bool = False,
+) -> browser.BrowserPage:
+    current, directory = common.require_running(args, auto_start=auto_start)
+    return browser.BrowserPage.connect(
+        current.port,
+        bind=current.bind,
+        target_spec=getattr(args, "target", None),
+        instance_dir=directory,
+        new_tab=new_tab,
+    )
+
+
+def _print_action(res: browser.ActionResult, *, as_json: bool = False) -> None:
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "summary": res.summary,
+                    "diff": res.diff,
+                    "dialog": res.dialog,
+                    "data": res.data,
+                    "stats": res.stats,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(res.format_text())
+
+
+def _run_guarded(fn: Any) -> int:
+    try:
+        return int(fn())
+    except (browser.BrowserError, targets.TargetError, cdp.CDPError, server.ServerError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=True, new_tab=bool(args.new_tab)) as page:
+            res = page.open(
+                args.url,
+                wait=args.wait,
+                timeout=float(args.timeout),
+                snap_after=bool(args.snap),
+                interactive=bool(args.interactive),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_snap(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            snap_obj, text = page.snap(
+                interactive=bool(args.interactive),
+                all_refs=bool(args.all_refs),
+                diff=bool(args.diff),
+                selector=args.selector,
+                max_depth=args.max_depth,
+                max_text=int(args.max_text),
+                include_urls=bool(args.urls),
+                vision_hints=not bool(args.no_vision_hints),
+                stats=bool(args.stats),
+            )
+        if args.json:
+            print(json.dumps(snap_obj.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(text)
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_click(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        button = "right" if args.right else args.button
+        with _open_page(args, auto_start=False) as page:
+            res = page.click(
+                ref=args.ref,
+                selector=args.selector,
+                xy=xy,
+                button=button,
+                double=bool(args.double),
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
+                on_dialog=args.on_dialog,
+                dialog_prompt=args.dialog_prompt,
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_fill(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        if args.value is not None:
+            ref: str | None = args.target_or_value
+            value = args.value
+        elif args.selector or xy is not None or args.append:
+            ref = None
+            value = args.target_or_value
+        else:
+            raise browser.BrowserError(
+                "usage: chrome-cdp fill <ref> <value>, "
+                "fill --selector CSS <value>, or fill --append <value>"
+            )
+        with _open_page(args, auto_start=False) as page:
+            res = page.fill(
+                value,
+                ref=ref,
+                selector=args.selector,
+                xy=xy,
+                append=bool(args.append),
+                delay_ms=int(args.delay_ms),
+                submit=bool(args.submit),
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_press(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            res = page.press(
+                args.key,
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_select(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            res = page.select(
+                ref=args.ref,
+                selector=args.selector,
+                value=args.value,
+                label=args.label,
+                index=args.index,
+                diff=not bool(args.no_diff),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_scroll(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        with _open_page(args, auto_start=False) as page:
+            res = page.scroll(
+                direction=args.direction,
+                amount=int(args.amount),
+                ref=args.ref,
+                selector=args.selector,
+                xy=xy,
+                diff=bool(args.diff),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            res = page.wait(
+                text=args.text,
+                selector=args.selector,
+                url=args.url,
+                js=args.js,
+                ms=args.ms,
+                gone=bool(args.gone),
+                timeout=float(args.timeout),
+            )
+        print(res.summary)
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            val = page.eval_js(args.expression, await_promise=not bool(args.no_await))
+        if args.json or isinstance(val, (dict, list)):
+            print(json.dumps(val, ensure_ascii=False, indent=2))
+        elif val is None:
+            print("null")
+        elif isinstance(val, bool):
+            print("true" if val else "false")
+        else:
+            print(val)
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_text(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            out = page.text(selector=args.selector, markdown=bool(args.markdown))
+        print(out)
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_shot(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        fmt = "jpeg" if args.format == "jpg" else args.format
+        out_path: Path | None
+        if args.path:
+            out_path = Path(args.path).expanduser()
+        elif args.base64:
+            out_path = None
+        else:
+            out_path = Path(f"chrome-cdp-shot.{fmt}")
+
+        with _open_page(args, auto_start=False) as page:
+            sres = page.shot(
+                out_path,
+                full_page=bool(args.full_page),
+                fmt=fmt,
+                quality=args.quality,
+                som=bool(args.som),
+                max_marks=int(args.max_marks),
+                selector=args.selector,
+            )
+
+        if args.json:
+            payload: dict[str, Any] = {
+                "path": str(sres.path) if sres.path else None,
+                "format": sres.fmt,
+                "bytes": len(sres.data),
+                "marks": [
+                    {
+                        "ref": m.ref,
+                        "role": m.role or m.tag,
+                        "name": m.name,
+                        "center": list(m.center),
+                        "in_shadow": m.in_shadow,
+                    }
+                    for m in sres.som_marks
+                ],
+            }
+            if args.base64:
+                payload["base64"] = sres.base64_data
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.base64:
+            print(sres.base64_data)
+            return 0
+
+        print(f"saved {sres.path} ({len(sres.data)} bytes)")
+        legend = sres.format_legend()
+        if legend:
+            print(legend)
+        return 0
+
+    return _run_guarded(_do)
+
+
+def _load_steps(source: str) -> list[dict[str, Any]]:
+    raw = sys.stdin.read() if source == "-" else None
+    if raw is None:
+        candidate = Path(source).expanduser()
+        raw = candidate.read_text(encoding="utf-8") if candidate.is_file() else source
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise browser.BrowserError(f"invalid JSON pipeline: {exc}") from exc
+    if isinstance(parsed, dict) and isinstance(parsed.get("steps"), list):
+        parsed = parsed["steps"]
+    if not isinstance(parsed, list):
+        raise browser.BrowserError("pipeline must be a JSON array of step objects")
+    return parsed
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        steps = _load_steps(args.source)
+        with _open_page(args, auto_start=True) as page:
+            report = pipeline.run_pipeline(
+                page,
+                steps,
+                stop_on_error=not bool(args.continue_on_error),
+                default_diff=bool(args.diff),
+            )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] else 1
+
+    return _run_guarded(_do)
+
+
+def _add_target_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or 'default')")
+    parser.add_argument("--target", help="tab index, target ID prefix, or URL/title substring")
+
+
+def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    open_p = sub.add_parser("open", help="navigate to a URL (auto-starts Chrome if stopped)")
+    _add_target_flags(open_p)
+    open_p.add_argument("url", help="URL to open (e.g. https://example.com)")
+    open_p.add_argument("--new-tab", action="store_true", help="open in a new tab")
+    open_p.add_argument(
+        "--wait",
+        choices=("none", "domcontentloaded", "load", "networkidle"),
+        default="load",
+    )
+    open_p.add_argument("--timeout", type=float, default=30.0)
+    open_p.add_argument("--snap", action="store_true", help="print compressed AX snapshot")
+    open_p.add_argument("-i", "--interactive", action="store_true", help="interactive refs only")
+    open_p.add_argument("--stats", action="store_true", help="include compression stats")
+    open_p.add_argument("--json", action="store_true")
+    open_p.set_defaults(func=cmd_open)
+
+    snap_p = sub.add_parser("snap", help="capture a compressed accessibility tree snapshot")
+    _add_target_flags(snap_p)
+    snap_p.add_argument("-i", "--interactive", action="store_true", help="interactive nodes only")
+    snap_p.add_argument("--all-refs", action="store_true", help="assign [eN] refs to all nodes")
+    snap_p.add_argument("--diff", action="store_true", help="show diff against previous snapshot")
+    snap_p.add_argument("--selector", help="scope snapshot to CSS selector (supports >>> shadow)")
+    snap_p.add_argument("--max-depth", type=int)
+    snap_p.add_argument("--max-text", type=int, default=120)
+    snap_p.add_argument("--urls", action="store_true", help="include link href URLs")
+    snap_p.add_argument("--no-vision-hints", action="store_true")
+    snap_p.add_argument("--stats", action="store_true")
+    snap_p.add_argument("--json", action="store_true")
+    snap_p.set_defaults(func=cmd_snap)
+
+    click_p = sub.add_parser("click", help="click a ref, CSS selector, or X,Y coordinates")
+    _add_target_flags(click_p)
+    click_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
+    click_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
+    click_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    click_p.add_argument("--button", choices=("left", "right", "middle"), default="left")
+    click_p.add_argument("--right", action="store_true", help="shorthand for --button right")
+    click_p.add_argument("--double", action="store_true", help="double-click")
+    click_p.add_argument("--no-diff", action="store_true")
+    click_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
+    click_p.add_argument(
+        "--on-dialog",
+        choices=("accept", "dismiss"),
+        help="auto-handle JS alert/confirm/prompt opened by click",
+    )
+    click_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
+    click_p.add_argument("--stats", action="store_true")
+    click_p.add_argument("--json", action="store_true")
+    click_p.set_defaults(func=cmd_click)
+
+    fill_p = sub.add_parser("fill", help="clear and insert text (or --append without clearing)")
+    _add_target_flags(fill_p)
+    fill_p.add_argument("target_or_value", help="ref (with value) or value (with --selector/--xy)")
+    fill_p.add_argument("value", nargs="?", help="text to insert when first arg is a ref")
+    fill_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
+    fill_p.add_argument("--xy", help="viewport coordinates X,Y")
+    fill_p.add_argument(
+        "--append",
+        action="store_true",
+        help="append without clearing (types into focused element if no target is given)",
+    )
+    fill_p.add_argument("--delay-ms", type=int, default=0, help="per-character typing delay (ms)")
+    fill_p.add_argument("--submit", action="store_true", help="press Enter after inserting text")
+    fill_p.add_argument("--no-diff", action="store_true")
+    fill_p.add_argument("--full", action="store_true")
+    fill_p.add_argument("--stats", action="store_true")
+    fill_p.add_argument("--json", action="store_true")
+    fill_p.set_defaults(func=cmd_fill)
+
+    press_p = sub.add_parser("press", help="press a key or chord (e.g. Enter, Control+a)")
+    _add_target_flags(press_p)
+    press_p.add_argument("key")
+    press_p.add_argument("--no-diff", action="store_true")
+    press_p.add_argument("--full", action="store_true")
+    press_p.add_argument("--stats", action="store_true")
+    press_p.add_argument("--json", action="store_true")
+    press_p.set_defaults(func=cmd_press)
+
+    sel_p = sub.add_parser("select", help="select an option inside a <select> element")
+    _add_target_flags(sel_p)
+    sel_p.add_argument("ref", nargs="?")
+    sel_p.add_argument("--selector")
+    sel_p.add_argument("--value")
+    sel_p.add_argument("--label")
+    sel_p.add_argument("--index", type=int)
+    sel_p.add_argument("--no-diff", action="store_true")
+    sel_p.add_argument("--stats", action="store_true")
+    sel_p.add_argument("--json", action="store_true")
+    sel_p.set_defaults(func=cmd_select)
+
+    scr_p = sub.add_parser("scroll", help="scroll viewport or scroll an element into view")
+    _add_target_flags(scr_p)
+    scr_p.add_argument("direction", nargs="?", default="down")
+    scr_p.add_argument("amount", nargs="?", type=int, default=500)
+    scr_p.add_argument("--ref")
+    scr_p.add_argument("--selector")
+    scr_p.add_argument("--xy")
+    scr_p.add_argument("--diff", action="store_true")
+    scr_p.add_argument("--stats", action="store_true")
+    scr_p.add_argument("--json", action="store_true")
+    scr_p.set_defaults(func=cmd_scroll)
+
+    wait_p = sub.add_parser("wait", help="wait for text, selector, URL regex, JS predicate, or ms")
+    _add_target_flags(wait_p)
+    wait_p.add_argument("--text")
+    wait_p.add_argument("--selector")
+    wait_p.add_argument("--url", help="URL regular expression")
+    wait_p.add_argument("--js", help="JavaScript predicate expression")
+    wait_p.add_argument("--ms", type=int, help="fixed delay in milliseconds")
+    wait_p.add_argument("--gone", action="store_true", help="wait until condition becomes false")
+    wait_p.add_argument("--timeout", type=float, default=15.0)
+    wait_p.set_defaults(func=cmd_wait)
+
+    eval_p = sub.add_parser("eval", help="evaluate JavaScript in the page")
+    _add_target_flags(eval_p)
+    eval_p.add_argument("expression")
+    eval_p.add_argument("--no-await", action="store_true")
+    eval_p.add_argument("--json", action="store_true")
+    eval_p.set_defaults(func=cmd_eval)
+
+    text_p = sub.add_parser("text", help="extract clean visible text or lightweight Markdown")
+    _add_target_flags(text_p)
+    text_p.add_argument("--selector")
+    text_p.add_argument("-m", "--markdown", action="store_true")
+    text_p.set_defaults(func=cmd_text)
+
+    shot_p = sub.add_parser("shot", help="capture screenshot (supports --som Set-of-Marks overlay)")
+    _add_target_flags(shot_p)
+    shot_p.add_argument("path", nargs="?", help="output path (default: chrome-cdp-shot.<fmt>)")
+    shot_p.add_argument("--som", action="store_true", help="annotate controls with [mN]/[cN] tags")
+    shot_p.add_argument("--max-marks", type=int, default=120)
+    shot_p.add_argument("--full-page", action="store_true")
+    shot_p.add_argument("--selector")
+    shot_p.add_argument("--format", choices=("png", "jpeg", "jpg", "webp"), default="png")
+    shot_p.add_argument("--quality", type=int)
+    shot_p.add_argument("--base64", action="store_true", help="print base64 image payload")
+    shot_p.add_argument("--json", action="store_true")
+    shot_p.set_defaults(func=cmd_shot)
+
+    run_p = sub.add_parser("run", help="run a sequential JSON step array in one call")
+    _add_target_flags(run_p)
+    run_p.add_argument("source", help="inline JSON, .json file path, or '-' for stdin")
+    run_p.add_argument("--continue-on-error", action="store_true")
+    run_p.add_argument("--diff", action="store_true", help="enable AX diffs on each action step")
+    run_p.set_defaults(func=cmd_run)

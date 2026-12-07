@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from .. import __version__
-from . import common, lifecycle, mcp_cmd, supervisor, tabs
+from . import common, lifecycle, mcp_cmd, page, supervisor, tabs
 
 DEFAULT_PORT = common.DEFAULT_PORT
 DEFAULT_BIND = common.DEFAULT_BIND
@@ -150,6 +150,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p.add_argument("--performance-crux", action="store_true")
     mcp_p.add_argument("mcp_args", nargs=argparse.REMAINDER)
     mcp_p.set_defaults(func=mcp_cmd.cmd_mcp)
+
+    page.register_page_parsers(sub)
 
     sup_p = sub.add_parser("_supervise", help=argparse.SUPPRESS)
     add_run_flags(sup_p)
