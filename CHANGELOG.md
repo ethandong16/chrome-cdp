@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Added
 - Named multi-instance management: `start [name]`, `--name`, `CHROME_CDP_NAME`, `ls` (`list`) showing PID, endpoint, mode, RSS memory, tab count, and uptime, `stop --all`, and `rm <name> [--force]`.
 - Headed login takeover: `chrome-cdp login [url]` opens a visible window on the same profile for manual login or 2FA, then resumes headless when closed (`--no-resume` leaves the instance stopped).
