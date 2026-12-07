@@ -38,11 +38,23 @@ MACOS_APP_CANDIDATES = (
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 )
 
+_VIEWPORT_RE = re.compile(r"^\s*(\d+)\s*[xX,]\s*(\d+)\s*$")
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class ServerError(RuntimeError):
     """Raised when the Chrome CDP server cannot be started or managed."""
+
+
+def parse_viewport(viewport: str) -> tuple[int, int]:
+    """Parse a viewport string such as ``1280x800`` or ``1280,800``."""
+    match = _VIEWPORT_RE.match(viewport)
+    if not match:
+        raise ServerError(f"invalid viewport {viewport!r}: expected WIDTHxHEIGHT (e.g. 1280x800)")
+    width, height = int(match.group(1)), int(match.group(2))
+    if not (1 <= width <= 16384 and 1 <= height <= 16384):
+        raise ServerError(f"viewport dimensions out of range: {width}x{height}")
+    return width, height
 
 
 def max_log_bytes_from_env() -> int:
@@ -161,6 +173,10 @@ def free_port(bind: str = "127.0.0.1") -> int:
         return int(sock.getsockname()[1])
 
 
+def _has_flag(args: list[str], prefix: str) -> bool:
+    return any(item == prefix or item.startswith(f"{prefix}=") for item in args)
+
+
 def compose_flags(
     *,
     chrome: str,
@@ -169,8 +185,19 @@ def compose_flags(
     user_data_dir: Path,
     headless: bool = True,
     extra_args: list[str] | None = None,
+    gpu: bool | None = None,
+    extensions: list[str] | None = None,
+    proxy: str | None = None,
+    viewport: str | None = None,
+    user_agent: str | None = None,
+    initial_url: str = "about:blank",
 ) -> list[str]:
     """Build Chrome argv using ``--switch=value`` syntax."""
+    extras = list(extra_args or [])
+    ext_paths = [str(Path(item).expanduser().resolve(strict=False)) for item in (extensions or [])]
+    has_ext = bool(ext_paths) or _has_flag(extras, "--load-extension")
+    enable_gpu = _has_flag(extras, "--enable-gpu") if gpu is None else gpu
+
     # Chrome only understands ``--switch=value``. The space-separated form
     # leaves the value as a positional argument, which headless mode rejects
     # with "Multiple targets are not supported in headless mode".
@@ -183,14 +210,33 @@ def compose_flags(
         "--no-default-browser-check",
         "--disable-background-networking",
         "--disable-dev-shm-usage",
-        "--disable-extensions",
         "--disable-sync",
-        "--disable-gpu",
     ]
+    if ext_paths:
+        joined = ",".join(ext_paths)
+        flags += [
+            f"--disable-extensions-except={joined}",
+            f"--load-extension={joined}",
+        ]
+    elif not has_ext:
+        flags.append("--disable-extensions")
+
+    if not enable_gpu and not _has_flag(extras, "--disable-gpu"):
+        flags.append("--disable-gpu")
+
+    if proxy:
+        flags.append(f"--proxy-server={proxy}")
+    if viewport:
+        width, height = parse_viewport(viewport)
+        flags.append(f"--window-size={width},{height}")
+    if user_agent:
+        flags.append(f"--user-agent={user_agent}")
+
     if headless:
         flags += ["--headless=new", "--hide-scrollbars", "--mute-audio"]
-    flags += extra_args or []
-    flags.append("about:blank")
+
+    flags += extras
+    flags.append(initial_url)
     return flags
 
 

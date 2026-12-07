@@ -365,3 +365,41 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
     assert "before-rotate" in out
     assert "after-rename" in out
     assert "after-trunc" in out
+
+
+def test_compose_flags_explicit_options(tmp_path: Path) -> None:
+    ext = tmp_path / "my-ext"
+    flags = server.compose_flags(
+        chrome="chrome",
+        port=0,
+        bind="127.0.0.1",
+        user_data_dir=tmp_path / "p",
+        gpu=True,
+        extensions=[str(ext)],
+        proxy="socks5://127.0.0.1:1080",
+        viewport="1440x900",
+        user_agent="CustomUA/1.0",
+        initial_url="https://example.com",
+    )
+    assert "--remote-debugging-port=0" in flags
+    assert "--disable-gpu" not in flags
+    assert "--disable-extensions" not in flags
+    assert f"--load-extension={ext.resolve(strict=False)}" in flags
+    assert "--proxy-server=socks5://127.0.0.1:1080" in flags
+    assert "--window-size=1440,900" in flags
+    assert "--user-agent=CustomUA/1.0" in flags
+    assert flags[-1] == "https://example.com"
+
+    # Respects --enable-gpu / --load-extension passed via extra_args.
+    flags_extra = server.compose_flags(
+        chrome="chrome",
+        port=9222,
+        bind="127.0.0.1",
+        user_data_dir=tmp_path / "p",
+        extra_args=["--enable-gpu", "--load-extension=/tmp/e"],
+    )
+    assert "--disable-gpu" not in flags_extra
+    assert "--disable-extensions" not in flags_extra
+
+    with pytest.raises(server.ServerError):
+        server.parse_viewport("invalid")
