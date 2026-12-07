@@ -186,6 +186,24 @@ def port_available(port: int, bind: str = "127.0.0.1") -> bool:
     return True
 
 
+def wait_port_available(
+    port: int,
+    bind: str = "127.0.0.1",
+    timeout: float = 5.0,
+    *,
+    poll_interval: float = 0.05,
+) -> bool:
+    """Wait until ``(bind, port)`` can be bound, returning ``False`` on timeout."""
+    if port <= 0 or port_available(port, bind):
+        return True
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        time.sleep(poll_interval)
+        if port_available(port, bind):
+            return True
+    return port_available(port, bind)
+
+
 def free_port(bind: str = "127.0.0.1") -> int:
     """Ask the OS for an unused ephemeral TCP port on ``bind``."""
     clean = bind.strip().strip("[]") or "127.0.0.1"
@@ -753,6 +771,65 @@ def process_group_rss_kb(pgid: int) -> int | None:
     return total_kb if found else None
 
 
+def _other_group_members_alive(pgid: int) -> bool:
+    """Return whether any non-zombie process still belongs to process group ``pgid``."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+
+    proc = Path("/proc")
+    if proc.is_dir():
+        try:
+            entries = list(proc.iterdir())
+        except OSError:
+            return False
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                rest = stat_text.rsplit(")", 1)[1].split()
+                state_code = rest[0]
+                proc_pgrp = int(rest[2])
+            except (OSError, IndexError, ValueError):
+                continue
+            if proc_pgrp == pgid and state_code != "Z":
+                return True
+        return False
+
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "pgid=,stat="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if result.returncode != 0:
+        return False
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            proc_pgrp = int(parts[0])
+        except ValueError:
+            continue
+        if proc_pgrp == pgid and not parts[1].startswith("Z"):
+            return True
+    return False
+
+
+def _group_alive(process_id: int) -> bool:
+    """Return whether ``process_id`` or any non-zombie member of its process group is alive."""
+    return alive(process_id) or _other_group_members_alive(process_id)
+
+
 def kill_group(process_id: int, sig: int) -> None:
     """Signal the whole process group Chrome was started in."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -761,11 +838,14 @@ def kill_group(process_id: int, sig: int) -> None:
 
 def stop(process_id: int, timeout: float = 10.0) -> None:
     """Stop a detached Chrome by pid: SIGTERM, then SIGKILL, the process group."""
-    if not alive(process_id):
+    if not _group_alive(process_id):
         return
     kill_group(process_id, signal.SIGTERM)
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and alive(process_id):
+    while time.monotonic() < deadline and _group_alive(process_id):
         time.sleep(0.1)
-    if alive(process_id):
+    if _group_alive(process_id):
         kill_group(process_id, signal.SIGKILL)
+        kill_deadline = time.monotonic() + min(2.0, max(0.05, timeout))
+        while time.monotonic() < kill_deadline and _group_alive(process_id):
+            time.sleep(0.05)

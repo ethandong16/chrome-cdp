@@ -324,6 +324,8 @@ def cleanup_dead_or_hung(current: state.State) -> None:
     """Stop a hung Chrome process we still own before replacing it."""
     if current.alive() and server.owns_process(current.pid, current.user_data_dir):
         server.stop(current.pid)
+        if current.port > 0:
+            server.wait_port_available(current.port, current.bind, timeout=5.0)
 
 
 def launch_and_record(
@@ -461,6 +463,9 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
                 outcome = "stopped" if killed_any else "stale_reused"
         else:
             outcome = "stopped" if killed_any else "stale_dead"
+
+        if killed_any and current.port > 0:
+            server.wait_port_available(current.port, current.bind, timeout=5.0)
 
         state_path.unlink(missing_ok=True)
         state.set_active_target(directory, None)

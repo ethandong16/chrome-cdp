@@ -7,6 +7,8 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -430,3 +432,46 @@ def test_port_available_handles_active_listener_and_time_wait() -> None:
 
     # Once the listener is gone, TIME_WAIT must not block reuse.
     assert server.port_available(port, "127.0.0.1") is True
+
+
+def test_wait_port_available_waits_for_listener_close() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    try:
+        assert (
+            server.wait_port_available(port, "127.0.0.1", timeout=0.05, poll_interval=0.01) is False
+        )
+
+        def _close_soon() -> None:
+            time.sleep(0.1)
+            listener.close()
+
+        closer = threading.Thread(target=_close_soon, daemon=True)
+        closer.start()
+        assert (
+            server.wait_port_available(port, "127.0.0.1", timeout=2.0, poll_interval=0.02) is True
+        )
+        closer.join(timeout=1.0)
+    finally:
+        listener.close()
+
+
+def test_stop_waits_for_lingering_group_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    signals_sent: list[int] = []
+    checks = {"n": 0}
+
+    def fake_other_alive(_pgid: int) -> bool:
+        checks["n"] += 1
+        return checks["n"] < 3
+
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(server, "_other_group_members_alive", fake_other_alive)
+    monkeypatch.setattr(server, "kill_group", lambda _pid, sig: signals_sent.append(sig))
+
+    server.stop(12345, timeout=1.0)
+    assert signals_sent == [signal.SIGTERM]
+    assert checks["n"] >= 3

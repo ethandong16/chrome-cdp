@@ -260,6 +260,8 @@ def cmd_login(args: argparse.Namespace) -> int:
                 headed_record.pid, headed_record.user_data_dir
             ):
                 server.stop(headed_record.pid)
+            if headed_record.port > 0:
+                server.wait_port_available(headed_record.port, headed_record.bind, timeout=5.0)
             state_path.unlink(missing_ok=True)
 
     if not resume_headless:

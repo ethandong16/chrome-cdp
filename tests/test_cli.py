@@ -378,6 +378,7 @@ def test_login_headed_takeover_and_resume_headless(
     monkeypatch.setattr(server, "alive", lambda pid: pid in alive_set)
     monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
     monkeypatch.setattr(server, "stop", lambda pid: alive_set.discard(pid))
+    monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.setattr(
         server,
         "endpoint_alive",
