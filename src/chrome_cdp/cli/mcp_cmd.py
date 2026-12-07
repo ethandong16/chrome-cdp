@@ -1,4 +1,4 @@
-"""MCP stdio bridge command."""
+"""MCP stdio command supporting built-in native/slim servers and chrome-devtools-mcp."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ import shutil
 import sys
 from pathlib import Path
 
-from .. import server
+from .. import mcp_native, server, state
 from . import common
 
 
 def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, list[str]]:
-    """Build ``(executable, argv)`` for ``chrome-devtools-mcp``."""
+    """Build ``(executable, argv)`` for upstream ``chrome-devtools-mcp``."""
     extra_mcp = list(getattr(args, "mcp_args", None) or [])
     if extra_mcp and extra_mcp[0] == "--":
         extra_mcp = extra_mcp[1:]
@@ -34,7 +34,9 @@ def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, li
 
     npx = shutil.which("npx")
     if not npx:
-        raise server.ServerError("npx not found in PATH; install Node.js or set CHROME_CDP_MCP_BIN")
+        raise server.ServerError(
+            "npx not found in PATH; install Node.js, set CHROME_CDP_MCP_BIN, or use --native"
+        )
     package = (
         getattr(args, "mcp_package", None)
         or os.environ.get("CHROME_CDP_MCP_PACKAGE")
@@ -43,9 +45,38 @@ def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, li
     return npx, [npx, "-y", package, *flags]
 
 
+def resolve_backend(args: argparse.Namespace) -> str:
+    """Return ``'slim'``, ``'native'``, or ``'devtools'``."""
+    if getattr(args, "slim", False):
+        return "slim"
+    if getattr(args, "native", False):
+        return "native"
+    if getattr(args, "devtools", False):
+        return "devtools"
+    if os.environ.get("CHROME_CDP_MCP_BIN") or shutil.which("npx"):
+        return "devtools"
+    return "native"
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     try:
         settings = common.resolve_settings(args)
+        backend = resolve_backend(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if backend in ("native", "slim"):
+
+        def _ensure() -> tuple[state.State, Path]:
+            record, _, _ = common.ensure_detached(settings)
+            directory, _, _ = common.state_paths(settings.name)
+            return record, directory
+
+        srv = mcp_native.NativeMCPServer(_ensure, slim=(backend == "slim"))
+        return srv.serve()
+
+    try:
         record, _, _ = common.ensure_detached(settings)
         exe, argv = build_mcp_argv(args, record.endpoint_url)
     except server.ServerError as exc:

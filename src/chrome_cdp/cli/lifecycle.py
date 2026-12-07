@@ -520,6 +520,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "mcp": {
             "ok": mcp_ok,
+            "native_ok": True,
             "mcp_bin": mcp_bin,
             "mcp_bin_executable": mcp_bin_executable,
             "npx": npx_path,

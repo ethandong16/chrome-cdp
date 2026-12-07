@@ -143,8 +143,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     tabs.register_tabs_parser(sub)
 
-    mcp_p = sub.add_parser("mcp", help="serve chrome-devtools-mcp on stdio")
+    mcp_p = sub.add_parser(
+        "mcp",
+        help="serve MCP on stdio (--native/--slim zero-Node, or --devtools chrome-devtools-mcp)",
+    )
     add_run_flags(mcp_p)
+    mode_group = mcp_p.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--native",
+        action="store_true",
+        help="use built-in zero-Node MCP server (9 compact tools)",
+    )
+    mode_group.add_argument(
+        "--slim",
+        action="store_true",
+        help="use built-in zero-Node MCP server (4 minimal tools)",
+    )
+    mode_group.add_argument(
+        "--devtools",
+        action="store_true",
+        help="bridge upstream chrome-devtools-mcp via npx / CHROME_CDP_MCP_BIN",
+    )
     mcp_p.add_argument("--mcp-package", help="npm package spec for chrome-devtools-mcp")
     mcp_p.add_argument("--usage-statistics", action="store_true")
     mcp_p.add_argument("--performance-crux", action="store_true")
