@@ -16,6 +16,11 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run mypy
+      - name: Syntax-check bundled JS helpers
+        run: |
+          for f in src/chrome_cdp/js/*.js; do
+            node --check "$f"
+          done
 
   test:
     strategy:
@@ -33,9 +38,38 @@ jobs:
       - run: uv sync --frozen
       - run: uv run pytest
 
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Run headless Chrome E2E tests
+        env:
+          CHROME_CDP_E2E: "1"
+        run: uv run pytest tests/test_e2e.py -v
+
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv build
+      - name: Verify bundled JS files are inside wheel
+        run: |
+          python3 -c '
+          import glob, zipfile
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          expected = [
+              "chrome_cdp/js/vision_detect.js",
+              "chrome_cdp/js/som_inject.js",
+              "chrome_cdp/js/som_cleanup.js",
+              "chrome_cdp/js/text_markdown.js",
+          ]
+          missing = [e for e in expected if e not in names]
+          assert not missing, f"missing JS assets in wheel: {missing}"
+          print("Verified JS assets in", whl)
+          '

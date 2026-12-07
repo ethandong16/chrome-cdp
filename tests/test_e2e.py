@@ -1,0 +1,304 @@
+"""End-to-end integration test against a real headless Chrome binary.
+
+Enabled when ``CHROME_CDP_E2E=1`` is set in the environment.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import signal
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from chrome_cdp import server
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("CHROME_CDP_E2E") != "1",
+    reason="set CHROME_CDP_E2E=1 to run live headless Chrome integration tests",
+)
+
+_HTML = """<!doctype html>
+<html>
+<head><title>E2E Playground</title></head>
+<body>
+  <header><h1>Playground Title</h1></header>
+  <main>
+    <p>Static welcome paragraph that should not reappear in diffs.</p>
+    <form id="f" onsubmit="event.preventDefault();
+      document.getElementById('out').textContent =
+        'Hello ' + document.getElementById('name').value +
+        ' (' + document.getElementById('role').value +
+        ', agree=' + document.getElementById('agree').checked + ')';">
+      <label for="name">Name</label>
+      <input id="name" type="text" value="old-value" />
+      <label for="role">Role</label>
+      <select id="role">
+        <option value="dev">Developer</option>
+        <option value="ops">Operator</option>
+      </select>
+      <label><input id="agree" type="checkbox" /> Accept terms</label>
+      <button type="submit">Save Profile</button>
+    </form>
+    <button id="confirmBtn"
+      onclick="document.getElementById('out').textContent='confirm='+confirm('proceed?')">
+      Show Confirm
+    </button>
+    <div id="out" role="status">idle</div>
+    <div id="shadow-host"></div>
+    <canvas id="board" width="320" height="180" aria-label="Game Canvas"></canvas>
+    <a id="nextLink" href="/page2">Go to Page 2</a>
+  </main>
+  <script>
+    const ctx = document.getElementById('board').getContext('2d');
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillRect(0, 0, 320, 180);
+    window.__canvasClicks = 0;
+    document.getElementById('board').addEventListener('click', () => {
+      window.__canvasClicks += 1;
+      document.getElementById('out').textContent = 'canvas-clicked-' + window.__canvasClicks;
+    });
+    const host = document.getElementById('shadow-host');
+    const sr = host.attachShadow({mode: 'open'});
+    sr.innerHTML = '<button id="sbtn">Shadow Button</button>';
+    sr.getElementById('sbtn').addEventListener('click', () => {
+      document.getElementById('out').textContent = 'shadow-clicked';
+    });
+  </script>
+</body>
+</html>
+"""
+
+_PAGE2 = """<!doctype html>
+<html><head><title>Page 2</title></head>
+<body><h1>Second Page</h1><a href="/">Back home</a></body>
+</html>
+"""
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = _PAGE2 if self.path == "/page2" else _HTML
+        raw = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def local_site() -> Iterator[str]:
+    with socketserver.TCPServer(("127.0.0.1", 0), _Handler) as httpd:
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            httpd.shutdown()
+            thread.join(timeout=2.0)
+
+
+def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
+    try:
+        server.find_chrome()
+    except server.ServerError as exc:
+        pytest.skip(str(exc))
+
+    env = os.environ.copy()
+    env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    # Ensure local CDP probes bypass bogus system proxy settings.
+    env["HTTP_PROXY"] = "http://127.0.0.1:1"
+    env["ALL_PROXY"] = "http://127.0.0.1:1"
+
+    def run_cli(
+        *args: str,
+        check: bool = True,
+        stdin_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "chrome_cdp.cli", *args],
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+        if check and proc.returncode != 0:
+            raise AssertionError(
+                f"command failed {args} (rc={proc.returncode})\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
+        return proc
+
+    try:
+        # 1. Start with ephemeral port 0 + viewport and verify restart preserves options.
+        run_cli("start", "--port", "0", "--viewport", "1280x800")
+        st = json.loads(run_cli("status", "--json").stdout)
+        assert st["running"] is True and st["port"] > 0 and st["viewport"] == "1280x800"
+        run_cli("restart")
+        st2 = json.loads(run_cli("status", "--json").stdout)
+        assert st2["port"] == st["port"] and st2["viewport"] == "1280x800"
+
+        # 2. Open + full snap, then interactive snap must NOT corrupt full diff baseline.
+        r_open = run_cli("open", local_site, "--snap", "--stats")
+        assert "! vision: [c1] <canvas>" in r_open.stdout
+        run_cli("snap", "-i")
+
+        snap_data = json.loads(run_cli("snap", "--json").stdout)
+        name_ref = next(n["ref"] for n in snap_data["nodes"] if n["role"] == "textbox" and n["ref"])
+        role_ref = next(
+            n["ref"] for n in snap_data["nodes"] if n["role"] == "combobox" and n["ref"]
+        )
+        agree_ref = next(
+            n["ref"] for n in snap_data["nodes"] if n["role"] == "checkbox" and n["ref"]
+        )
+        save_ref = next(
+            n["ref"] for n in snap_data["nodes"] if n["role"] == "button" and "Save" in n["name"]
+        )
+        confirm_ref = next(
+            n["ref"]
+            for n in snap_data["nodes"]
+            if n["role"] == "button" and "Confirm" in n["name"]
+        )
+
+        # Filtered snap right before fill; diff must remain minimal (no static paragraph re-added).
+        run_cli("snap", "-i")
+        r_fill = run_cli("fill", name_ref, "Alice", "--stats")
+        assert "Static welcome paragraph" not in r_fill.stdout
+        assert 'val="Alice"' in r_fill.stdout
+
+        run_cli("fill", "--append", "中文")
+        run_cli("select", role_ref, "--value", "ops")
+        run_cli("click", agree_ref)
+        r_clk = run_cli("click", save_ref)
+        assert "Hello Alice中文 (ops, agree=true)" in r_clk.stdout
+
+        # 3. Dialog handled inline with --on-dialog accept.
+        r_dlg = run_cli("click", confirm_ref, "--on-dialog", "accept")
+        assert "[accepted]" in r_dlg.stdout
+        assert "confirm=true" in r_dlg.stdout
+
+        # 4. Shadow DOM pierce click.
+        r_sh = run_cli("click", "--selector", "#shadow-host >>> #sbtn")
+        assert "shadow-clicked" in r_sh.stdout
+
+        # 5. Set-of-Marks screenshot, overlay cleanup, and canvas click.
+        som_png = tmp_path / "som.png"
+        r_som = run_cli("shot", str(som_png), "--som")
+        assert som_png.is_file() and som_png.stat().st_size > 1000
+        assert "[c1]" in r_som.stdout and "[shadow]" in r_som.stdout
+        leftover = run_cli(
+            "eval", "Boolean(document.getElementById('__chrome_cdp_som_overlay__'))"
+        ).stdout.strip()
+        assert leftover == "false"
+        r_canvas = run_cli("click", "c1")
+        assert "canvas-clicked-1" in r_canvas.stdout
+
+        # 6. Markdown extraction.
+        md = run_cli("text", "--markdown").stdout
+        assert "# Playground Title" in md and "[Go to Page 2]" in md
+
+        # 7. Sequential JSON run pipeline.
+        steps = json.dumps(
+            [
+                {"open": local_site},
+                {"click": {"selector": "#nextLink"}},
+                {"wait": {"text": "Second Page"}},
+                {"text": {"selector": "h1", "save": "heading"}},
+                {"eval": {"expr": "location.pathname", "save": "path"}},
+            ]
+        )
+        pipe_out = json.loads(run_cli("run", steps).stdout)
+        assert pipe_out["ok"] is True
+        assert pipe_out["saved"] == {"heading": "Second Page", "path": "/page2"}
+
+        # 8. Tabs pruning.
+        run_cli("tabs", "new", "about:blank")
+        run_cli("tabs", "new", local_site)
+        run_cli("tabs", "new", local_site)
+        before_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
+        run_cli("tabs", "prune")
+        after_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
+        assert len(after_tabs) < len(before_tabs)
+
+        # 9. Native (9 tools) & slim (4 tools) zero-Node MCP stdio server.
+        run_cli("open", local_site)
+        mcp_in = (
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2025-03-26"},
+                        }
+                    ),
+                    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "browser_eval",
+                                "arguments": {"expression": "document.title"},
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        replies = [
+            json.loads(line)
+            for line in run_cli("mcp", "--native", stdin_text=mcp_in).stdout.splitlines()
+            if line.strip()
+        ]
+        assert len(replies[1]["result"]["tools"]) == 9
+        assert replies[2]["result"]["content"][0]["text"] == "E2E Playground"
+
+        slim_in = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        slim_reply = json.loads(run_cli("mcp", "--slim", stdin_text=slim_in).stdout.strip())
+        assert len(slim_reply["result"]["tools"]) == 4
+
+        # 10. Multi-instance supervisor crash recovery.
+        run_cli("start", "worker1", "--port", "0", "--auto-restart")
+        w_st = json.loads(run_cli("status", "worker1", "--json").stdout)
+        old_pid = w_st["pid"]
+        assert w_st["supervisor_pid"] is not None
+        os.kill(old_pid, signal.SIGKILL)
+        restarted = False
+        for _ in range(40):
+            time.sleep(0.25)
+            probe = run_cli("status", "worker1", "--json", check=False)
+            if not probe.stdout.strip():
+                continue
+            cur = json.loads(probe.stdout)
+            if (
+                cur.get("running")
+                and cur.get("pid") != old_pid
+                and cur.get("restart_count", 0) >= 1
+            ):
+                restarted = True
+                break
+        assert restarted, "supervisor did not restart killed Chrome"
+
+        run_cli("stop", "--all")
+        run_cli("rm", "worker1")
+    finally:
+        run_cli("stop", "--all", check=False)
