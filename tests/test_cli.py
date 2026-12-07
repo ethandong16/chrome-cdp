@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from chrome_cdp import cli, server, state
+from chrome_cdp.cli import common, lifecycle, mcp_cmd
 
 
 def _make_state(home: Path, **overrides: Any) -> state.State:
@@ -34,7 +35,7 @@ def test_settings_env_and_cli_precedence(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("CHROME_CDP_ARGS", "--lang=zh-CN --window-size=1280,800")
 
     args = cli.build_parser().parse_args(["start"])
-    settings = cli._settings(args)
+    settings = common.resolve_settings(args)
     assert settings.port == 9333
     assert settings.bind == "0.0.0.0"
     assert settings.profile == tmp_path / "env-prof"
@@ -45,7 +46,7 @@ def test_settings_env_and_cli_precedence(tmp_path: Path, monkeypatch: pytest.Mon
     args_override = cli.build_parser().parse_args(
         ["start", "--port", "9444", "--bind", "::1", "--headed"]
     )
-    over = cli._settings(args_override)
+    over = common.resolve_settings(args_override)
     assert over.port == 9444
     assert over.bind == "::1"
     assert over.headless is False
@@ -78,6 +79,21 @@ def test_start_reuses_and_warns_on_mismatch(
     assert "warning: reusing existing instance" in captured.err
     assert "--headed" in captured.err
     assert "--port 9333" in captured.err
+
+
+def test_warn_mismatch_normalizes_symlink_profile(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_prof = tmp_path / "real-prof"
+    real_prof.mkdir()
+    link_prof = tmp_path / "link-prof"
+    link_prof.symlink_to(real_prof)
+
+    current = _make_state(tmp_path, user_data_dir=str(real_prof))
+    args = cli.build_parser().parse_args(["start", "--profile", str(link_prof)])
+    common.warn_if_mismatched(current, common.resolve_settings(args))
+    assert capsys.readouterr().err == ""
 
 
 def test_status_json_and_url_ws(
@@ -134,14 +150,22 @@ def test_status_stopped_and_stale(
     assert stale["state"] == "stale"
 
 
-def test_stop_and_restart(
+def test_stop_and_restart_preserves_previous_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     home = tmp_path / "home"
     monkeypatch.setenv("CHROME_CDP_HOME", str(home))
-    record = _make_state(home)
+    record = _make_state(
+        home,
+        port=9333,
+        headless=False,
+        gpu=True,
+        proxy="http://127.0.0.1:7890",
+        viewport="1440x900",
+        extra_args=["--lang=zh-CN"],
+    )
     record.save(home / "state.json")
 
     stopped_pids: list[int] = []
@@ -154,9 +178,7 @@ def test_stop_and_restart(
     assert not (home / "state.json").exists()
     assert capsys.readouterr().out.strip() == "stopped"
 
-    # Restart when stopped launches a fresh instance.
-    record.save(home / "state.json")
-    launched: list[int] = []
+    captured: list[cli.RunSettings] = []
 
     def fake_launch(
         settings: cli.RunSettings,
@@ -164,16 +186,55 @@ def test_stop_and_restart(
         state_path: Path,
         log_path: Path,
     ) -> tuple[state.State, dict[str, str]]:
-        launched.append(settings.port)
+        captured.append(settings)
         fresh = _make_state(directory, pid=99999, port=settings.port, headless=settings.headless)
         fresh.save(state_path)
         return fresh, {"Browser": "Chrome/131.0", "webSocketDebuggerUrl": fresh.endpoint}
 
-    monkeypatch.setattr(cli, "_launch_and_record", fake_launch)
-    assert cli.main(["restart", "--port", "9555", "--headed"]) == 0
-    assert stopped_pids == [record.pid, record.pid]
-    assert launched == [9555]
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    record.save(home / "state.json")
+    assert cli.main(["restart"]) == 0
+    assert len(captured) == 1
+    assert captured[0].port == 9333
+    assert captured[0].headless is False
+    assert captured[0].gpu is True
+    assert captured[0].proxy == "http://127.0.0.1:7890"
+    assert captured[0].viewport == "1440x900"
+    assert captured[0].extra == ["--lang=zh-CN"]
+    capsys.readouterr()
+
+    record.save(home / "state.json")
+    assert cli.main(["restart", "--headless", "--no-gpu", "--port", "9555"]) == 0
+    assert captured[1].headless is True
+    assert captured[1].gpu is False
+    assert captured[1].port == 9555
     assert "http://127.0.0.1:9555" in capsys.readouterr().out
+
+
+def test_stop_reports_stale_and_reused_pid_honestly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home, pid=77777)
+
+    record.save(home / "state.json")
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    assert cli.main(["stop"]) == 0
+    out_dead = capsys.readouterr().out.strip()
+    assert "stale state" in out_dead and "already exited" in out_dead
+
+    record.save(home / "state.json")
+    killed: list[int] = []
+    monkeypatch.setattr(server, "alive", lambda _pid: True)
+    monkeypatch.setattr(server, "owns_process", lambda _pid, _prof: False)
+    monkeypatch.setattr(server, "stop", lambda pid: killed.append(pid))
+    assert cli.main(["stop"]) == 0
+    assert killed == []
+    out_reused = capsys.readouterr().out.strip()
+    assert "belongs to another process" in out_reused and "not killed" in out_reused
 
 
 def test_logs_command(
@@ -196,12 +257,14 @@ def test_logs_command(
 def test_build_mcp_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
     monkeypatch.delenv("CHROME_CDP_MCP_PACKAGE", raising=False)
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+    monkeypatch.setattr(
+        mcp_cmd.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None
+    )
 
     args = cli.build_parser().parse_args(
         ["mcp", "--mcp-package", "chrome-devtools-mcp@1.0.0", "--", "--isolated"]
     )
-    exe, argv = cli._build_mcp_argv(args, "http://127.0.0.1:9222")
+    exe, argv = mcp_cmd.build_mcp_argv(args, "http://127.0.0.1:9222")
     assert exe == "/usr/bin/npx"
     assert argv == [
         "/usr/bin/npx",
@@ -214,28 +277,26 @@ def test_build_mcp_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         "--isolated",
     ]
 
-    # Local binary bypasses npx completely.
     local_bin = tmp_path / "chrome-devtools-mcp"
     local_bin.write_text("#!/bin/sh\n", encoding="utf-8")
     local_bin.chmod(0o755)
     monkeypatch.setenv("CHROME_CDP_MCP_BIN", str(local_bin))
-    args_opt_in = cli.build_parser().parse_args(
-        ["mcp", "--usage-statistics", "--performance-crux"]
-    )
-    exe2, argv2 = cli._build_mcp_argv(args_opt_in, "http://127.0.0.1:9222")
+    args_opt_in = cli.build_parser().parse_args(["mcp", "--usage-statistics", "--performance-crux"])
+    exe2, argv2 = mcp_cmd.build_mcp_argv(args_opt_in, "http://127.0.0.1:9222")
     assert exe2 == str(local_bin)
     assert argv2 == [str(local_bin), "--browserUrl", "http://127.0.0.1:9222"]
 
 
-def test_doctor_json(
+def test_doctor_json_and_mcp_bin_check(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     home = tmp_path / "home"
     monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
     monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/google-chrome")
-    monkeypatch.setattr(cli, "_probe_chrome_version", lambda _p: "Google Chrome 130.0")
+    monkeypatch.setattr(lifecycle, "probe_chrome_version", lambda _p: "Google Chrome 130.0")
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
 
     assert cli.main(["doctor", "--json"]) == 0
@@ -243,3 +304,9 @@ def test_doctor_json(
     assert report["chrome"]["ok"] is True
     assert report["chrome"]["version"] == "Google Chrome 130.0"
     assert report["server"]["running"] is False
+
+    monkeypatch.setenv("CHROME_CDP_MCP_BIN", str(tmp_path / "missing-bin"))
+    assert cli.main(["doctor", "--json"]) == 1
+    bad = json.loads(capsys.readouterr().out)
+    assert bad["mcp"]["ok"] is False
+    assert bad["mcp"]["mcp_bin_executable"] is False

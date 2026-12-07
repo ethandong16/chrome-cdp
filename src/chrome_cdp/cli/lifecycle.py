@@ -1,0 +1,371 @@
+"""Core lifecycle CLI commands: start, stop, restart, status, url, logs, doctor."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import __version__, server, state
+from . import common
+
+
+def _run_foreground(settings: common.RunSettings) -> int:
+    """Run Chrome attached to the foreground until interrupted."""
+    directory, state_path, log_path = common.state_paths(settings.name)
+    record: state.State | None = None
+    stopping = False
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stopping
+        stopping = True
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+    try:
+        with state.locked(directory) as acquired:
+            if not acquired:
+                print("error: timed out waiting for chrome-cdp lock", file=sys.stderr)
+                return 1
+            current = state.State.load(state_path)
+            live, info = common.is_live(current)
+            if live and current is not None and info is not None:
+                common.warn_if_mismatched(current, settings)
+                common.print_running_summary(current, info, reused=True)
+                return 0
+            if current is not None:
+                common.cleanup_dead_or_hung(current)
+                state_path.unlink(missing_ok=True)
+            record, info = common.launch_and_record(settings, directory, state_path, log_path)
+            common.print_running_summary(record, info)
+
+        max_log_bytes = server.max_log_bytes_from_env()
+        last_rotate = time.monotonic()
+        while not stopping and server.alive(record.pid):
+            now = time.monotonic()
+            if now - last_rotate >= 30.0:
+                server.rotate_log_inplace(log_path, max_bytes=max_log_bytes)
+                last_rotate = now
+            time.sleep(0.25)
+        return 0
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        common.tail_to_stream(log_path)
+        return 1
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        if record is not None:
+            if server.alive(record.pid) and server.owns_process(record.pid, record.user_data_dir):
+                server.stop(record.pid)
+            state_path.unlink(missing_ok=True)
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    try:
+        settings = common.resolve_settings(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if getattr(args, "console", False):
+        return _run_foreground(settings)
+
+    _, _, log_path = common.state_paths(settings.name)
+    try:
+        record, info, reused = common.ensure_detached(settings)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        common.tail_to_stream(log_path)
+        return 1
+
+    common.print_running_summary(record, info, reused=reused)
+    return 0
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    try:
+        name = common.resolve_name(args)
+        outcome, prev = common.stop_instance(name)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(common.format_stop_message(outcome, prev))
+    return 0
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    try:
+        settings = common.resolve_settings(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    directory, state_path, log_path = common.state_paths(settings.name)
+    previous = state.State.load(state_path)
+    if previous is not None:
+        settings = common.merge_previous_state(previous, settings)
+
+    try:
+        common.stop_instance(settings.name)
+        with state.locked(directory) as acquired:
+            if not acquired:
+                raise server.ServerError("timed out waiting for chrome-cdp lock")
+            record, info = common.launch_and_record(settings, directory, state_path, log_path)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        common.tail_to_stream(log_path)
+        return 1
+
+    common.print_running_summary(record, info)
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        name = common.resolve_name(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    _, state_path, _ = common.state_paths(name)
+    current = state.State.load(state_path)
+    as_json = bool(getattr(args, "json", False))
+
+    if not current:
+        if as_json:
+            payload: dict[str, Any] = {"running": False, "state": "stopped"}
+            if name != state.DEFAULT_INSTANCE:
+                payload["name"] = name
+            print(json.dumps(payload))
+        else:
+            print("not running")
+        return 1
+
+    live, info = common.is_live(current)
+    if not live or info is None:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "running": False,
+                        "state": "stale",
+                        "pid": current.pid,
+                        "state_path": str(state_path),
+                    }
+                )
+            )
+        else:
+            print(f"stale state (pid {current.pid} gone); run `chrome-cdp start`")
+        return 1
+
+    ws_url = info.get("webSocketDebuggerUrl") or current.endpoint
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "running": True,
+                    "state": "running",
+                    "name": current.name,
+                    "pid": current.pid,
+                    "port": current.port,
+                    "bind": current.bind,
+                    "url": current.endpoint_url,
+                    "ws_url": ws_url,
+                    "browser": info.get("Browser", ""),
+                    "headless": current.headless,
+                    "gpu": current.gpu,
+                    "proxy": current.proxy,
+                    "viewport": current.viewport,
+                    "user_data_dir": current.user_data_dir,
+                    "log_path": current.log_path,
+                    "chrome": current.chrome,
+                    "supervisor_pid": current.supervisor_pid,
+                    "restart_count": current.restart_count,
+                }
+            )
+        )
+        return 0
+
+    mode = "headless" if current.headless else "headed"
+    rows = [
+        ("status", f"running ({mode})"),
+        ("instance", current.name),
+        ("pid", str(current.pid)),
+        ("url", current.endpoint_url),
+        ("ws_url", ws_url),
+        ("browser", info.get("Browser", "unknown")),
+        ("profile", current.user_data_dir),
+        ("log", current.log_path),
+    ]
+    for key, val in rows:
+        print(f"{key:<12} {val}")
+    return 0
+
+
+def cmd_url(args: argparse.Namespace) -> int:
+    try:
+        name = common.resolve_name(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _, state_path, _ = common.state_paths(name)
+    current = state.State.load(state_path)
+    live, info = common.is_live(current)
+    if not live or current is None or info is None:
+        print("not running", file=sys.stderr)
+        return 1
+    if getattr(args, "ws", False):
+        print(info.get("webSocketDebuggerUrl") or current.endpoint)
+    else:
+        print(current.endpoint_url)
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    try:
+        name = common.resolve_name(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _, _, log_path = common.state_paths(name)
+    if not log_path.is_file():
+        print(f"error: no log file at {log_path}", file=sys.stderr)
+        return 1
+    recent = server.tail_lines(log_path, lines=int(args.lines))
+    if recent:
+        print("\n".join(recent))
+    if getattr(args, "follow", False):
+        with contextlib.suppress(KeyboardInterrupt):
+            server.follow_log(log_path, sys.stdout)
+    return 0
+
+
+def probe_chrome_version(chrome_path: str) -> str | None:
+    """Run ``<chrome> --version`` with a short timeout."""
+    try:
+        result = subprocess.run(
+            [chrome_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (result.stdout or result.stderr).strip()
+    return text.splitlines()[0] if text else None
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    try:
+        settings = common.resolve_settings(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    directory, state_path, _ = common.state_paths(settings.name)
+    as_json = bool(getattr(args, "json", False))
+
+    chrome_ok = True
+    chrome_path: str | None = None
+    chrome_version: str | None = None
+    chrome_error: str | None = None
+    try:
+        chrome_path = server.find_chrome(settings.chrome)
+        chrome_version = probe_chrome_version(chrome_path)
+    except server.ServerError as exc:
+        chrome_ok = False
+        chrome_error = str(exc)
+
+    current = state.State.load(state_path)
+    live, info = common.is_live(current)
+    port_ok = (
+        True if live or settings.port == 0 else server.port_available(settings.port, settings.bind)
+    )
+
+    dir_mode_ok = True
+    dir_mode: str | None = None
+    if directory.exists():
+        mode_bits = directory.stat().st_mode & 0o777
+        dir_mode = oct(mode_bits)
+        dir_mode_ok = (mode_bits & 0o077) == 0
+
+    mcp_bin = os.environ.get("CHROME_CDP_MCP_BIN")
+    npx_path = shutil.which("npx")
+    mcp_bin_executable: bool | None = None
+    mcp_ok = True
+    if mcp_bin:
+        expanded = Path(mcp_bin).expanduser()
+        mcp_bin_executable = expanded.is_file() and os.access(expanded, os.X_OK)
+        mcp_ok = mcp_bin_executable
+
+    report: dict[str, Any] = {
+        "version": __version__,
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "instance": settings.name,
+        "chrome": {
+            "ok": chrome_ok,
+            "path": chrome_path,
+            "version": chrome_version,
+            "error": chrome_error,
+        },
+        "server": {
+            "running": live,
+            "pid": current.pid if live and current else None,
+            "url": current.endpoint_url if live and current else None,
+            "browser": info.get("Browser") if live and info else None,
+        },
+        "port": {
+            "ok": port_ok,
+            "bind": settings.bind,
+            "port": settings.port,
+        },
+        "state_dir": {
+            "path": str(directory),
+            "exists": directory.exists(),
+            "mode": dir_mode,
+            "ok": dir_mode_ok,
+        },
+        "mcp": {
+            "ok": mcp_ok,
+            "mcp_bin": mcp_bin,
+            "mcp_bin_executable": mcp_bin_executable,
+            "npx": npx_path,
+        },
+    }
+
+    overall_ok = chrome_ok and port_ok and dir_mode_ok and mcp_ok
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0 if overall_ok else 1
+
+    print(f"chrome-cdp   {__version__} (Python {platform.python_version()})")
+    if chrome_ok:
+        print(f"chrome       ok ({chrome_version or chrome_path})")
+    else:
+        print(f"chrome       FAIL ({chrome_error})")
+    if live and current:
+        print(f"server       running (pid {current.pid}, {current.endpoint_url})")
+    else:
+        print("server       stopped")
+    print(f"port         {'ok' if port_ok else 'IN USE'} ({settings.bind}:{settings.port})")
+    perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
+    if not dir_mode_ok:
+        perm_label = f"WARN ({dir_mode}, expected 0o700)"
+    print(f"state_dir    {perm_label} — {directory}")
+    if mcp_bin:
+        print(f"mcp_bin      {'ok' if mcp_bin_executable else 'FAIL (not executable)'} ({mcp_bin})")
+    else:
+        print(f"npx          {npx_path or 'not found'}")
+    return 0 if overall_ok else 1
