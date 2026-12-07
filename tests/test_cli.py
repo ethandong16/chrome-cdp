@@ -362,3 +362,49 @@ def test_multi_instance_ls_rm_and_stop_all(
 
     assert cli.main(["rm", "work"]) == 0
     assert not work_dir.exists()
+
+
+def test_login_headed_takeover_and_resume_headless(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    prev = _make_state(home, pid=1001, port=9222, headless=True)
+    prev.save(home / "state.json")
+
+    alive_set = {1001}
+    monkeypatch.setattr(server, "alive", lambda pid: pid in alive_set)
+    monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
+    monkeypatch.setattr(server, "stop", lambda pid: alive_set.discard(pid))
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda _p, bind="127.0.0.1": {
+            "Browser": "Chrome/131",
+            "webSocketDebuggerUrl": prev.endpoint,
+        },
+    )
+
+    launches: list[tuple[bool, str]] = []
+
+    def fake_launch(
+        settings: cli.RunSettings,
+        directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        launches.append((settings.headless, kwargs.get("initial_url", "about:blank")))
+        new_pid = 2002 if not settings.headless else 3003
+        if settings.headless:
+            alive_set.add(new_pid)
+        st = _make_state(directory, pid=new_pid, port=settings.port, headless=settings.headless)
+        st.save(state_path)
+        return st, {"Browser": "Chrome/131", "webSocketDebuggerUrl": st.endpoint}
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    assert cli.main(["login", "https://github.com/login"]) == 0
+    assert launches == [(False, "https://github.com/login"), (True, "about:blank")]
+    assert "resumed headless" in capsys.readouterr().out

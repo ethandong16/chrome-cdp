@@ -225,6 +225,99 @@ def cmd_rm(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_login(args: argparse.Namespace) -> int:
+    """Temporarily launch Chrome headed for manual login/2FA, then resume headless."""
+    try:
+        settings = common.resolve_settings(args)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    directory, state_path, log_path = common.state_paths(settings.name)
+    previous = state.State.load(state_path)
+    was_running, _ = common.is_live(previous)
+    if previous is not None:
+        settings = common.merge_previous_state(previous, settings)
+
+    raw_url = (getattr(args, "url", None) or "").strip()
+    target_url = raw_url or "about:blank"
+    if target_url != "about:blank" and "://" not in target_url:
+        lower = target_url.lower()
+        scheme = "http" if lower.startswith(("localhost", "127.", "[::1]")) else "https"
+        target_url = f"{scheme}://{target_url}"
+
+    resume_headless = (not getattr(args, "no_resume", False)) and (
+        previous.headless if (was_running and previous is not None) else True
+    )
+    headed_settings = common.RunSettings(
+        **{**settings.__dict__, "headless": False, "supervise": False}
+    )
+
+    if was_running:
+        common.stop_instance(settings.name)
+
+    headed_record: state.State | None = None
+    interrupted = False
+
+    def _on_sig(_signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        interrupted = True
+
+    prev_int = signal.signal(signal.SIGINT, _on_sig)
+    prev_term = signal.signal(signal.SIGTERM, _on_sig)
+    try:
+        with state.locked(directory) as acquired:
+            if not acquired:
+                raise server.ServerError("timed out waiting for chrome-cdp lock")
+            headed_record, _ = common.launch_and_record(
+                headed_settings,
+                directory,
+                state_path,
+                log_path,
+                initial_url=target_url,
+            )
+        print(f"opened headed browser for {settings.name!r} at {headed_record.endpoint_url}")
+        print(
+            "Complete your login in the browser window, "
+            "then close the window (or press Ctrl-C) to continue."
+        )
+        while not interrupted and server.alive(headed_record.pid):
+            time.sleep(0.25)
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        common.tail_to_stream(log_path)
+        return 1
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        if headed_record is not None:
+            if server.alive(headed_record.pid) and server.owns_process(
+                headed_record.pid, headed_record.user_data_dir
+            ):
+                server.stop(headed_record.pid)
+            state_path.unlink(missing_ok=True)
+
+    if not resume_headless:
+        print("login window closed (left stopped; pass no --no-resume to restart headless)")
+        return 0
+
+    resume_settings = common.RunSettings(**{**settings.__dict__, "headless": True})
+    try:
+        with state.locked(directory) as acquired:
+            if not acquired:
+                raise server.ServerError("timed out waiting for chrome-cdp lock")
+            resumed, info = common.launch_and_record(
+                resume_settings, directory, state_path, log_path
+            )
+    except server.ServerError as exc:
+        print(f"error: failed to resume headless instance: {exc}", file=sys.stderr)
+        common.tail_to_stream(log_path)
+        return 1
+
+    print(f"resumed headless {resumed.endpoint_url} ({info.get('Browser', 'Chrome')})")
+    return 0
+
+
 def cmd_restart(args: argparse.Namespace) -> int:
     try:
         settings = common.resolve_settings(args)

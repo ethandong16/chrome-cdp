@@ -82,6 +82,19 @@ def build_parser() -> argparse.ArgumentParser:
     rm_p.add_argument("-f", "--force", action="store_true", help="stop if running before removal")
     rm_p.set_defaults(func=lifecycle.cmd_rm)
 
+    login_p = sub.add_parser(
+        "login",
+        help="open a headed window for manual login/2FA, then resume headless",
+    )
+    login_p.add_argument("url", nargs="?", help="optional URL to open in the headed window")
+    add_run_flags(login_p)
+    login_p.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="leave the instance stopped after the login window closes",
+    )
+    login_p.set_defaults(func=lifecycle.cmd_login)
+
     restart_p = sub.add_parser("restart", help="stop and re-launch preserving prior flags")
     restart_p.add_argument("instance", nargs="?", help="optional instance name")
     add_run_flags(restart_p)
