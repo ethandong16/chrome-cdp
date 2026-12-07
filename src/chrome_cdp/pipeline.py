@@ -1,0 +1,249 @@
+"""Sequential JSON step runner for batching browser actions in a single call."""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import Any
+
+from . import browser, cdp
+
+SUPPORTED_ACTIONS: frozenset[str] = frozenset(
+    {
+        "open",
+        "snap",
+        "click",
+        "fill",
+        "press",
+        "select",
+        "scroll",
+        "wait",
+        "eval",
+        "text",
+        "shot",
+    }
+)
+
+
+def _xy_from_spec(raw: Any) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        return float(raw[0]), float(raw[1])
+    if isinstance(raw, str):
+        return browser.parse_xy(raw)
+    raise browser.BrowserError(f"invalid xy value: {raw!r} (expected [x, y] or 'x,y')")
+
+
+def _parse_step(step: Any, index: int) -> tuple[str, Any, str | None]:
+    if not isinstance(step, dict) or not step:
+        raise browser.BrowserError(f"step {index}: expected a non-empty object")
+    save_key: str | None = None
+    action_keys = [k for k in step if k != "save"]
+    if len(action_keys) != 1:
+        raise browser.BrowserError(
+            f"step {index}: expected exactly one action key, got {action_keys!r}"
+        )
+    action = action_keys[0]
+    payload = step[action]
+    if "save" in step and step["save"] is not None:
+        save_key = str(step["save"])
+    elif isinstance(payload, dict) and payload.get("save") is not None:
+        save_key = str(payload["save"])
+    return action, payload, save_key
+
+
+def _exec_action(
+    page: browser.BrowserPage,
+    action: str,
+    payload: Any,
+    *,
+    default_diff: bool,
+) -> tuple[str, Any]:
+    opts: dict[str, Any]
+    if action == "open":
+        opts = {"url": payload} if isinstance(payload, str) else dict(payload)
+        res = page.open(
+            str(opts["url"]),
+            wait=str(opts.get("wait", "load")),
+            timeout=float(opts.get("timeout", 30.0)),
+            snap_after=bool(opts.get("snap", False)),
+            interactive=bool(opts.get("interactive", False)),
+        )
+        return res.summary, res.diff or res.data
+
+    if action == "snap":
+        opts = {} if isinstance(payload, bool) else dict(payload)
+        _, snap_text = page.snap(
+            interactive=bool(opts.get("interactive", False)),
+            all_refs=bool(opts.get("all_refs", False)),
+            diff=bool(opts.get("diff", False)),
+            selector=opts.get("selector"),
+            max_depth=int(opts["max_depth"]) if opts.get("max_depth") is not None else None,
+            include_urls=bool(opts.get("urls", False)),
+        )
+        return f"snap ({len(snap_text)} chars)", snap_text
+
+    if action == "click":
+        opts = {"ref": payload} if isinstance(payload, str) else dict(payload)
+        res = page.click(
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            button=str(opts.get("button", "left")),
+            double=bool(opts.get("double", False)),
+            wait_after=float(opts.get("wait_after", 0.15)),
+            diff=bool(opts.get("diff", default_diff)),
+            on_dialog=opts.get("on_dialog"),
+            dialog_prompt=opts.get("dialog_prompt"),
+        )
+        return res.summary, res.format_text()
+
+    if action == "fill":
+        opts = dict(payload)
+        raw_delay = opts.get("delay_ms", 0)
+        res = page.fill(
+            str(opts.get("value", "")),
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            append=bool(opts.get("append", False)),
+            delay_ms=int(raw_delay) if raw_delay is not None else 0,
+            submit=bool(opts.get("submit", False)),
+            diff=bool(opts.get("diff", default_diff)),
+        )
+        return res.summary, res.diff or res.summary
+
+    if action == "press":
+        opts = {"key": payload} if isinstance(payload, str) else dict(payload)
+        res = page.press(
+            str(opts["key"]),
+            diff=bool(opts.get("diff", default_diff)),
+        )
+        return res.summary, res.diff or res.summary
+
+    if action == "select":
+        opts = dict(payload)
+        raw_idx = opts.get("index")
+        res = page.select(
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            value=opts.get("value"),
+            label=opts.get("label"),
+            index=int(raw_idx) if raw_idx is not None else None,
+            diff=bool(opts.get("diff", default_diff)),
+        )
+        return res.summary, res.diff or res.summary
+
+    if action == "scroll":
+        opts = {"direction": payload} if isinstance(payload, str) else dict(payload)
+        res = page.scroll(
+            direction=str(opts.get("direction", "down")),
+            amount=int(opts.get("amount", 500)),
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            diff=bool(opts.get("diff", False)),
+        )
+        return res.summary, res.diff or res.summary
+
+    if action == "wait":
+        opts = {"ms": int(payload)} if isinstance(payload, (int, float)) else dict(payload)
+        raw_ms = opts.get("ms")
+        res = page.wait(
+            text=opts.get("text"),
+            selector=opts.get("selector"),
+            url=opts.get("url"),
+            js=opts.get("js"),
+            ms=int(raw_ms) if raw_ms is not None else None,
+            gone=bool(opts.get("gone", False)),
+            timeout=float(opts.get("timeout", 15.0)),
+        )
+        return res.summary, True
+
+    if action == "eval":
+        opts = {"expr": payload} if isinstance(payload, str) else dict(payload)
+        expr = str(opts.get("expr") or opts.get("expression", ""))
+        val = page.eval_js(expr, await_promise=bool(opts.get("await", True)))
+        return "eval ok", val
+
+    if action == "text":
+        opts = (
+            {}
+            if isinstance(payload, bool)
+            else ({"selector": payload} if isinstance(payload, str) else dict(payload))
+        )
+        val = page.text(
+            selector=opts.get("selector"),
+            markdown=bool(opts.get("markdown", False)),
+        )
+        return f"text ({len(val)} chars)", val
+
+    if action == "shot":
+        opts = {"path": payload} if isinstance(payload, str) else dict(payload)
+        shot_path = Path(opts["path"]).expanduser() if opts.get("path") else None
+        raw_q = opts.get("quality")
+        sres = page.shot(
+            shot_path,
+            full_page=bool(opts.get("full_page", False)),
+            fmt=str(opts.get("format", "png")),
+            quality=int(raw_q) if raw_q is not None else None,
+            som=bool(opts.get("som", False)),
+            selector=opts.get("selector"),
+        )
+        summary = f"shot ({len(sres.data)} bytes)" + (f" -> {shot_path}" if shot_path else "")
+        out = {
+            "path": str(shot_path) if shot_path else None,
+            "bytes": len(sres.data),
+            "marks": len(sres.som_marks),
+        }
+        return summary, out
+
+    supported = ", ".join(sorted(SUPPORTED_ACTIONS))
+    raise browser.BrowserError(f"unknown step action {action!r} (supported: {supported})")
+
+
+def run_pipeline(
+    page: browser.BrowserPage,
+    steps: list[dict[str, Any]],
+    *,
+    stop_on_error: bool = True,
+    default_diff: bool = False,
+) -> dict[str, Any]:
+    """Execute a sequential list of step objects against ``page``."""
+    saved: dict[str, Any] = {}
+    log: list[dict[str, Any]] = []
+    ok = True
+
+    for idx, raw_step in enumerate(steps):
+        action = "?"
+        try:
+            action, payload, save_key = _parse_step(raw_step, idx)
+            summary, out_val = _exec_action(page, action, payload, default_diff=default_diff)
+            if save_key is not None:
+                saved[save_key] = out_val
+            entry: dict[str, Any] = {
+                "step": idx,
+                "action": action,
+                "ok": True,
+                "summary": summary,
+            }
+            if action in ("eval", "snap", "text") and save_key is None:
+                entry["output"] = out_val
+            log.append(entry)
+        except (browser.BrowserError, cdp.CDPError, KeyError, TypeError, ValueError) as exc:
+            ok = False
+            log.append({"step": idx, "action": action, "ok": False, "error": str(exc)})
+            if stop_on_error:
+                break
+
+    url, title = "", ""
+    with contextlib.suppress(browser.BrowserError, cdp.CDPError):
+        url, title = page.page_info()
+    return {
+        "ok": ok,
+        "url": url,
+        "title": title,
+        "steps": log,
+        "saved": saved,
+    }
