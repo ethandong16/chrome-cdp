@@ -16,9 +16,14 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
   - Bundled browser JS helpers (`chrome_cdp/js/*.js`) for `<canvas>` / WebGL / complex `<svg>` / cross-origin `<iframe>` detection, temporary Set-of-Marks (`shot --som`) overlays with `[mN]`/`[cN]` clickable refs, and Markdown extraction.
   - Core CLI commands: `open`, `snap`, `click` (with `--on-dialog accept|dismiss`), `fill` (with `--append` and `--delay-ms`), `press`, `select`, `scroll`, `wait`, `eval`, `text` (`--markdown`), `shot` (`--som`), and sequential JSON `run` batches; selectors support `>>>` Shadow DOM piercing.
   - Native zero-Node stdio MCP server: `mcp --native` (9 tools) and `mcp --slim` (4 tools), with automatic fallback when `npx` is absent and `--devtools` to bridge `chrome-devtools-mcp`.
-- **Testing & benchmarks**: opt-in live headless Chrome E2E test suite (`CHROME_CDP_E2E=1`), CI E2E/JS-check/wheel-asset jobs, and reproducible `benchmarks/compare.py`.
+- **Testing & benchmarks**: opt-in live headless Chrome E2E test suite (`CHROME_CDP_E2E=1`), CI E2E/JS-check/wheel-asset jobs, and reproducible `benchmarks/compare.py` and `benchmarks/real_sites.py`.
+- **Clickable non-ARIA refs**: `snap` now inspects `DOMSnapshot` computed `cursor: pointer` styles so clickable Vue/React `<div>`/`<span>` elements without ARIA roles receive `[eN] clickable` refs.
 
 ### Fixed
+- `port_available()` now sets `SO_REUSEADDR` so `TIME_WAIT` sockets after a recent disconnect no longer trigger false "port in use" failures on immediate restarts.
+- `snap()`, `_after_action()`, `text()`, `wait --text`, `vision_detect.js`, and `som_inject.js` now traverse child iframes (stitching child AX subtrees under their owning `<iframe>` and recursing into same-origin `iframe.contentDocument`).
+- `open --snap` now briefly settles (up to 1.5s) when a client-side rendered SPA initially reports an empty accessibility tree after `loadEventFired`.
+- `login` now notes when session-only cookies (such as CAS SSO) expire on headless restart.
 - Local CDP HTTP probes now bypass `HTTP_PROXY` / `ALL_PROXY` via `urllib.request.ProxyHandler({})`.
 - `restart` now preserves prior launch options recorded in `state.json` unless overridden on the CLI.
 - `--port 0` now passes `--remote-debugging-port=0` to Chrome and reads `<profile>/DevToolsActivePort` instead of probing a free port ahead of launch.

@@ -183,6 +183,21 @@ Measured locally on Linux with Chrome 158 against a synthetic 30-row dashboard p
 
 This is a small synthetic page served over loopback; real SPAs with dynamic frames or heavy updates will see smaller relative savings when most of the tree changes at once (in which case `diff` falls back to printing a full snapshot).
 
+### Real public websites (`benchmarks/real_sites.py`)
+
+Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`:
+
+| Site | Pass | Raw AX JSON | HTML | `snap` (vs AX) | `snap -i` | Action diff | `snap` p50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hacker News (page 1 → 2) | 3/3 | 636,248 | 32,903 | 11,143 (-98.2%) | 5,879 | 11,068 *(fallback)* | 29 ms |
+| Playwright TodoMVC (Unicode) | 3/3 | 15,046 | 963 | 317 (-97.9%) | 181 | 139 | 6 ms |
+| SauceDemo (login + sort + cart) | 3/3 | 96,788 | 18,563 | 2,327 (-97.6%) | 1,186 | 134 | 11 ms |
+| MDN `IntersectionObserver` | 3/3 | 1,335,623 | 73,060 | 31,717 (-97.6%) | 17,813 | 248 *(search)* | 62 ms |
+| GitHub `astral-sh/ruff` Issues | 3/3 | 708,504 | 327,017 | 14,337 (-98.0%) | 7,871 | 3,487 | 55 ms |
+| Excalidraw Canvas + MDN Shadow | 3/3 | 92,359 | 61,604 | 1,902 (-97.9%) | 1,307 | 467 | 9 ms |
+
+In an end-to-end comparison with the same LLM (Gemini 4 Neon High, fresh sessions per task) across those 6 public sites, both `chrome-cdp` and `chrome-devtools-mcp` passed 6/6, while `chrome-cdp` reduced total tool output by **65.1%** (`105,121` vs `301,202` chars), wall time by **20.2%** (`405.9s` vs `508.5s`), and total API cost by **22.7%** (`$0.876` vs `$1.133`).
+
 ## Comparison and limitations
 
 | Tool | Best for | Trade-offs vs `chrome-cdp` |
@@ -193,7 +208,7 @@ This is a small synthetic page served over loopback; real SPAs with dynamic fram
 
 Known boundaries:
 
-- Not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in interactively once with `chrome-cdp login` and reuse the profile.
+- Not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in interactively once with `chrome-cdp login` and reuse the profile (for sites issuing session-only cookies such as CAS SSO, keep Chrome running with `chrome-cdp start --headed` instead of restarting into headless).
 - JavaScript dialogs (`alert`/`confirm`/`prompt`) are dismissed by Chrome when a standalone CLI connection closes; handle them inline with `click --on-dialog accept|dismiss`.
 - Linux and macOS only (uses `flock`, process groups, and `/proc` or `ps`).
 
