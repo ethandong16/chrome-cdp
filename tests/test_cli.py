@@ -408,3 +408,28 @@ def test_login_headed_takeover_and_resume_headless(
     assert cli.main(["login", "https://github.com/login"]) == 0
     assert launches == [(False, "https://github.com/login"), (True, "about:blank")]
     assert "resumed headless" in capsys.readouterr().out
+
+
+def test_supervisor_argv_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    from chrome_cdp.cli import supervisor
+
+    args = cli.build_parser().parse_args(
+        ["start", "work", "--port", "9444", "--gpu", "--auto-restart", "--max-memory", "2048"]
+    )
+    settings = common.resolve_settings(args)
+    assert settings.needs_supervisor is True
+    argv = supervisor.settings_to_supervisor_argv(settings)
+    assert "_supervise" in argv
+    assert "--name" in argv and "work" in argv
+    assert "--gpu" in argv
+    assert "--auto-restart" in argv
+    assert "--max-memory" in argv and "2048" in argv
+
+    monkeypatch.setattr(
+        server,
+        "_process_cmdline",
+        lambda _pid: "python3 -m chrome_cdp.cli _supervise --name work --port 9444",
+    )
+    assert server.owns_supervisor_process(100, "work")
+    assert not server.owns_supervisor_process(100, "work2")
+    assert not server.owns_supervisor_process(100, "default")

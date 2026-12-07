@@ -614,6 +614,17 @@ def owns_process(process_id: int, profile: str) -> bool:
     return _cmdline_has_user_data_dir(cmdline, profile)
 
 
+def owns_supervisor_process(process_id: int, instance_name: str) -> bool:
+    """Return whether ``process_id`` is a ``chrome-cdp _supervise`` process for instance."""
+    cmdline = _process_cmdline(process_id)
+    if not cmdline:
+        return False
+    if "_supervise" not in cmdline or "chrome_cdp" not in cmdline:
+        return False
+    pattern = rf"(?<!\S)--name(?:=|\s+){re.escape(instance_name)}(?=\s|$)"
+    return bool(re.search(pattern, cmdline))
+
+
 def process_group_rss_kb(pgid: int) -> int | None:
     """Return total resident set size (KiB) of all processes in process group ``pgid``."""
     proc = Path("/proc")

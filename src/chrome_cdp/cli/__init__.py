@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from .. import __version__
-from . import common, lifecycle, mcp_cmd
+from . import common, lifecycle, mcp_cmd, supervisor
 
 DEFAULT_PORT = common.DEFAULT_PORT
 DEFAULT_BIND = common.DEFAULT_BIND
@@ -44,6 +44,22 @@ def add_run_flags(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         help="extra Chrome flag in --switch=value form (repeatable)",
+    )
+    parser.add_argument(
+        "--supervise",
+        action="store_true",
+        help="run a detached supervisor daemon for Chrome",
+    )
+    parser.add_argument(
+        "--auto-restart",
+        action="store_true",
+        help="automatically restart Chrome with backoff on crash",
+    )
+    parser.add_argument(
+        "--max-memory",
+        type=int,
+        metavar="MB",
+        help="restart Chrome when process-group RSS exceeds MB",
     )
 
 
@@ -132,6 +148,10 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p.add_argument("--performance-crux", action="store_true")
     mcp_p.add_argument("mcp_args", nargs=argparse.REMAINDER)
     mcp_p.set_defaults(func=mcp_cmd.cmd_mcp)
+
+    sup_p = sub.add_parser("_supervise", help=argparse.SUPPRESS)
+    add_run_flags(sup_p)
+    sup_p.set_defaults(func=supervisor.cmd_supervise_internal)
 
     return parser
 

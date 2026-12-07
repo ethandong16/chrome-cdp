@@ -447,7 +447,6 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
         if (
             current.supervisor_pid is not None
             and server.alive(current.supervisor_pid)
-            and hasattr(server, "owns_supervisor_process")
             and server.owns_supervisor_process(current.supervisor_pid, current.name)
         ):
             server.stop(current.supervisor_pid)

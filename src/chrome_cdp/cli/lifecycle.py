@@ -16,58 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__, server, state
-from . import common
-
-
-def _run_foreground(settings: common.RunSettings) -> int:
-    """Run Chrome attached to the foreground until interrupted."""
-    directory, state_path, log_path = common.state_paths(settings.name)
-    record: state.State | None = None
-    stopping = False
-
-    def _on_signal(_signum: int, _frame: Any) -> None:
-        nonlocal stopping
-        stopping = True
-
-    prev_int = signal.signal(signal.SIGINT, _on_signal)
-    prev_term = signal.signal(signal.SIGTERM, _on_signal)
-    try:
-        with state.locked(directory) as acquired:
-            if not acquired:
-                print("error: timed out waiting for chrome-cdp lock", file=sys.stderr)
-                return 1
-            current = state.State.load(state_path)
-            live, info = common.is_live(current)
-            if live and current is not None and info is not None:
-                common.warn_if_mismatched(current, settings)
-                common.print_running_summary(current, info, reused=True)
-                return 0
-            if current is not None:
-                common.cleanup_dead_or_hung(current)
-                state_path.unlink(missing_ok=True)
-            record, info = common.launch_and_record(settings, directory, state_path, log_path)
-            common.print_running_summary(record, info)
-
-        max_log_bytes = server.max_log_bytes_from_env()
-        last_rotate = time.monotonic()
-        while not stopping and server.alive(record.pid):
-            now = time.monotonic()
-            if now - last_rotate >= 30.0:
-                server.rotate_log_inplace(log_path, max_bytes=max_log_bytes)
-                last_rotate = now
-            time.sleep(0.25)
-        return 0
-    except server.ServerError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        common.tail_to_stream(log_path)
-        return 1
-    finally:
-        signal.signal(signal.SIGINT, prev_int)
-        signal.signal(signal.SIGTERM, prev_term)
-        if record is not None:
-            if server.alive(record.pid) and server.owns_process(record.pid, record.user_data_dir):
-                server.stop(record.pid)
-            state_path.unlink(missing_ok=True)
+from . import common, supervisor
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -78,14 +27,25 @@ def cmd_start(args: argparse.Namespace) -> int:
         return 1
 
     if getattr(args, "console", False):
-        return _run_foreground(settings)
+        return supervisor.supervise_loop(settings)
 
-    _, _, log_path = common.state_paths(settings.name)
+    directory, state_path, log_path = common.state_paths(settings.name)
     try:
+        if settings.needs_supervisor:
+            current = state.State.load(state_path)
+            live, info = common.is_live(current)
+            if live and current is not None and info is not None:
+                common.warn_if_mismatched(current, settings)
+                common.print_running_summary(current, info, reused=True)
+                return 0
+            record, info = supervisor.launch_detached_supervisor(settings)
+            common.print_running_summary(record, info)
+            return 0
         record, info, reused = common.ensure_detached(settings)
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
-        common.tail_to_stream(log_path)
+        err_log = directory / "supervisor.log" if settings.needs_supervisor else log_path
+        common.tail_to_stream(err_log)
         return 1
 
     common.print_running_summary(record, info, reused=reused)
@@ -303,12 +263,15 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     resume_settings = common.RunSettings(**{**settings.__dict__, "headless": True})
     try:
-        with state.locked(directory) as acquired:
-            if not acquired:
-                raise server.ServerError("timed out waiting for chrome-cdp lock")
-            resumed, info = common.launch_and_record(
-                resume_settings, directory, state_path, log_path
-            )
+        if resume_settings.needs_supervisor:
+            resumed, info = supervisor.launch_detached_supervisor(resume_settings)
+        else:
+            with state.locked(directory) as acquired:
+                if not acquired:
+                    raise server.ServerError("timed out waiting for chrome-cdp lock")
+                resumed, info = common.launch_and_record(
+                    resume_settings, directory, state_path, log_path
+                )
     except server.ServerError as exc:
         print(f"error: failed to resume headless instance: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
@@ -332,10 +295,13 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
     try:
         common.stop_instance(settings.name)
-        with state.locked(directory) as acquired:
-            if not acquired:
-                raise server.ServerError("timed out waiting for chrome-cdp lock")
-            record, info = common.launch_and_record(settings, directory, state_path, log_path)
+        if settings.needs_supervisor:
+            record, info = supervisor.launch_detached_supervisor(settings)
+        else:
+            with state.locked(directory) as acquired:
+                if not acquired:
+                    raise server.ServerError("timed out waiting for chrome-cdp lock")
+                record, info = common.launch_and_record(settings, directory, state_path, log_path)
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
