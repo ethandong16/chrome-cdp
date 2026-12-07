@@ -70,7 +70,17 @@ def build_parser() -> argparse.ArgumentParser:
     stop_p = sub.add_parser("stop", help="stop the server")
     stop_p.add_argument("instance", nargs="?", help="optional instance name")
     add_name_flag(stop_p)
+    stop_p.add_argument("--all", action="store_true", help="stop every known instance")
     stop_p.set_defaults(func=lifecycle.cmd_stop)
+
+    ls_p = sub.add_parser("ls", aliases=["list"], help="list managed Chrome instances")
+    ls_p.add_argument("--json", action="store_true", help="emit JSON output")
+    ls_p.set_defaults(func=lifecycle.cmd_ls)
+
+    rm_p = sub.add_parser("rm", help="remove a named instance and its profile directory")
+    rm_p.add_argument("instance", help="named instance to remove")
+    rm_p.add_argument("-f", "--force", action="store_true", help="stop if running before removal")
+    rm_p.set_defaults(func=lifecycle.cmd_rm)
 
     restart_p = sub.add_parser("restart", help="stop and re-launch preserving prior flags")
     restart_p.add_argument("instance", nargs="?", help="optional instance name")

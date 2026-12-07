@@ -93,6 +93,23 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
+    if getattr(args, "all", False):
+        instances = state.list_instance_dirs()
+        if not instances:
+            print("not running")
+            return 0
+        had_error = False
+        for inst_name, _ in instances:
+            try:
+                outcome, prev = common.stop_instance(inst_name)
+            except server.ServerError as exc:
+                print(f"{inst_name}: error: {exc}", file=sys.stderr)
+                had_error = True
+                continue
+            if outcome != "not_running":
+                print(f"{inst_name}: {common.format_stop_message(outcome, prev)}")
+        return 1 if had_error else 0
+
     try:
         name = common.resolve_name(args)
         outcome, prev = common.stop_instance(name)
@@ -100,6 +117,111 @@ def cmd_stop(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(common.format_stop_message(outcome, prev))
+    return 0
+
+
+def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
+    current = state.State.load(directory / "state.json")
+    if not current:
+        return {
+            "name": inst_name,
+            "state": "stopped",
+            "running": False,
+            "pid": None,
+            "url": None,
+            "mode": None,
+            "rss_mb": None,
+            "tabs": None,
+            "uptime_s": None,
+        }
+    live, _ = common.is_live(current)
+    if not live:
+        return {
+            "name": inst_name,
+            "state": "stale",
+            "running": False,
+            "pid": current.pid,
+            "url": None,
+            "mode": "headless" if current.headless else "headed",
+            "rss_mb": None,
+            "tabs": None,
+            "uptime_s": None,
+        }
+    rss_kb = server.process_group_rss_kb(current.pid)
+    rss_mb = round(rss_kb / 1024.0, 1) if rss_kb is not None else None
+    tab_count: int | None = None
+    with contextlib.suppress(server.ServerError):
+        targets = server.list_targets(current.port, bind=current.bind, timeout=1.0)
+        tab_count = sum(1 for item in targets if item.get("type") == "page")
+    uptime_s = max(0.0, time.time() - current.started_at) if current.started_at else None
+    return {
+        "name": inst_name,
+        "state": "running",
+        "running": True,
+        "pid": current.pid,
+        "url": current.endpoint_url,
+        "mode": "headless" if current.headless else "headed",
+        "rss_mb": rss_mb,
+        "tabs": tab_count,
+        "uptime_s": round(uptime_s, 1) if uptime_s is not None else None,
+    }
+
+
+def cmd_ls(args: argparse.Namespace) -> int:
+    rows = [_instance_summary(name, path) for name, path in state.list_instance_dirs()]
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("no instances found")
+        return 0
+    print(
+        f"{'NAME':<14} {'STATE':<9} {'PID':<8} {'ENDPOINT':<24} "
+        f"{'MODE':<10} {'MEM':<9} {'TABS':<5} {'UPTIME'}"
+    )
+    for row in rows:
+        pid_s = str(row["pid"]) if row["pid"] is not None else "-"
+        url_s = str(row["url"]) if row["url"] else "-"
+        mode_s = str(row["mode"]) if row["mode"] else "-"
+        mem_s = f"{round(row['rss_mb'])}MiB" if row["rss_mb"] is not None else "-"
+        tabs_s = str(row["tabs"]) if row["tabs"] is not None else "-"
+        up_s = server.format_duration(row["uptime_s"]) if row["uptime_s"] is not None else "-"
+        print(
+            f"{row['name']:<14} {row['state']:<9} {pid_s:<8} {url_s:<24} "
+            f"{mode_s:<10} {mem_s:<9} {tabs_s:<5} {up_s}"
+        )
+    return 0
+
+
+def cmd_rm(args: argparse.Namespace) -> int:
+    try:
+        name = state.validate_instance_name(args.instance)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if name == state.DEFAULT_INSTANCE:
+        print(
+            "error: cannot remove the default instance with `rm`; "
+            "stop it and clean CHROME_CDP_HOME manually",
+            file=sys.stderr,
+        )
+        return 1
+    directory, state_path, _ = common.state_paths(name)
+    if not directory.exists():
+        print(f"error: instance {name!r} does not exist", file=sys.stderr)
+        return 1
+    current = state.State.load(state_path)
+    live, _ = common.is_live(current)
+    if live:
+        if not getattr(args, "force", False):
+            print(
+                f"error: instance {name!r} is running; stop it first or pass --force",
+                file=sys.stderr,
+            )
+            return 1
+        common.stop_instance(name)
+    shutil.rmtree(directory)
+    print(f"removed instance {name!r}")
     return 0
 
 

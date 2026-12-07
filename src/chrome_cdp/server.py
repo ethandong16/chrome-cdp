@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MiB
 
@@ -55,6 +55,21 @@ def parse_viewport(viewport: str) -> tuple[int, int]:
     if not (1 <= width <= 16384 and 1 <= height <= 16384):
         raise ServerError(f"viewport dimensions out of range: {width}x{height}")
     return width, height
+
+
+def format_duration(seconds: float) -> str:
+    """Format elapsed seconds compactly (e.g. ``42s``, ``2m05s``, ``3h15m``, ``2d4h``)."""
+    total = max(0, int(seconds))
+    if total < 60:
+        return f"{total}s"
+    minutes, rem_s = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes}m{rem_s:02d}s" if minutes < 10 else f"{minutes}m"
+    hours, rem_m = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}h{rem_m:02d}m"
+    days, rem_h = divmod(hours, 24)
+    return f"{days}d{rem_h}h"
 
 
 def max_log_bytes_from_env() -> int:
@@ -406,6 +421,23 @@ def endpoint_alive(
         return None
 
 
+def list_targets(
+    port: int,
+    bind: str = "127.0.0.1",
+    timeout: float = 2.0,
+) -> list[dict[str, Any]]:
+    """Return CDP target descriptors from ``/json/list``."""
+    url = f"{format_http_url(probe_host(bind), port)}/json/list"
+    try:
+        raw = _local_http_read(url, timeout=timeout)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise ServerError(f"failed to list targets from {url}: {exc}") from exc
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict)]
+
+
 def read_devtools_active_port(user_data_dir: Path) -> tuple[int, str] | None:
     """Read ``(port, ws_path)`` from Chrome's ``DevToolsActivePort`` file."""
     path = user_data_dir / "DevToolsActivePort"
@@ -580,6 +612,64 @@ def owns_process(process_id: int, profile: str) -> bool:
     if not cmdline:
         return False
     return _cmdline_has_user_data_dir(cmdline, profile)
+
+
+def process_group_rss_kb(pgid: int) -> int | None:
+    """Return total resident set size (KiB) of all processes in process group ``pgid``."""
+    proc = Path("/proc")
+    if proc.is_dir():
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError):
+            page_size = 4096
+        total_pages = 0
+        found = False
+        try:
+            entries = list(proc.iterdir())
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                rest = stat_text.rsplit(")", 1)[1].split()
+                proc_pgrp = int(rest[2])
+                proc_pid = int(entry.name)
+                if proc_pgrp != pgid and proc_pid != pgid:
+                    continue
+                total_pages += max(0, int(rest[21]))
+                found = True
+            except (OSError, IndexError, ValueError):
+                continue
+        return (total_pages * page_size) // 1024 if found else None
+
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "pid=,pgid=,rss="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    total_kb = 0
+    found = False
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        try:
+            pid_val, pgid_val, rss_val = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        if pgid_val == pgid or pid_val == pgid:
+            total_kb += max(0, rss_val)
+            found = True
+    return total_kb if found else None
 
 
 def kill_group(process_id: int, sig: int) -> None:

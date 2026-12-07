@@ -403,3 +403,11 @@ def test_compose_flags_explicit_options(tmp_path: Path) -> None:
 
     with pytest.raises(server.ServerError):
         server.parse_viewport("invalid")
+
+
+def test_format_duration() -> None:
+    assert server.format_duration(42) == "42s"
+    assert server.format_duration(125) == "2m05s"
+    assert server.format_duration(900) == "15m"
+    assert server.format_duration(3900) == "1h05m"
+    assert server.format_duration(90000) == "1d1h"

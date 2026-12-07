@@ -310,3 +310,55 @@ def test_doctor_json_and_mcp_bin_check(
     bad = json.loads(capsys.readouterr().out)
     assert bad["mcp"]["ok"] is False
     assert bad["mcp"]["mcp_bin_executable"] is False
+
+
+def test_multi_instance_ls_rm_and_stop_all(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    work_dir = state.state_dir("work")
+    rec = _make_state(work_dir, pid=88888, port=9444, name="work")
+    rec.save(work_dir / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 88888)
+    monkeypatch.setattr(server, "owns_process", lambda pid, _p: pid == 88888)
+    monkeypatch.setattr(server, "process_group_rss_kb", lambda _pid: 204800)
+    monkeypatch.setattr(
+        server,
+        "list_targets",
+        lambda _p, bind="127.0.0.1", timeout=2.0: [
+            {"id": "1", "type": "page", "url": "https://x"}
+        ],
+    )
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda _p, bind="127.0.0.1": {
+            "Browser": "Chrome/131",
+            "webSocketDebuggerUrl": rec.endpoint,
+        },
+    )
+
+    assert cli.main(["ls", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1
+    assert rows[0]["name"] == "work"
+    assert rows[0]["tabs"] == 1
+    assert rows[0]["rss_mb"] == 200.0
+
+    # Refuse rm on default or running instance without --force.
+    assert cli.main(["rm", "default"]) == 1
+    assert cli.main(["rm", "work"]) == 1
+    capsys.readouterr()
+
+    stopped: list[int] = []
+    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    assert cli.main(["stop", "--all"]) == 0
+    assert stopped == [88888]
+    capsys.readouterr()
+
+    assert cli.main(["rm", "work"]) == 0
+    assert not work_dir.exists()
