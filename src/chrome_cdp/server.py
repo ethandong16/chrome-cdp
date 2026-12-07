@@ -6,14 +6,18 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import TextIO
 
 MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MiB
 
@@ -39,6 +43,18 @@ _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 class ServerError(RuntimeError):
     """Raised when the Chrome CDP server cannot be started or managed."""
+
+
+def max_log_bytes_from_env() -> int:
+    """Return configured max log size in bytes (default 5 MiB)."""
+    raw = os.environ.get("CHROME_CDP_LOG_MAX_BYTES")
+    if not raw:
+        return MAX_LOG_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        return MAX_LOG_BYTES
+    return max(0, value)
 
 
 def _candidate_paths() -> list[str]:
@@ -192,6 +208,110 @@ def rotate_log(log_path: Path, max_bytes: int = MAX_LOG_BYTES) -> None:
             os.replace(log_path, backup)
 
 
+def rotate_log_inplace(log_path: Path, max_bytes: int = MAX_LOG_BYTES) -> bool:
+    """Copy-truncate ``log_path`` to ``<name>.1`` while Chrome holds the fd open.
+
+    Returns ``True`` if rotation occurred.
+    """
+    if max_bytes <= 0:
+        return False
+    try:
+        size = log_path.stat().st_size
+    except OSError:
+        return False
+    if size < max_bytes:
+        return False
+
+    backup = log_path.with_name(f"{log_path.name}.1")
+    tmp_name: str | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{backup.name}.",
+            suffix=".tmp",
+            dir=log_path.parent,
+        )
+        os.fchmod(fd, 0o600)
+        with (
+            os.fdopen(fd, "wb") as dst,
+            log_path.open("rb") as src,
+        ):
+            shutil.copyfileobj(src, dst, length=65536)
+        os.replace(tmp_name, backup)
+        tmp_name = None
+        os.truncate(log_path, 0)
+        return True
+    except OSError:
+        if tmp_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+        return False
+
+
+def tail_lines(log_path: Path, lines: int = 50, *, chunk_size: int = 8192) -> list[str]:
+    """Read the last ``lines`` lines from ``log_path`` without loading the whole file."""
+    count = max(1, lines)
+    with log_path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        file_size = handle.tell()
+        if file_size == 0:
+            return []
+        buffer = bytearray()
+        position = file_size
+        newlines = 0
+        while position > 0 and newlines <= count:
+            read_size = min(chunk_size, position)
+            position -= read_size
+            handle.seek(position)
+            chunk = handle.read(read_size)
+            newlines += chunk.count(b"\n")
+            buffer[:0] = chunk
+    text = buffer.decode("utf-8", errors="replace")
+    return text.splitlines()[-count:]
+
+
+def follow_log(
+    log_path: Path,
+    stream: TextIO,
+    *,
+    poll_interval: float = 0.2,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Stream appended lines from ``log_path``, handling rename and copytruncate rotation."""
+    handle = log_path.open("r", encoding="utf-8", errors="replace")
+    try:
+        handle.seek(0, os.SEEK_END)
+        stat_info = os.fstat(handle.fileno())
+        current_inode = (stat_info.st_dev, stat_info.st_ino)
+        while stop_event is None or not stop_event.is_set():
+            chunk = handle.readline()
+            if chunk:
+                stream.write(chunk)
+                stream.flush()
+                continue
+            try:
+                disk_stat = os.stat(log_path)
+            except FileNotFoundError:
+                time.sleep(poll_interval)
+                continue
+            disk_inode = (disk_stat.st_dev, disk_stat.st_ino)
+            if disk_inode != current_inode:
+                tail = handle.read()
+                if tail:
+                    stream.write(tail)
+                    stream.flush()
+                handle.close()
+                handle = log_path.open("r", encoding="utf-8", errors="replace")
+                new_stat = os.fstat(handle.fileno())
+                current_inode = (new_stat.st_dev, new_stat.st_ino)
+                continue
+            if disk_stat.st_size < handle.tell():
+                handle.seek(0, os.SEEK_SET)
+                continue
+            time.sleep(poll_interval)
+    finally:
+        handle.close()
+
+
 def launch(
     flags: list[str],
     log_path: Path,
@@ -240,26 +360,83 @@ def endpoint_alive(
         return None
 
 
+def read_devtools_active_port(user_data_dir: Path) -> tuple[int, str] | None:
+    """Read ``(port, ws_path)`` from Chrome's ``DevToolsActivePort`` file."""
+    path = user_data_dir / "DevToolsActivePort"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if not lines:
+        return None
+    try:
+        port = int(lines[0].strip())
+    except ValueError:
+        return None
+    if not (1 <= port <= 65535):
+        return None
+    ws_path = lines[1].strip() if len(lines) > 1 else ""
+    return port, ws_path
+
+
+def clear_devtools_active_port(user_data_dir: Path) -> None:
+    """Remove any stale ``DevToolsActivePort`` before launching Chrome with ``--port 0``."""
+    with contextlib.suppress(OSError):
+        (user_data_dir / "DevToolsActivePort").unlink(missing_ok=True)
+
+
+def wait_ready_with_port(
+    port: int,
+    process_id: int,
+    bind: str = "127.0.0.1",
+    timeout: float = 20.0,
+    *,
+    user_data_dir: Path | None = None,
+) -> tuple[int, dict[str, str]]:
+    """Block until CDP answers (supporting ``port=0`` via ``DevToolsActivePort``)."""
+    if port == 0 and user_data_dir is None:
+        raise ServerError("user_data_dir is required when waiting for ephemeral port 0")
+
+    deadline = time.monotonic() + timeout
+    resolved_port = port
+    while time.monotonic() < deadline:
+        if not alive(process_id):
+            raise ServerError(f"Chrome (pid {process_id}) exited during startup; see the log")
+        if resolved_port == 0 and user_data_dir is not None:
+            active = read_devtools_active_port(user_data_dir)
+            if active is not None:
+                resolved_port = active[0]
+        if resolved_port > 0:
+            info = endpoint_alive(resolved_port, bind=bind)
+            if info:
+                return resolved_port, info
+        time.sleep(0.1)
+
+    target_desc = (
+        f"{probe_host(bind)}:<ephemeral>"
+        if resolved_port == 0
+        else format_http_url(probe_host(bind), resolved_port)
+    )
+    raise ServerError(f"Chrome did not expose CDP on {target_desc} within {timeout}s")
+
+
 def wait_ready(
     port: int,
     process_id: int,
     bind: str = "127.0.0.1",
     timeout: float = 20.0,
+    *,
+    user_data_dir: Path | None = None,
 ) -> dict[str, str]:
     """Block until CDP answers, or raise if Chrome dies first."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not alive(process_id):
-            raise ServerError(
-                f"Chrome (pid {process_id}) exited during startup; see the log"
-            )
-        info = endpoint_alive(port, bind=bind)
-        if info:
-            return info
-        time.sleep(0.1)
-    raise ServerError(
-        f"Chrome did not expose CDP on {format_http_url(probe_host(bind), port)} within {timeout}s"
+    _, info = wait_ready_with_port(
+        port,
+        process_id,
+        bind=bind,
+        timeout=timeout,
+        user_data_dir=user_data_dir,
     )
+    return info
 
 
 def _process_state(process_id: int) -> str | None:

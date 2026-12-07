@@ -290,3 +290,78 @@ def test_local_opener_bypasses_system_proxy(monkeypatch: pytest.MonkeyPatch) -> 
         finally:
             httpd.shutdown()
             thread.join(timeout=2.0)
+
+
+def test_wait_ready_with_ephemeral_port_reads_devtools_active_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prof = tmp_path / "prof"
+    prof.mkdir()
+    (prof / "DevToolsActivePort").write_text("41234\n/devtools/browser/abc\n", encoding="utf-8")
+    monkeypatch.setattr(server, "alive", lambda _pid: True)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda port, bind="127.0.0.1": (
+            {
+                "Browser": "Chrome/131",
+                "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/browser/abc",
+            }
+            if port == 41234
+            else None
+        ),
+    )
+    actual_port, info = server.wait_ready_with_port(0, 999, user_data_dir=prof, timeout=2.0)
+    assert actual_port == 41234
+    assert info["Browser"] == "Chrome/131"
+
+
+def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> None:
+    import io
+    import threading
+    import time
+
+    log = tmp_path / "chrome.log"
+    lines = [f"entry-{i:04d}" for i in range(500)]
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    assert server.tail_lines(log, lines=3, chunk_size=64) == [
+        "entry-0497",
+        "entry-0498",
+        "entry-0499",
+    ]
+
+    orig_ino = log.stat().st_ino
+    assert server.rotate_log_inplace(log, max_bytes=128) is True
+    assert log.stat().st_ino == orig_ino
+    assert log.stat().st_size == 0
+    assert (tmp_path / "chrome.log.1").stat().st_size > 128
+
+    stream = io.StringIO()
+    stop_ev = threading.Event()
+    t = threading.Thread(
+        target=server.follow_log,
+        args=(log, stream),
+        kwargs={"poll_interval": 0.02, "stop_event": stop_ev},
+    )
+    t.start()
+    try:
+        time.sleep(0.05)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("before-rotate\n")
+        time.sleep(0.06)
+        os.replace(log, tmp_path / "chrome.log.1")
+        log.write_text("after-rename\n", encoding="utf-8")
+        time.sleep(0.08)
+        os.truncate(log, 0)
+        log.write_text("after-trunc\n", encoding="utf-8")
+        time.sleep(0.08)
+    finally:
+        stop_ev.set()
+        t.join(timeout=2.0)
+
+    out = stream.getvalue()
+    assert "before-rotate" in out
+    assert "after-rename" in out
+    assert "after-trunc" in out
