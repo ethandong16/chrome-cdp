@@ -836,34 +836,6 @@ class BrowserPage:
         if not main_nodes:
             return main_nodes
 
-        try:
-            self.enable("Page")
-            ft_res = self.client.send("Page.getFrameTree")
-        except cdp.CDPError as exc:
-            _debug(f"Page.getFrameTree unavailable: {exc}")
-            return main_nodes
-
-        root_ft = _as_dict(ft_res.get("frameTree"))
-        child_frame_ids: list[str] = []
-
-        def _gather_frames(node: dict[str, Any], depth: int) -> None:
-            if depth > 4 or len(child_frame_ids) >= 24:
-                return
-            for ch in node.get("childFrames") or ():
-                if not isinstance(ch, dict):
-                    continue
-                fr = _as_dict(ch.get("frame"))
-                fid = fr.get("id")
-                if isinstance(fid, str) and fid:
-                    child_frame_ids.append(fid)
-                    if len(child_frame_ids) >= 24:
-                        return
-                _gather_frames(ch, depth + 1)
-
-        _gather_frames(root_ft, 0)
-        if not child_frame_ids:
-            return main_nodes
-
         # Index existing nodes by backendDOMNodeId so we can attach each child frame
         # underneath its owning <iframe> AX node.
         by_backend: dict[int, dict[str, Any]] = {}
@@ -872,22 +844,18 @@ class BrowserPage:
             if isinstance(bid, int):
                 by_backend[bid] = node
         main_root = main_nodes[0]
-
         merged = list(main_nodes)
-        for frame_idx, fid in enumerate(child_frame_ids, start=1):
-            child_params: dict[str, Any] = {"frameId": fid}
-            if max_depth is not None:
-                child_params["depth"] = max_depth + 6
-            try:
-                child_nodes = list(
-                    self.client.send("Accessibility.getFullAXTree", child_params).get("nodes") or []
-                )
-            except cdp.CDPError as exc:
-                _debug(f"child frame {fid} AX tree skipped: {exc}")
-                continue
-            if len(child_nodes) <= 2:
-                continue
+        depth_param = max_depth + 6 if max_depth is not None else None
+        stitched_frames: set[str] = set()
 
+        def _stitch(
+            child_nodes: list[dict[str, Any]],
+            fid: str,
+            frame_idx: int,
+            owner_session_ids: list[str | None],
+        ) -> None:
+            if len(child_nodes) <= 2:
+                return
             prefix = f"f{frame_idx}:"
             remapped: list[dict[str, Any]] = []
             referenced: set[str] = set()
@@ -908,26 +876,158 @@ class BrowserPage:
                     by_backend[bid] = copied
 
             if not remapped:
-                continue
+                return
             child_roots = [n["nodeId"] for n in remapped if n["nodeId"] not in referenced]
             if not child_roots:
                 child_roots = [remapped[0]["nodeId"]]
 
             owner_node: dict[str, Any] | None = None
-            try:
-                self.enable("DOM")
-                owner_res = self.client.send("DOM.getFrameOwner", {"frameId": fid})
+            for session_id in owner_session_ids:
+                try:
+                    owner_res = self.client.send(
+                        "DOM.getFrameOwner",
+                        {"frameId": fid},
+                        session_id=session_id,
+                    )
+                except cdp.CDPError as exc:
+                    _debug(f"DOM.getFrameOwner({fid}) skipped: {exc}")
+                    continue
                 owner_bid = owner_res.get("backendNodeId")
                 if isinstance(owner_bid, int):
                     owner_node = by_backend.get(owner_bid)
-            except cdp.CDPError as exc:
-                _debug(f"DOM.getFrameOwner({fid}) skipped: {exc}")
+                if owner_node is not None:
+                    break
 
             attach_target = owner_node if owner_node is not None else main_root
             existing_children = list(attach_target.get("childIds") or [])
             existing_children.extend(child_roots)
             attach_target["childIds"] = existing_children
             merged.extend(remapped)
+            stitched_frames.add(fid)
+
+        child_frame_ids: list[str] = []
+        try:
+            self.enable("Page")
+            ft_res = self.client.send("Page.getFrameTree")
+        except cdp.CDPError as exc:
+            _debug(f"Page.getFrameTree unavailable: {exc}")
+            ft_res = {}
+
+        root_ft = _as_dict(ft_res.get("frameTree"))
+
+        def _gather_frames(node: dict[str, Any], depth: int) -> None:
+            if depth > 4 or len(child_frame_ids) >= 24:
+                return
+            for ch in node.get("childFrames") or ():
+                if not isinstance(ch, dict):
+                    continue
+                fr = _as_dict(ch.get("frame"))
+                fid = fr.get("id")
+                if isinstance(fid, str) and fid:
+                    child_frame_ids.append(fid)
+                    if len(child_frame_ids) >= 24:
+                        return
+                _gather_frames(ch, depth + 1)
+
+        _gather_frames(root_ft, 0)
+
+        try:
+            self.enable("DOM")
+        except cdp.CDPError as exc:
+            _debug(f"DOM.enable skipped: {exc}")
+
+        frame_count = 0
+        for fid in child_frame_ids:
+            if frame_count >= 24:
+                break
+            frame_count += 1
+            child_params: dict[str, Any] = {"frameId": fid}
+            if depth_param is not None:
+                child_params["depth"] = depth_param
+            try:
+                child_nodes = list(
+                    self.client.send("Accessibility.getFullAXTree", child_params).get("nodes") or []
+                )
+            except cdp.CDPError as exc:
+                _debug(f"child frame {fid} AX tree skipped: {exc}")
+                continue
+            _stitch(child_nodes, fid, frame_count, [None])
+
+        # Out-of-process iframes live in separate targets. Attach to each target with a
+        # flattened session so its AX tree can be fetched and stitched into the same map.
+        attached_sessions: list[str] = []
+        try:
+            try:
+                target_res = self.client.send("Target.getTargets")
+            except cdp.CDPError as exc:
+                _debug(f"Target.getTargets unavailable: {exc}")
+                return merged
+            oopif_target_ids: list[str] = []
+            for item in target_res.get("targetInfos") or ():
+                if not isinstance(item, dict) or item.get("type") != "iframe":
+                    continue
+                tid = item.get("targetId")
+                if isinstance(tid, str) and tid:
+                    oopif_target_ids.append(tid)
+
+            for tid in oopif_target_ids:
+                if frame_count >= 24:
+                    break
+                try:
+                    attach_res = self.client.send(
+                        "Target.attachToTarget",
+                        {"targetId": tid, "flatten": True},
+                    )
+                except cdp.CDPError as exc:
+                    _debug(f"OOPIF target {tid[:8]} attach skipped: {exc}")
+                    continue
+                session_id = attach_res.get("sessionId")
+                if not isinstance(session_id, str) or not session_id:
+                    _debug(f"OOPIF target {tid[:8]} attach returned no session")
+                    continue
+                attached_sessions.append(session_id)
+
+                try:
+                    session_ft = self.client.send("Page.getFrameTree", session_id=session_id)
+                except cdp.CDPError as exc:
+                    _debug(f"OOPIF target {tid[:8]} frame tree skipped: {exc}")
+                    continue
+                frame = _as_dict(_as_dict(session_ft.get("frameTree")).get("frame"))
+                oopif_fid = frame.get("id")
+                if not isinstance(oopif_fid, str) or not oopif_fid:
+                    _debug(f"OOPIF target {tid[:8]} frame tree has no frame id")
+                    continue
+                if oopif_fid in stitched_frames:
+                    continue
+                if frame_count >= 24:
+                    break
+
+                child_params = {}
+                if depth_param is not None:
+                    child_params["depth"] = depth_param
+                try:
+                    child_nodes = list(
+                        self.client.send(
+                            "Accessibility.getFullAXTree",
+                            child_params,
+                            session_id=session_id,
+                        ).get("nodes")
+                        or []
+                    )
+                except cdp.CDPError as exc:
+                    _debug(f"OOPIF frame {oopif_fid} AX tree skipped: {exc}")
+                    continue
+                frame_count += 1
+                _stitch(child_nodes, oopif_fid, frame_count, [None, *attached_sessions])
+        finally:
+            for session_id in attached_sessions:
+                try:
+                    self.client.send(
+                        "Target.detachFromTarget",
+                        {"sessionId": session_id},
+                    )
+                except cdp.CDPError as exc:
+                    _debug(f"OOPIF session {session_id[:8]} detach skipped: {exc}")
 
         return merged
 

@@ -4,6 +4,9 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Fixed
+- Snapshots now stitch accessibility trees from out-of-process (cross-origin) iframes by attaching to iframe targets, fetching their AX trees through flattened sessions, and placing child nodes under the owning `<iframe>` node. Attached sessions are detached on every path.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

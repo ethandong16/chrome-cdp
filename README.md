@@ -39,7 +39,7 @@ filled [e1] textbox "Name"
 
 Filtered snapshots (`snap -i`, `snap --selector`, `snap --max-depth`) update the ref map for targeting without overwriting the full diff baseline. When a large portion of the page changes at once (such as a full navigation), the diff falls back to printing a full snapshot.
 
-Snapshots also traverse same-origin and out-of-process child iframes (stitching child AX subtrees under their parent `<iframe>` node) and inspect computed `cursor: pointer` styles so clickable non-ARIA `<div>` and `<span>` elements receive `[eN] clickable` refs.
+Snapshots stitch both same-origin and out-of-process child iframe AX subtrees under their parent `<iframe>` node, so content inside cross-origin iframes appears in snapshots and diffs. Snapshots also inspect computed `cursor: pointer` styles so clickable non-ARIA `<div>` and `<span>` elements receive `[eN] clickable` refs.
 
 ## Design goals
 
