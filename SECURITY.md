@@ -19,11 +19,13 @@ Defaults that limit exposure:
 - `chrome-profile/` stores browser cookies, session tokens, history, and local storage for logged-in sessions.
 - `cache/*.json` stores compressed accessibility tree snapshots (`<target>.json` and `<target>.baseline.json`) containing visible page text, URLs, and non-password input values for ref resolution and incremental diffing.
 - `chrome.log` and `supervisor.log` capture browser and supervisor stdout/stderr.
+- Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts are held in process memory only and are never written to disk. `--attach` records an external endpoint in `state.json` but does not copy or read the external profile.
 
 ### Operational recommendations
 
 - Do not bind the CDP port to a public interface (`--bind 0.0.0.0`) on untrusted networks. Forward the loopback port over SSH (`ssh -N -L 9222:127.0.0.1:9222 user@host`) for remote access.
-- Do not point `--profile` at your daily personal browser profile when AI agents or scripts drive Chrome.
+- Do not point `--profile` at your daily personal browser profile when AI agents or scripts drive Chrome. To reuse an already running browser, pass its explicit CDP endpoint with `--attach` and keep that port on loopback or behind an SSH tunnel.
+- `--attach` trusts the remote CDP endpoint completely. Only attach to a browser and endpoint you started yourself; never expose the attached port to an untrusted network.
 - Treat page content returned by `snap`, `text`, or `eval` as untrusted input when passing it to an LLM (prompt injection).
 - Use `--extra-arg=--no-sandbox` only inside isolated containers that lack kernel user namespaces.
 

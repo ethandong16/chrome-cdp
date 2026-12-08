@@ -44,7 +44,7 @@ Snapshots also traverse same-origin and out-of-process child iframes (stitching 
 ## Design goals
 
 - Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
-- Keep authenticated sessions isolated per instance. Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes.
+- Keep authenticated sessions isolated per instance. Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Session-only cookies created during login are captured in memory and restored after the restart; `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
 - Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode with 4 tools.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
 - Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files, serialize state changes with blocking `flock`, bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
@@ -83,7 +83,8 @@ chrome-cdp status [name] [--json]    # Detailed status for one instance
 chrome-cdp url [name] [--ws]         # Print HTTP or WebSocket CDP URL
 chrome-cdp logs [name] [-n 50] [-f]  # Streaming tail; -f follows rename and truncate rotations
 chrome-cdp doctor [name] [--json]    # Check Chrome binary, port, state permissions, and MCP
-chrome-cdp login [url] [--no-resume] # Open headed window for manual login, then resume headless
+chrome-cdp login [url] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
+chrome-cdp start --attach http://127.0.0.1:9222       # Reuse a Chrome you started yourself
 ```
 
 `ls` also accepts the alias `list`. `rm` refuses to delete the `default` instance.
@@ -99,6 +100,7 @@ Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags o
 | `--bind ADDR` | `CHROME_CDP_BIND` | Listen address (default `127.0.0.1`; supports IPv6) |
 | `--headed` / `--headless` | - | Show or hide the browser window (`restart` keeps prior mode unless set) |
 | `--profile DIR` | `CHROME_CDP_PROFILE` | Chrome `--user-data-dir` path |
+| `--attach [URL]` | - | Attach to an existing CDP endpoint instead of launching Chrome (default `http://127.0.0.1:<port>`) |
 | `--chrome PATH` | `CHROME_CDP_CHROME` / `CHROME_PATH` | Browser binary path |
 | `--gpu` / `--no-gpu` | `CHROME_CDP_GPU` | Explicitly enable or disable GPU acceleration |
 | `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Unpacked extension directory (`--extension` repeats; env var is comma-separated) |
@@ -146,6 +148,8 @@ chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
 chrome-cdp shot page.png [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]
 ```
+
+`open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
@@ -220,7 +224,7 @@ Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) 
 
 Known boundaries:
 
-- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. For sites that rely on session-only cookies (such as CAS SSO) that disappear when Chrome restarts into headless mode, keep Chrome running with `chrome-cdp start --headed` instead.
+- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
 - Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
 - Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`).
 
@@ -235,6 +239,8 @@ Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); name
 - `supervisor.log` (`0600`): supervisor crash-restart and memory watchdog log.
 - `chrome-profile/`: isolated Chrome `--user-data-dir`.
 - `cache/` (`0700` dir, `0600` files): per-tab ref cache (`<target>.json`) and full diff baseline (`<target>.baseline.json`).
+
+Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts live only in process memory; `chrome-cdp` never writes cookie values to disk. `login` and `restart` capture immediately before shutdown; a supervised process refreshes its snapshot every 30 seconds, so a hard crash can lose session changes made in the last interval. An attached instance (`--attach`) records the external endpoint in `state.json` and never signals or stops the external browser.
 
 CDP itself has no authentication. Any local process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH when accessing a remote host. See [SECURITY.md](SECURITY.md) for details.
 

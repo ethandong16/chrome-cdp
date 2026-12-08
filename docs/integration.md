@@ -162,6 +162,20 @@ chrome-cdp rm personal
 
 Export `CHROME_CDP_NAME=work` to target a named instance without repeating `--name`.
 
+## Attach to an existing Chrome
+
+If you already run Chrome yourself, expose its CDP port and attach without copying or reading its profile:
+
+```bash
+google-chrome --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
+  --user-data-dir="$HOME/.cache/chrome-agent"
+chrome-cdp start --attach http://127.0.0.1:9222
+chrome-cdp open https://example.com --snap
+chrome-cdp stop   # clears state only; the external Chrome keeps running
+```
+
+`--attach` cannot be combined with `--supervise`, `--auto-restart`, or `--max-memory`, and `login` cannot open a window on an attached browser. Use a dedicated profile rather than your daily browser profile.
+
 ## Remote Chrome over SSH
 
 Keep Chrome bound to `127.0.0.1` on the remote host and forward the port with OpenSSH:

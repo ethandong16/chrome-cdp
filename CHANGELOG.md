@@ -4,6 +4,11 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- Auth-gate detection: `open` and `snap` append `! auth-required (confidence): reason` for main-document 401/403 responses, login/SSO redirects, and visible password or one-time-code forms.
+- Session-only cookie preservation: `login`, `restart`, and supervisor restarts capture session cookies in memory and restore them after Chrome restarts, so SSO sessions such as CAS survive the headed-to-headless switch. `login --keep-headed` resumes in a headed window.
+- `--attach [URL]` reuses an existing CDP endpoint without launching, supervising, stopping, or reading the profile of the external browser.
+
 ### Fixed
 - Updated the OpenCode MCP client example in `docs/integration.md` to the V2 `mcp.servers` config shape, and documented the `opencode mcp add` command and the absolute-path workaround when OpenCode cannot find `chrome-cdp` on its `PATH`.
 
