@@ -65,6 +65,24 @@ jobs:
           name: coverage-xml
           path: coverage.xml
 
+  bench-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Verify pre-installed Chrome
+        run: |
+          chrome_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$chrome_path"
+          echo "CHROME_CDP_CHROME=$chrome_path" >> "$GITHUB_ENV"
+          "$chrome_path" --version
+      - run: uv sync --frozen
+      - name: Check local fixture token ratios
+        run: .venv/bin/python benchmarks/local_fixtures.py --check --rounds 1
+
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
