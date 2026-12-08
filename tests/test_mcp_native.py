@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import browser, cli, mcp_native, server, snapshot, state
+from chrome_cdp import browser, cli, mcp_native, server, snapshot, state, targets
 from chrome_cdp.cli import mcp_cmd
 
 
@@ -39,6 +39,20 @@ class _FakePage:
     def fill(self, value: str, **kwargs: Any) -> browser.ActionResult:
         self.calls.append(("fill", value, kwargs))
         return browser.ActionResult(summary="filled [e1]", diff=f'~ [e1] val="{value}"')
+
+    def press(self, key: str, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("press", key, kwargs))
+        return browser.ActionResult(summary=f"pressed {key}", diff="+ pressed")
+
+    def select(self, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("select", kwargs))
+        return browser.ActionResult(summary="selected option", diff="~ selected")
+
+    def scroll(
+        self, direction: str = "down", amount: int = 500, **kwargs: Any
+    ) -> browser.ActionResult:
+        self.calls.append(("scroll", direction, amount, kwargs))
+        return browser.ActionResult(summary=f"scrolled {direction}", diff="+ scrolled")
 
     def eval_js(self, expr: str, **kwargs: Any) -> Any:
         self.calls.append(("eval", expr))
@@ -223,5 +237,208 @@ def test_tool_calls_and_stdio_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert "AAA11111" in replies[4]["result"]["content"][0]["text"]
     run_out = json.loads(replies[5]["result"]["content"][0]["text"])
     assert run_out["ok"] is True and run_out["saved"]["t"] == "Example Title"
-    assert replies[6]["result"]["isError"] is True
+    assert replies[6]["error"]["code"] == -32602
     assert replies[7]["error"]["code"] == -32700
+
+
+def test_notifications_never_emit_a_response(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    notifications: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "method": "notifications/other", "params": {"x": 1}},
+        {"jsonrpc": "2.0", "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        {"jsonrpc": "2.0", "method": "ping"},
+        {"jsonrpc": "2.0", "method": "tools/list"},
+        {"jsonrpc": "2.0", "method": "resources/list"},
+        {"jsonrpc": "2.0", "method": "prompts/list"},
+        {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "unknown_tool", "arguments": {}},
+        },
+        {"jsonrpc": "2.0", "method": "unknown/method"},
+        {"jsonrpc": "2.0", "method": "ping", "params": ["not", "an", "object"]},
+        {"jsonrpc": "1.0", "method": "ping"},
+        {"method": "ping"},
+    ]
+    for msg in notifications:
+        assert srv.handle_message(msg) is None
+
+
+def test_notifications_namespace_request_with_id_is_not_swallowed(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 9, "method": "notifications/initialized"}
+    )
+    assert reply is not None and reply["error"]["code"] == -32601
+
+
+def test_protocol_version_negotiation(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "1999-01-01"},
+        }
+    )
+    assert reply is not None
+    assert reply["result"]["protocolVersion"] == mcp_native.SUPPORTED_PROTOCOL_VERSION
+
+
+def test_invalid_jsonrpc_and_params(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    wrong_version = srv.handle_message({"jsonrpc": "1.0", "id": 1, "method": "ping"})
+    assert wrong_version is not None and wrong_version["error"]["code"] == -32600
+
+    array_params = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": [1, 2]}
+    )
+    assert array_params is not None and array_params["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("unknown_tool", {}),
+        ("browser_open", {}),
+        ("browser_open", {"url": "   "}),
+        ("browser_act", {"action": "press"}),
+        ("browser_act", {"action": "fill", "ref": "e1"}),
+        ("browser_act", {"action": "select", "ref": "e1"}),
+        ("browser_act", {"action": "select", "value": "v"}),
+        ("browser_run", {}),
+        ("browser_run", {"steps": []}),
+        ("browser_tabs", {"action": "close"}),
+    ],
+)
+def test_missing_or_invalid_tool_arguments_return_32602(
+    tmp_path: Path,
+    name: str,
+    arguments: dict[str, Any],
+) -> None:
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+    )
+    assert reply is not None
+    assert reply["error"]["code"] == -32602
+
+
+def test_oserror_is_reported_as_tool_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+
+    def _raise_oserror(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        raise PermissionError("permission denied writing screenshot")
+
+    monkeypatch.setattr(srv, "_call_tool", _raise_oserror)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "browser_open", "arguments": {"url": "https://example.com"}},
+        }
+    )
+    assert reply is not None
+    assert reply["result"]["isError"] is True
+    assert "permission denied" in reply["result"]["content"][0]["text"]
+
+
+def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    page = _FakePage()
+
+    srv._handle_act(page, {"action": "dblclick", "ref": "e1"})
+    assert page.calls[-1][0] == "click"
+    assert page.calls[-1][1]["double"] is True
+
+    srv._handle_act(page, {"action": "rightclick", "ref": "e1"})
+    assert page.calls[-1][0] == "click"
+    assert page.calls[-1][1]["button"] == "right"
+
+    srv._handle_act(page, {"action": "press", "key": "Enter"})
+    assert page.calls[-1][0:2] == ("press", "Enter")
+
+    srv._handle_act(page, {"action": "select", "ref": "e1", "value": "v1"})
+    assert page.calls[-1][0] == "select"
+    assert page.calls[-1][1]["value"] == "v1"
+
+    srv._handle_act(page, {"action": "scroll", "direction": "up", "amount": 120})
+    assert page.calls[-1][0:3] == ("scroll", "up", 120)
+
+    with pytest.raises(browser.BrowserError):
+        srv._handle_act(page, {"action": "fill", "ref": "e1"})
+
+    with pytest.raises(browser.BrowserError, match="unknown browser_act action"):
+        srv._handle_act(page, {"action": "bogus"})
+
+
+def test_handle_tabs_covers_all_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+    pages = [
+        {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"},
+        {"id": "BBB22222", "type": "page", "url": "about:blank", "title": ""},
+    ]
+    closed: list[str] = []
+    activated: list[str] = []
+    active_writes: list[str | None] = []
+
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_kw: list(pages))
+    monkeypatch.setattr(targets, "match_target", lambda items, _spec: items[0])
+    monkeypatch.setattr(targets, "select_targets_to_prune", lambda *_a, **_kw: [pages[1]])
+    monkeypatch.setattr(
+        server,
+        "new_target",
+        lambda _port, url, bind="127.0.0.1": {"id": "CCC33333", "url": url},
+    )
+    monkeypatch.setattr(
+        server,
+        "activate_target",
+        lambda _port, tid, bind="127.0.0.1": activated.append(tid),
+    )
+    monkeypatch.setattr(
+        server,
+        "close_target",
+        lambda _port, tid, bind="127.0.0.1": closed.append(tid),
+    )
+    monkeypatch.setattr(state, "get_active_target", lambda _dir: "AAA11111")
+    monkeypatch.setattr(
+        state,
+        "set_active_target",
+        lambda _dir, tid: active_writes.append(tid),
+    )
+
+    listed = srv._handle_tabs({"action": "list"})
+    assert "* [0] AAA11111" in listed["content"][0]["text"]
+    assert "BBB22222" in listed["content"][0]["text"]
+
+    opened = srv._handle_tabs({"action": "new", "url": "https://example.org"})
+    assert "CCC33333" in opened["content"][0]["text"]
+    assert active_writes[-1] == "CCC33333"
+
+    focused = srv._handle_tabs({"action": "focus", "target": "AAA11111"})
+    assert "focused AAA11111" in focused["content"][0]["text"]
+    assert activated == ["AAA11111"]
+
+    close_out = srv._handle_tabs({"action": "close", "target": "AAA11111"})
+    assert "closed AAA11111" in close_out["content"][0]["text"]
+    assert closed == ["AAA11111"]
+    assert active_writes[-1] is None
+
+    pruned = srv._handle_tabs({"action": "prune", "keep": 1})
+    assert "pruned 1 tab(s)" in pruned["content"][0]["text"]
+    assert closed == ["AAA11111", "BBB22222"]
+
+    with pytest.raises(browser.BrowserError, match="unknown browser_tabs action"):
+        srv._handle_tabs({"action": "bogus"})

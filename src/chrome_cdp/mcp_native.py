@@ -14,6 +14,212 @@ SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
 
 EnsureBrowserFn = Callable[[], tuple[state.State, Path]]
 
+_STEP_SAVE_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "Save this step's output under this key",
+}
+_STEP_XY_SCHEMA: dict[str, Any] = {
+    "oneOf": [
+        {"type": "string", "description": "Coordinates as 'x,y'"},
+        {
+            "type": "array",
+            "items": {"type": "number"},
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Viewport coordinates [x, y]",
+        },
+    ]
+}
+
+
+def _step_object(
+    properties: dict[str, Any],
+    *,
+    required: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a pipeline step payload schema that also accepts a nested 'save'."""
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {**properties, "save": _STEP_SAVE_SCHEMA},
+        "additionalProperties": False,
+    }
+    if required is not None:
+        schema["required"] = required
+    return schema
+
+
+_RUN_STEP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "One action key (open, snap, click, fill, press, select, scroll, wait, "
+        "eval, text, shot) plus an optional 'save' key."
+    ),
+    "properties": {
+        "save": _STEP_SAVE_SCHEMA,
+        "open": {
+            "oneOf": [
+                {"type": "string", "description": "URL to open"},
+                _step_object(
+                    {
+                        "url": {"type": "string"},
+                        "wait": {
+                            "type": "string",
+                            "enum": ["none", "domcontentloaded", "load", "networkidle"],
+                        },
+                        "timeout": {"type": "number"},
+                        "snap": {"type": "boolean"},
+                        "interactive": {"type": "boolean"},
+                    },
+                    required=["url"],
+                ),
+            ]
+        },
+        "snap": {
+            "oneOf": [
+                {"type": "boolean"},
+                _step_object(
+                    {
+                        "interactive": {"type": "boolean"},
+                        "all_refs": {"type": "boolean"},
+                        "diff": {"type": "boolean"},
+                        "selector": {"type": "string"},
+                        "max_depth": {"type": "integer"},
+                        "urls": {"type": "boolean"},
+                    }
+                ),
+            ]
+        },
+        "click": {
+            "oneOf": [
+                {"type": "string", "description": "Ref to click"},
+                _step_object(
+                    {
+                        "ref": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "xy": _STEP_XY_SCHEMA,
+                        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                        "double": {"type": "boolean"},
+                        "wait_after": {"type": "number"},
+                        "diff": {"type": "boolean"},
+                        "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
+                        "dialog_prompt": {"type": "string"},
+                    }
+                ),
+            ]
+        },
+        "fill": _step_object(
+            {
+                "value": {"type": "string"},
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "xy": _STEP_XY_SCHEMA,
+                "append": {"type": "boolean"},
+                "delay_ms": {"type": "integer"},
+                "submit": {"type": "boolean"},
+                "diff": {"type": "boolean"},
+            },
+            required=["value"],
+        ),
+        "press": {
+            "oneOf": [
+                {"type": "string", "description": "Key chord to press"},
+                _step_object(
+                    {
+                        "key": {"type": "string"},
+                        "diff": {"type": "boolean"},
+                    },
+                    required=["key"],
+                ),
+            ]
+        },
+        "select": _step_object(
+            {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "value": {"type": "string"},
+                "label": {"type": "string"},
+                "index": {"type": "integer"},
+                "diff": {"type": "boolean"},
+            }
+        ),
+        "scroll": {
+            "oneOf": [
+                {"type": "string", "enum": ["down", "up", "left", "right", "into-view"]},
+                _step_object(
+                    {
+                        "direction": {
+                            "type": "string",
+                            "enum": ["down", "up", "left", "right", "into-view"],
+                        },
+                        "amount": {"type": "integer"},
+                        "ref": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "xy": _STEP_XY_SCHEMA,
+                        "diff": {"type": "boolean"},
+                    }
+                ),
+            ]
+        },
+        "wait": {
+            "oneOf": [
+                {"type": "number", "description": "Delay in milliseconds"},
+                _step_object(
+                    {
+                        "text": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "url": {"type": "string"},
+                        "js": {"type": "string"},
+                        "ms": {"type": "integer"},
+                        "gone": {"type": "boolean"},
+                        "timeout": {"type": "number"},
+                    }
+                ),
+            ]
+        },
+        "eval": {
+            "oneOf": [
+                {"type": "string", "description": "JavaScript expression"},
+                _step_object(
+                    {
+                        "expr": {"type": "string"},
+                        "expression": {"type": "string"},
+                        "await": {"type": "boolean"},
+                    }
+                ),
+            ]
+        },
+        "text": {
+            "oneOf": [
+                {"type": "boolean"},
+                {"type": "string", "description": "CSS selector"},
+                _step_object(
+                    {
+                        "selector": {"type": "string"},
+                        "markdown": {"type": "boolean"},
+                    }
+                ),
+            ]
+        },
+        "shot": {
+            "oneOf": [
+                {"type": "string", "description": "Path to save the image"},
+                _step_object(
+                    {
+                        "path": {"type": "string"},
+                        "full_page": {"type": "boolean"},
+                        "format": {"type": "string", "enum": ["png", "jpeg", "webp"]},
+                        "quality": {"type": "integer"},
+                        "som": {"type": "boolean"},
+                        "selector": {"type": "string"},
+                    }
+                ),
+            ]
+        },
+    },
+    "additionalProperties": False,
+    "minProperties": 1,
+}
+
 _ALL_TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_open",
@@ -42,6 +248,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "timeout": {"type": "number", "description": "Navigation timeout in seconds"},
             },
             "required": ["url"],
+            "additionalProperties": False,
         },
     },
     {
@@ -66,6 +273,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "stats": {"type": "boolean", "description": "Include compression stats"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
+            "additionalProperties": False,
         },
     },
     {
@@ -102,7 +310,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "maxItems": 2,
                     "description": "Viewport coordinates [x, y]",
                 },
-                "value": {"type": "string", "description": "Text for fill or option value"},
+                "value": {
+                    "type": "string",
+                    "description": "Required for fill; text to fill or option value for select",
+                },
                 "label": {"type": "string", "description": "Visible option label for select"},
                 "index": {"type": "integer", "description": "0-based option index for select"},
                 "key": {"type": "string", "description": "Key chord for press (e.g. Control+a)"},
@@ -126,13 +337,16 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "prompt": {"type": "string", "description": "Response text for prompt() dialog"},
                 "diff": {
                     "type": "boolean",
-                    "description": "Return incremental AX diff (default true)",
+                    "description": (
+                        "Return incremental AX diff (default true; scroll defaults to false)"
+                    ),
                 },
                 "full": {"type": "boolean", "description": "Return full snapshot instead of diff"},
                 "stats": {"type": "boolean", "description": "Append diff compression stats"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "required": ["action"],
+            "additionalProperties": False,
         },
     },
     {
@@ -147,6 +361,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "markdown": {"type": "boolean", "description": "Emit Markdown (default false)"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
+            "additionalProperties": False,
         },
     },
     {
@@ -163,6 +378,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "required": ["expression"],
+            "additionalProperties": False,
         },
     },
     {
@@ -182,6 +398,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "timeout": {"type": "number", "description": "Timeout in seconds (default 15)"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
+            "additionalProperties": False,
         },
     },
     {
@@ -203,6 +420,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "path": {"type": "string", "description": "Optional path to save image file"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
+            "additionalProperties": False,
         },
     },
     {
@@ -223,6 +441,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "blank_only": {"type": "boolean"},
                 "duplicates": {"type": "boolean"},
             },
+            "additionalProperties": False,
         },
     },
     {
@@ -237,7 +456,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "steps": {
                     "type": "array",
-                    "items": {"type": "object"},
+                    "items": _RUN_STEP_SCHEMA,
+                    "minItems": 1,
                     "description": (
                         "Ordered list of step objects, "
                         'e.g. [{"open":"https://..."}, {"text":{"selector":"h1","save":"out"}}]'
@@ -248,6 +468,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "required": ["steps"],
+            "additionalProperties": False,
         },
     },
 ]
@@ -267,6 +488,10 @@ def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     if is_error:
         out["isError"] = True
     return out
+
+
+def _error_response(msg_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
 def _parse_xy_arg(raw: Any) -> tuple[float, float] | None:
@@ -351,8 +576,10 @@ class NativeMCPServer:
                 dialog_prompt=dialog_prompt,
             )
         if action == "fill":
+            if args.get("value") is None:
+                raise browser.BrowserError("browser_act fill requires 'value'")
             return page.fill(
-                str(args.get("value", "")),
+                str(args["value"]),
                 ref=ref,
                 selector=selector,
                 xy=xy,
@@ -561,36 +788,137 @@ class NativeMCPServer:
 
         return _text_result(f"unknown tool: {name!r}", is_error=True)
 
+    @staticmethod
+    def _has_target(args: dict[str, Any]) -> bool:
+        return any(args.get(key) is not None for key in ("ref", "selector", "xy"))
+
+    def _validate_tool_arguments(self, name: str, args: dict[str, Any]) -> str | None:
+        """Return an error message when required tool arguments are missing or invalid."""
+        if name == "browser_open":
+            url = args.get("url")
+            if not isinstance(url, str) or not url.strip():
+                return "browser_open requires 'url'"
+        elif name == "browser_eval":
+            if not isinstance(args.get("expression"), str):
+                return "browser_eval requires 'expression'"
+        elif name == "browser_run":
+            steps = args.get("steps")
+            if not isinstance(steps, list) or not steps:
+                return "browser_run requires a non-empty 'steps' array"
+        elif name == "browser_act":
+            raw_action = args.get("action")
+            if not isinstance(raw_action, str) or not raw_action.strip():
+                return "browser_act requires 'action'"
+            action = raw_action.strip()
+            if action in ("click", "dblclick", "rightclick"):
+                if not self._has_target(args):
+                    return f"browser_act {action} requires a target (ref, selector, or xy)"
+            elif action == "fill":
+                if not self._has_target(args) and not args.get("append"):
+                    return (
+                        "browser_act fill requires a target (ref, selector, or xy) "
+                        "or 'append'"
+                    )
+                if args.get("value") is None:
+                    return "browser_act fill requires 'value'"
+            elif action == "press":
+                key = args.get("key")
+                if not isinstance(key, str) or not key:
+                    return "browser_act press requires 'key'"
+            elif action == "select":
+                if not isinstance(args.get("ref"), str) and not isinstance(
+                    args.get("selector"), str
+                ):
+                    return "browser_act select requires 'ref' or 'selector'"
+                if all(args.get(key) is None for key in ("value", "label", "index")):
+                    return "browser_act select requires 'value', 'label', or 'index'"
+            elif action == "scroll":
+                direction = args.get("direction")
+                if direction is not None and direction not in (
+                    "down",
+                    "up",
+                    "left",
+                    "right",
+                    "into-view",
+                ):
+                    return f"unknown browser_act scroll direction: {direction!r}"
+            else:
+                return f"unknown browser_act action: {action!r}"
+        elif name == "browser_tabs":
+            action = args.get("action", "list")
+            if not isinstance(action, str):
+                return "browser_tabs 'action' must be a string"
+            if action in ("focus", "close") and not isinstance(args.get("target"), str):
+                return f"browser_tabs {action} requires 'target'"
+            if action not in ("list", "new", "focus", "close", "prune"):
+                return f"unknown browser_tabs action: {action!r}"
+        return None
+
+    def _handle_tools_call(self, msg_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        tool_name = params.get("name")
+        if not isinstance(tool_name, str) or tool_name not in self._tool_names:
+            return _error_response(msg_id, -32602, f"Invalid params: unknown tool {tool_name!r}")
+
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return _error_response(msg_id, -32602, "Invalid params: arguments must be an object")
+
+        invalid = self._validate_tool_arguments(tool_name, arguments)
+        if invalid is not None:
+            return _error_response(msg_id, -32602, f"Invalid params: {invalid}")
+
+        try:
+            result = self._call_tool(tool_name, arguments)
+        except (
+            browser.BrowserError,
+            targets.TargetError,
+            cdp.CDPError,
+            server.ServerError,
+            OSError,
+            KeyError,
+            ValueError,
+        ) as exc:
+            result = _text_result(str(exc), is_error=True)
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request or notification."""
-        method = msg.get("method")
-        msg_id = msg.get("id")
         is_notification = "id" not in msg
-        raw_params = msg.get("params")
-        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        msg_id = msg.get("id")
 
+        if msg.get("jsonrpc") != "2.0":
+            if is_notification:
+                return None
+            return _error_response(msg_id, -32600, "Invalid Request: jsonrpc must be '2.0'")
+
+        method = msg.get("method")
         if not isinstance(method, str):
             if is_notification:
                 return None
-            return {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32600, "message": "Invalid Request: missing method"},
-            }
+            return _error_response(msg_id, -32600, "Invalid Request: missing method")
 
-        if method == "notifications/initialized" or method.startswith("notifications/"):
-            return None
+        raw_params = msg.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            if is_notification:
+                return None
+            return _error_response(msg_id, -32602, "Invalid params: params must be an object")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
-        if method == "initialize":
-            client_proto = params.get("protocolVersion")
-            proto = (
-                str(client_proto) if isinstance(client_proto, str) else SUPPORTED_PROTOCOL_VERSION
+        reply: dict[str, Any] | None
+        if method.startswith("notifications/"):
+            reply = (
+                None
+                if is_notification
+                else _error_response(msg_id, -32601, f"Method not found: {method}")
             )
-            return {
+        elif method == "initialize":
+            reply = {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "protocolVersion": proto,
+                    "protocolVersion": SUPPORTED_PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
                         "name": "chrome-cdp-native-slim" if self._slim else "chrome-cdp-native",
@@ -598,47 +926,22 @@ class NativeMCPServer:
                     },
                 },
             }
-
-        if method == "ping":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
-        if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": self._tools}}
-        if method == "resources/list":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}}
-        if method == "prompts/list":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}}
-
-        if method == "tools/call":
-            tool_name = str(params.get("name", ""))
-            arguments = params.get("arguments")
-            if arguments is None:
-                arguments = {}
-            if not isinstance(arguments, dict):
-                return {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "error": {"code": -32602, "message": "arguments must be an object"},
-                }
-            try:
-                result = self._call_tool(tool_name, arguments)
-            except (
-                browser.BrowserError,
-                targets.TargetError,
-                cdp.CDPError,
-                server.ServerError,
-                KeyError,
-                ValueError,
-            ) as exc:
-                result = _text_result(str(exc), is_error=True)
-            return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+        elif method == "ping":
+            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+        elif method == "tools/list":
+            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": self._tools}}
+        elif method == "resources/list":
+            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}}
+        elif method == "prompts/list":
+            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}}
+        elif method == "tools/call":
+            reply = self._handle_tools_call(msg_id, params)
+        else:
+            reply = _error_response(msg_id, -32601, f"Method not found: {method}")
 
         if is_notification:
             return None
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "error": {"code": -32601, "message": f"Method not found: {method}"},
-        }
+        return reply
 
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
         """Run the newline-delimited JSON-RPC stdio loop until EOF."""
