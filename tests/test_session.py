@@ -1,0 +1,142 @@
+"""Unit tests for chrome_cdp.session (session-only cookie capture and restore)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from chrome_cdp import cdp, session
+
+_SESSION_COOKIE = {
+    "name": "JSESSIONID",
+    "value": "abc123",
+    "domain": "sso.example.com",
+    "path": "/",
+    "secure": True,
+    "httpOnly": True,
+    "sameSite": "Lax",
+    "session": True,
+    "expires": -1,
+    "size": 16,
+}
+_PERSISTENT_COOKIE = {
+    "name": "theme",
+    "value": "dark",
+    "domain": "example.com",
+    "path": "/",
+    "secure": False,
+    "httpOnly": False,
+    "session": False,
+    "expires": 4102444800.0,
+}
+
+
+class _CookieClient:
+    def __init__(self, cookies: list[dict[str, Any]]) -> None:
+        self.cookies = cookies
+        self.set_payloads: list[dict[str, Any]] = []
+
+    def send(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        if method == "Storage.getCookies":
+            return {"cookies": self.cookies}
+        if method == "Storage.setCookies":
+            self.set_payloads.append(params or {})
+            return {}
+        raise AssertionError(f"unexpected CDP call: {method}")
+
+    def __enter__(self) -> _CookieClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+def test_is_session_cookie_and_cookie_key() -> None:
+    assert session.is_session_cookie(_SESSION_COOKIE) is True
+    assert session.is_session_cookie({"name": "x", "expires": -1}) is True
+    assert session.is_session_cookie(_PERSISTENT_COOKIE) is False
+    assert session.is_session_cookie({"name": "x"}) is False
+    assert session.cookie_key(_SESSION_COOKIE) == ("sso.example.com", "/", "JSESSIONID")
+
+
+def test_session_cookies_filters_persistent_cookies() -> None:
+    assert session.session_cookies([_SESSION_COOKIE, _PERSISTENT_COOKIE]) == [_SESSION_COOKIE]
+
+
+def test_new_session_cookies_returns_added_and_changed_only() -> None:
+    baseline = [
+        {**_SESSION_COOKIE, "name": "OLD", "value": "1"},
+        {**_PERSISTENT_COOKIE, "name": "theme", "value": "light"},
+    ]
+    current = [
+        {**_SESSION_COOKIE, "name": "OLD", "value": "1"},
+        {**_SESSION_COOKIE, "name": "NEW", "value": "2"},
+        {**_SESSION_COOKIE, "name": "CHANGED", "value": "after"},
+    ]
+    baseline.append({**_SESSION_COOKIE, "name": "CHANGED", "value": "before"})
+    changed = session.new_session_cookies(baseline, current)
+    assert sorted(cookie["name"] for cookie in changed) == ["CHANGED", "NEW"]
+
+
+def test_set_cookies_drops_read_only_fields_and_session_expiry() -> None:
+    client = _CookieClient([])
+    restored = session.set_cookies(client, [_SESSION_COOKIE])
+    assert restored == 1
+    sent = client.set_payloads[0]["cookies"]
+    assert sent == [
+        {
+            "name": "JSESSIONID",
+            "value": "abc123",
+            "domain": "sso.example.com",
+            "path": "/",
+            "secure": True,
+            "httpOnly": True,
+            "sameSite": "Lax",
+        }
+    ]
+    assert "session" not in sent[0]
+    assert "size" not in sent[0]
+    assert "expires" not in sent[0]
+
+
+def test_capture_and_reinject_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _CookieClient([_SESSION_COOKIE, _PERSISTENT_COOKIE])
+    monkeypatch.setattr(session, "connect_browser", lambda *_a, **_k: client)
+
+    captured = session.capture_session_cookies(9222, "127.0.0.1")
+    assert captured == [_SESSION_COOKIE]
+
+    restored = session.reinject_session_cookies(captured, 9222, "127.0.0.1")
+    assert restored == 1
+    assert client.set_payloads[0]["cookies"][0]["name"] == "JSESSIONID"
+
+
+def test_capture_reports_unreachable_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise cdp.CDPConnectionClosed("peer closed")
+
+    monkeypatch.setattr(session, "connect_browser", _boom)
+    with pytest.raises(session.SessionCookieError, match="cannot read session cookies"):
+        session.capture_session_cookies(9222)
+
+    with pytest.raises(session.SessionCookieError, match="cannot restore session cookies"):
+        session.reinject_session_cookies([_SESSION_COOKIE], 9222)
+
+
+def test_reinject_empty_list_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    def _connect(*_a: Any, **_k: Any) -> Any:
+        nonlocal called
+        called = True
+        return _CookieClient([])
+
+    monkeypatch.setattr(session, "connect_browser", _connect)
+    assert session.reinject_session_cookies([], 9222) == 0
+    assert called is False

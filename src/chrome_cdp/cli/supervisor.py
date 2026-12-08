@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import signal
 import sys
 import time
 from typing import Any
 
-from .. import server, state
+from .. import server, session, state
 from . import common
 
 _LOG_ROTATE_INTERVAL_S = 30.0
 _MEMORY_CHECK_INTERVAL_S = 5.0
+_COOKIE_SNAPSHOT_INTERVAL_S = 30.0
 _STABLE_UPTIME_RESET_S = 60.0
 _BACKOFF_INITIAL_S = 0.5
 _BACKOFF_MAX_S = 30.0
@@ -116,6 +118,7 @@ def supervise_loop(
     backoff_s = _BACKOFF_INITIAL_S
     mem_breaches = 0
     active_settings = settings
+    cookie_snapshot: list[dict[str, Any]] = []
 
     def _log(msg: str) -> None:
         if not quiet:
@@ -161,6 +164,16 @@ def supervise_loop(
                     **{**active_settings.__dict__, "port": record.port}
                 )
 
+            if restart_count > 0 and cookie_snapshot:
+                try:
+                    restored = session.reinject_session_cookies(
+                        cookie_snapshot, record.port, record.bind
+                    )
+                except session.SessionCookieError as exc:
+                    _log(f"[supervisor] session cookie restore failed: {exc}")
+                else:
+                    _log(f"[supervisor] restored {restored} session-only cookie(s)")
+
             if restart_count == 0 and not quiet:
                 common.print_running_summary(record, info)
             else:
@@ -172,6 +185,7 @@ def supervise_loop(
             launched_mono = time.monotonic()
             last_rotate = launched_mono
             last_mem_check = launched_mono
+            last_cookie_check = launched_mono
             mem_breaches = 0
             restart_reason: str | None = None
 
@@ -188,6 +202,14 @@ def supervise_loop(
                     server.rotate_log_inplace(log_path, max_bytes=max_log_bytes)
                     last_rotate = now
 
+                if now - last_cookie_check >= _COOKIE_SNAPSHOT_INTERVAL_S:
+                    last_cookie_check = now
+                    if record.port > 0:
+                        with contextlib.suppress(session.SessionCookieError):
+                            cookie_snapshot = session.capture_session_cookies(
+                                record.port, record.bind, timeout=2.0
+                            )
+
                 if (
                     active_settings.max_memory_mb is not None
                     and now - last_mem_check >= _MEMORY_CHECK_INTERVAL_S
@@ -203,6 +225,12 @@ def supervise_loop(
                                 f"RSS {rss_mb:.0f}MiB exceeded limit "
                                 f"{active_settings.max_memory_mb}MiB"
                             )
+                            try:
+                                cookie_snapshot = session.capture_session_cookies(
+                                    record.port, record.bind, timeout=2.0
+                                )
+                            except session.SessionCookieError as exc:
+                                _log(f"[supervisor] session cookie capture failed: {exc}")
                             server.stop(record.pid)
                             break
                     else:
@@ -247,5 +275,8 @@ def cmd_supervise_internal(args: argparse.Namespace) -> int:
         settings = common.resolve_settings(args)
     except server.ServerError as exc:
         print(f"[supervisor] error: {exc}", file=sys.stderr)
+        return 1
+    if settings.attach_url is not None:
+        print("[supervisor] error: cannot supervise an attached browser", file=sys.stderr)
         return 1
     return supervise_loop(settings, record_supervisor_pid=True, quiet=False)

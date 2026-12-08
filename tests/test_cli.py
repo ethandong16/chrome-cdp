@@ -12,6 +12,45 @@ from chrome_cdp import cli, server, state
 from chrome_cdp.cli import common, lifecycle, mcp_cmd
 
 
+class _NoCookieClient:
+    """Bare CDP stand-in that reports no cookies."""
+
+    def send(self, method: str, params: dict[str, Any] | None = None, **_kw: Any) -> Any:
+        assert method == "Storage.getCookies"
+        return {"cookies": []}
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> _NoCookieClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class _LoginCookieClient:
+    """Returns no cookies before login, then one session-only auth cookie."""
+
+    def __init__(self, cookie: dict[str, Any]) -> None:
+        self.cookie = cookie
+        self.calls = 0
+
+    def send(self, method: str, params: dict[str, Any] | None = None, **_kw: Any) -> Any:
+        assert method == "Storage.getCookies"
+        self.calls += 1
+        return {"cookies": [] if self.calls == 1 else [self.cookie]}
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> _LoginCookieClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
 def _make_state(home: Path, **overrides: Any) -> state.State:
     defaults: dict[str, Any] = {
         "pid": 43210,
@@ -382,11 +421,12 @@ def test_login_headed_takeover_and_resume_headless(
     monkeypatch.setattr(
         server,
         "endpoint_alive",
-        lambda _p, bind="127.0.0.1": {
+        lambda _p, bind="127.0.0.1", **_kw: {
             "Browser": "Chrome/131",
             "webSocketDebuggerUrl": prev.endpoint,
         },
     )
+    monkeypatch.setattr(lifecycle.session, "connect_browser", lambda *_a, **_k: _NoCookieClient())
 
     launches: list[tuple[bool, str]] = []
 

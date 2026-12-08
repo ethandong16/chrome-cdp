@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, server, state
+from .. import __version__, browser, cdp, server, session, state, targets
 from . import common, supervisor
 
 
@@ -189,6 +189,29 @@ def cmd_rm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _verify_login(record: state.State, target_url: str, keep_headed: bool) -> None:
+    """Best-effort check that a restored session still authenticates."""
+    try:
+        with browser.BrowserPage.connect(record.port, bind=record.bind) as page:
+            page.open(target_url, wait="domcontentloaded", timeout=15.0)
+            auth = page.auth_state(requested_url=target_url)
+    except (browser.BrowserError, targets.TargetError, cdp.CDPError, server.ServerError) as exc:
+        print(f"warning: could not verify login state: {exc}", file=sys.stderr)
+        return
+    notice = browser.format_auth_notice(auth)
+    if not notice:
+        print("login state verified")
+        return
+    print(f"warning: session restored but the site still asks for auth: {notice}", file=sys.stderr)
+    if not keep_headed:
+        print(
+            "hint: retry with `chrome-cdp login --keep-headed` or run "
+            "`chrome-cdp start --headed` if this site binds sessions to browser "
+            "memory or headed fingerprints",
+            file=sys.stderr,
+        )
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     """Temporarily launch Chrome headed for manual login/2FA, then resume headless."""
     try:
@@ -217,7 +240,9 @@ def cmd_login(args: argparse.Namespace) -> int:
         scheme = "http" if lower.startswith(("localhost", "127.", "[::1]")) else "https"
         target_url = f"{scheme}://{target_url}"
 
-    resume_headless = (not getattr(args, "no_resume", False)) and (
+    should_resume = not getattr(args, "no_resume", False)
+    keep_headed = bool(getattr(args, "keep_headed", False))
+    resume_headless = should_resume and not keep_headed and (
         previous.headless if (was_running and previous is not None) else True
     )
     headed_settings = common.RunSettings(
@@ -229,6 +254,11 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     headed_record: state.State | None = None
     interrupted = False
+    baseline: list[dict[str, Any]] = []
+    latest: list[dict[str, Any]] = []
+    captured: list[dict[str, Any]] = []
+    new_cookies: list[dict[str, Any]] = []
+    cookie_client: cdp.CDPClient | None = None
 
     def _on_sig(_signum: int, _frame: Any) -> None:
         nonlocal interrupted
@@ -252,18 +282,49 @@ def cmd_login(args: argparse.Namespace) -> int:
             "Complete your login in the browser window, "
             "then close the window (or press Ctrl-C) to continue."
         )
-        if resume_headless:
+        if should_resume:
             print(
-                "Note: sites using session-only cookies (e.g. CAS SSO) expire on restart; "
-                "use `chrome-cdp start --headed` instead if a session must stay live."
+                "Session-only cookies created during login are captured in memory "
+                "and restored after the restart."
             )
+            try:
+                cookie_client = session.connect_browser(headed_record.port, headed_record.bind)
+                baseline = session.get_cookies(cookie_client)
+                latest = baseline
+            except (session.SessionCookieError, cdp.CDPError) as exc:
+                print(f"warning: session cookie capture unavailable: {exc}", file=sys.stderr)
+                cookie_client = None
+        last_poll = time.monotonic()
         while not interrupted and server.alive(headed_record.pid):
+            now = time.monotonic()
+            if cookie_client is not None and now - last_poll >= 1.0:
+                last_poll = now
+                try:
+                    latest = session.get_cookies(cookie_client, timeout=2.0)
+                except cdp.CDPError as exc:
+                    if os.environ.get("CHROME_CDP_DEBUG"):
+                        print(f"[chrome-cdp debug] cookie poll stopped: {exc}", file=sys.stderr)
             time.sleep(0.25)
+        if cookie_client is not None:
+            try:
+                latest = session.get_cookies(cookie_client, timeout=2.0)
+            except cdp.CDPError as exc:
+                if os.environ.get("CHROME_CDP_DEBUG"):
+                    print(f"[chrome-cdp debug] final cookie read failed: {exc}", file=sys.stderr)
+        captured = session.session_cookies(latest)
+        new_cookies = session.new_session_cookies(baseline, latest)
+        if new_cookies:
+            print(
+                f"detected {len(new_cookies)} new or changed session-only cookie(s) "
+                "during login"
+            )
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
         return 1
     finally:
+        if cookie_client is not None:
+            cookie_client.close()
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
         if headed_record is not None:
@@ -275,11 +336,13 @@ def cmd_login(args: argparse.Namespace) -> int:
                 server.wait_port_available(headed_record.port, headed_record.bind, timeout=5.0)
             state_path.unlink(missing_ok=True)
 
-    if not resume_headless:
-        print("login window closed (left stopped; pass no --no-resume to restart headless)")
+    if not should_resume:
+        print("login window closed (left stopped; pass no --no-resume to restart)")
         return 0
 
-    resume_settings = common.RunSettings(**{**settings.__dict__, "headless": True})
+    resume_settings = common.RunSettings(
+        **{**settings.__dict__, "headless": resume_headless}
+    )
     try:
         if resume_settings.needs_supervisor:
             resumed, info = supervisor.launch_detached_supervisor(resume_settings)
@@ -291,11 +354,25 @@ def cmd_login(args: argparse.Namespace) -> int:
                     resume_settings, directory, state_path, log_path
                 )
     except server.ServerError as exc:
-        print(f"error: failed to resume headless instance: {exc}", file=sys.stderr)
+        print(f"error: failed to resume the instance: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
         return 1
 
-    print(f"resumed headless {resumed.endpoint_url} ({info.get('Browser', 'Chrome')})")
+    mode = "headless" if resume_headless else "headed"
+    print(f"resumed {mode} {resumed.endpoint_url} ({info.get('Browser', 'Chrome')})")
+
+    if captured:
+        try:
+            restored = session.reinject_session_cookies(captured, resumed.port, resumed.bind)
+        except session.SessionCookieError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+        else:
+            new_note = "" if new_cookies else " (none changed during login)"
+            print(f"restored {restored} session-only cookie(s) from the login window{new_note}")
+            if target_url != "about:blank":
+                _verify_login(resumed, target_url, keep_headed)
+    elif target_url != "about:blank":
+        print("no session-only cookies found; persistent cookies remain in the profile")
     return 0
 
 
@@ -328,6 +405,16 @@ def cmd_restart(args: argparse.Namespace) -> int:
         common.print_running_summary(record, info)
         return 0
 
+    captured: list[dict[str, Any]] = []
+    was_running, _ = common.is_live(previous)
+    if was_running and previous is not None and not previous.attached:
+        try:
+            captured = session.capture_session_cookies(previous.port, previous.bind)
+        except session.SessionCookieError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+        if captured:
+            print(f"captured {len(captured)} session-only cookie(s) before restart")
+
     try:
         common.stop_instance(settings.name)
         if settings.needs_supervisor:
@@ -343,6 +430,13 @@ def cmd_restart(args: argparse.Namespace) -> int:
         return 1
 
     common.print_running_summary(record, info)
+    if captured:
+        try:
+            restored = session.reinject_session_cookies(captured, record.port, record.bind)
+        except session.SessionCookieError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+        else:
+            print(f"restored {restored} session-only cookie(s) from the previous process")
     return 0
 
 
