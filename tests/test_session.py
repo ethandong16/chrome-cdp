@@ -129,6 +129,64 @@ def test_capture_reports_unreachable_endpoint(monkeypatch: pytest.MonkeyPatch) -
         session.reinject_session_cookies([_SESSION_COOKIE], 9222)
 
 
+@pytest.mark.parametrize("error", [OSError("connection refused"), TimeoutError("race")])
+def test_connection_oserror_wrapped_as_session_cookie_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(session, "connect_browser", _boom)
+    with pytest.raises(session.SessionCookieError, match="cannot read session cookies"):
+        session.capture_session_cookies(9222)
+    with pytest.raises(session.SessionCookieError, match="cannot restore session cookies"):
+        session.reinject_session_cookies([_SESSION_COOKIE], 9222)
+
+
+class _FallbackCookieClient:
+    """Rejects batch writes but accepts individual cookies except those marked "bad"."""
+
+    def __init__(self) -> None:
+        self.batches: list[list[dict[str, Any]]] = []
+        self.singles: list[dict[str, Any]] = []
+
+    def send(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        assert method == "Storage.setCookies"
+        cookies = list((params or {}).get("cookies") or [])
+        if len(cookies) != 1:
+            self.batches.append(cookies)
+            raise cdp.CDPCommandError(method, -32602, "invalid batch")
+        cookie = cookies[0]
+        if cookie.get("value") == "bad":
+            raise cdp.CDPCommandError(method, -32602, "invalid cookie")
+        self.singles.append(cookie)
+        return {}
+
+
+def test_set_cookies_falls_back_to_individual_writes() -> None:
+    client = _FallbackCookieClient()
+    cookies = [
+        {**_SESSION_COOKIE, "name": "GOOD1", "value": "1"},
+        {**_SESSION_COOKIE, "name": "BROKEN", "value": "bad"},
+        {**_SESSION_COOKIE, "name": "GOOD2", "value": "2"},
+    ]
+    restored = session.set_cookies(client, cookies)
+    assert restored == 2
+    assert len(client.batches) == 1
+    assert [cookie["name"] for cookie in client.singles] == ["GOOD1", "GOOD2"]
+
+
+def test_set_cookies_batch_success_skips_fallback() -> None:
+    client = _CookieClient([])
+    assert session.set_cookies(client, [_SESSION_COOKIE]) == 1
+    assert len(client.set_payloads) == 1
+
+
 def test_reinject_empty_list_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
     called = False
 

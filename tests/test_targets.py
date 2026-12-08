@@ -17,7 +17,12 @@ from chrome_cdp import targets
         ("example.com", "https://example.com"),
         ("localhost:3000/app", "http://localhost:3000/app"),
         ("127.0.0.1:5173", "http://127.0.0.1:5173"),
+        ("[::1]:3000/app", "http://[::1]:3000/app"),
+        ("::1", "http://[::1]"),
+        ("localhost.evil.com/path", "https://localhost.evil.com/path"),
+        ("127.0.0.1.evil.com", "https://127.0.0.1.evil.com"),
         ("data:text/html,hi", "data:text/html,hi"),
+        ("file:///tmp/index.html", "file:///tmp/index.html"),
     ],
 )
 def test_normalize_url(raw: str, expected: str) -> None:
@@ -68,3 +73,22 @@ def test_match_target_and_prune() -> None:
     ]
     assert len(targets.select_targets_to_prune(all_blank, blank_only=True)) == 1
     assert len(targets.select_targets_to_prune(all_blank, keep=0)) == 2
+
+
+def test_match_target_rejects_empty_spec() -> None:
+    items = [{"id": "AAAA1111", "type": "page", "url": "https://a.com", "title": "Alpha"}]
+    for spec in ("", "   "):
+        with pytest.raises(targets.TargetError, match="empty tab selector"):
+            targets.match_target(items, spec)
+
+
+def test_prune_skips_targets_without_ids() -> None:
+    items = [
+        {"type": "page", "url": "about:blank", "title": ""},
+        {"id": "", "type": "page", "url": "about:blank", "title": ""},
+        {"id": "REAL", "type": "page", "url": "https://a.com", "title": "Alpha"},
+    ]
+    assert targets.select_targets_to_prune(items, blank_only=True) == []
+    assert targets.select_targets_to_prune(items, keep=0) == [
+        {"id": "REAL", "type": "page", "url": "https://a.com", "title": "Alpha"}
+    ]

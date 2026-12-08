@@ -121,8 +121,19 @@ def set_cookies(client: cdp.CDPClient, cookies: list[dict[str, Any]]) -> int:
     ]
     if not params_list:
         return 0
-    client.send("Storage.setCookies", {"cookies": params_list}, timeout=10.0)
-    return len(params_list)
+    try:
+        client.send("Storage.setCookies", {"cookies": params_list}, timeout=10.0)
+        return len(params_list)
+    except cdp.CDPError:
+        # A single malformed cookie rejects the whole batch, so retry one by one.
+        restored = 0
+        for params in params_list:
+            try:
+                client.send("Storage.setCookies", {"cookies": [params]}, timeout=10.0)
+            except cdp.CDPError:
+                continue
+            restored += 1
+        return restored
 
 
 def capture_session_cookies(
@@ -135,7 +146,7 @@ def capture_session_cookies(
     try:
         with connect_browser(port, bind, timeout=min(timeout, 5.0)) as client:
             return session_cookies(get_cookies(client, timeout=timeout))
-    except cdp.CDPError as exc:
+    except (cdp.CDPError, OSError, TimeoutError) as exc:
         raise SessionCookieError(f"cannot read session cookies: {exc}") from exc
 
 
@@ -152,5 +163,5 @@ def reinject_session_cookies(
     try:
         with connect_browser(port, bind, timeout=min(timeout, 5.0)) as client:
             return set_cookies(client, cookies)
-    except cdp.CDPError as exc:
+    except (cdp.CDPError, OSError, TimeoutError) as exc:
         raise SessionCookieError(f"cannot restore session cookies: {exc}") from exc

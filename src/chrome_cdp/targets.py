@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import urllib.parse
 from pathlib import Path
@@ -26,6 +27,17 @@ class TargetError(RuntimeError):
     """Raised when a target tab cannot be resolved or matched."""
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Return whether ``host`` names the local machine or a loopback address."""
+    name = host.rstrip(".").lower()
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
 def normalize_url(raw: str) -> str:
     """Normalize shorthand URLs such as ``example.com`` or ``localhost:3000``."""
     cleaned = raw.strip()
@@ -34,9 +46,23 @@ def normalize_url(raw: str) -> str:
     lower = cleaned.lower()
     if lower.startswith(_EXPLICIT_SCHEMES):
         return cleaned
-    if lower.startswith(("localhost", "127.", "[::1]", "::1")):
-        return f"http://{cleaned}"
-    return f"https://{cleaned}"
+
+    # Bare IP literals, including IPv6 such as ``::1`` that urlparse rejects as a netloc.
+    try:
+        literal = ipaddress.ip_address(cleaned)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        host = f"[{cleaned}]" if literal.version == 6 else cleaned
+        scheme = "http" if literal.is_loopback else "https"
+        return f"{scheme}://{host}"
+
+    try:
+        parsed_host = urllib.parse.urlparse(f"//{cleaned}").hostname
+    except ValueError:
+        return f"https://{cleaned}"
+    scheme = "http" if parsed_host and _is_loopback_host(parsed_host) else "https"
+    return f"{scheme}://{cleaned}"
 
 
 def rewrite_ws_url(ws_url: str, bind: str, port: int) -> str:
@@ -70,9 +96,11 @@ def page_targets(
 
 def match_target(targets: list[dict[str, Any]], spec: str) -> dict[str, Any]:
     """Resolve a tab by numeric index, target ID prefix, or URL/title substring."""
+    cleaned = spec.strip()
+    if not cleaned:
+        raise TargetError("empty tab selector; pass an index or an ID prefix")
     if not targets:
         raise TargetError("no matching browser tabs found")
-    cleaned = spec.strip()
     if cleaned.isdigit():
         idx = int(cleaned)
         if 0 <= idx < len(targets):
@@ -145,6 +173,7 @@ def select_targets_to_prune(
     duplicates: bool = False,
 ) -> list[dict[str, Any]]:
     """Compute which page targets should be closed by ``tabs prune``."""
+    targets = [item for item in targets if str(item.get("id", "")).strip()]
     if not targets:
         return []
 

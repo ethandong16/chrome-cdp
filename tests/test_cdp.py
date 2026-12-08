@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import struct
@@ -55,6 +56,31 @@ def _raw_frame(opcode: int, payload: bytes, *, fin: bool = True) -> bytes:
         out.extend(struct.pack("!Q", length))
     out.extend(payload)
     return bytes(out)
+
+
+class _FakeWS:
+    """Minimal WebSocket stand-in that replays queued text and then reports idle timeouts."""
+
+    def __init__(self, messages: list[str] | None = None) -> None:
+        self.messages = list(messages or [])
+        self.sent: list[str] = []
+        self.closed = False
+
+    def send_text(self, text: str, *, timeout: float = 10.0) -> None:
+        self.sent.append(text)
+
+    def recv_text(self, *, timeout: float | None = 30.0) -> str:
+        if self.messages:
+            return self.messages.pop(0)
+        raise cdp.CDPTimeoutError("idle")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _ws_socketpair() -> tuple[cdp.WebSocket, socket.socket]:
+    local, peer = socket.socketpair()
+    return cdp.WebSocket(local), peer
 
 
 def _start_mock_ws(
@@ -251,3 +277,150 @@ def test_encode_frame_lengths() -> None:
     big: Any = cdp.encode_frame(cdp.OP_BINARY, b"y" * 70_000, masked=False)
     assert big[1] == 127
     assert struct.unpack("!Q", big[2:10])[0] == 70_000
+
+
+def test_partial_read_timeout_closes_socket() -> None:
+    ws, peer = _ws_socketpair()
+    try:
+        # Send only the first byte of a frame header, then stall.
+        peer.sendall(b"\x81")
+        with pytest.raises(cdp.CDPTimeoutError):
+            ws.recv_text(timeout=0.1)
+        assert ws.closed is True
+    finally:
+        peer.close()
+
+
+def test_idle_timeout_leaves_socket_usable() -> None:
+    ws, peer = _ws_socketpair()
+    try:
+        with pytest.raises(cdp.CDPTimeoutError):
+            ws.recv_text(timeout=0.05)
+        assert ws.closed is False
+        peer.sendall(_raw_frame(cdp.OP_TEXT, b"after-idle"))
+        assert ws.recv_text(timeout=1.0) == "after-idle"
+    finally:
+        ws.close()
+        peer.close()
+
+
+def test_send_timeout_closes_socket() -> None:
+    class _TimeoutSocket:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def settimeout(self, _timeout: float | None) -> None:
+            return None
+
+        def sendall(self, _data: bytes) -> None:
+            raise TimeoutError("stalled write")
+
+        def close(self) -> None:
+            self.closed = True
+
+    sock = _TimeoutSocket()
+    ws = cdp.WebSocket(sock)
+    with pytest.raises(cdp.CDPTimeoutError):
+        ws.send_text("hello", timeout=0.1)
+    assert ws.closed is True
+    assert sock.closed is True
+
+
+@pytest.mark.parametrize(
+    ("frame", "message"),
+    [
+        (bytes([0xC1, 0x00]), "reserved bits"),
+        (cdp.encode_frame(cdp.OP_TEXT, b"masked", masked=True), "must not be masked"),
+        (
+            bytes([0x81, 127]) + struct.pack("!Q", 1 << 63),
+            "most significant bit",
+        ),
+        (_raw_frame(cdp.OP_PING, b"", fin=False), "control frame"),
+        (_raw_frame(cdp.OP_PING, b"x" * 126), "control frame"),
+        (
+            bytes([0x81, 127]) + struct.pack("!Q", cdp._MAX_FRAME_PAYLOAD + 1),
+            "too large",
+        ),
+    ],
+)
+def test_frame_validation_rejects_invalid_server_frames(frame: bytes, message: str) -> None:
+    ws, peer = _ws_socketpair()
+    try:
+        peer.sendall(frame)
+        with pytest.raises(cdp.CDPError, match=message):
+            ws.recv_text(timeout=1.0)
+        assert ws.closed is True
+    finally:
+        peer.close()
+
+
+def test_close_frame_is_echoed_once() -> None:
+    received: list[tuple[bool, int, bytes]] = []
+
+    def handler(conn: socket.socket) -> None:
+        conn.sendall(_raw_frame(cdp.OP_CLOSE, struct.pack("!H", 1000)))
+        with contextlib.suppress(EOFError, OSError):
+            received.append(_read_server_frame(conn))
+
+    url, thread, _ = _start_mock_ws(handler)
+    ws = cdp.WebSocket.connect(url, timeout=3.0)
+    with pytest.raises(cdp.CDPConnectionClosed):
+        ws.recv_text(timeout=3.0)
+    ws.close()
+    thread.join(timeout=3.0)
+    close_frames = [item for item in received if item[1] == cdp.OP_CLOSE]
+    assert len(close_frames) == 1
+
+
+def test_send_timeout_prunes_pending_response() -> None:
+    client = cdp.CDPClient(_FakeWS())
+    with pytest.raises(cdp.CDPTimeoutError):
+        client.send("Slow.call", timeout=0.01)
+    assert client._responses == {}
+
+
+def test_response_buffer_is_capped() -> None:
+    client = cdp.CDPClient(_FakeWS())
+    for msg_id in range(cdp._MAX_PENDING_RESPONSES + 10):
+        client._dispatch_message({"id": msg_id, "result": {}})
+    assert len(client._responses) == cdp._MAX_PENDING_RESPONSES
+    assert 0 not in client._responses
+    assert cdp._MAX_PENDING_RESPONSES + 9 in client._responses
+
+
+def test_send_or_event_consumes_buffered_interrupt() -> None:
+    fake = _FakeWS()
+    client = cdp.CDPClient(fake)
+    client._dispatch_message(
+        {
+            "method": "Page.javascriptDialogOpening",
+            "params": {"message": "hi"},
+        }
+    )
+    result, event = client.send_or_event(
+        "Input.dispatchKeyEvent",
+        interrupt_events={"Page.javascriptDialogOpening"},
+    )
+    assert result is None
+    assert event is not None
+    assert event["params"]["message"] == "hi"
+    assert fake.sent == []
+    assert client.drain_events() == []
+
+
+def test_poll_and_drain_events() -> None:
+    fake = _FakeWS(
+        [
+            json.dumps({"method": "Page.loadEventFired", "params": {"n": 1}}),
+            json.dumps({"method": "Network.responseReceived", "sessionId": "s1"}),
+        ]
+    )
+    client = cdp.CDPClient(fake)
+    events = client.poll_events(timeout=0.5)
+    assert [event["method"] for event in events] == [
+        "Page.loadEventFired",
+        "Network.responseReceived",
+    ]
+    assert client.drain_events("Page.loadEventFired") == [events[0]]
+    assert client.drain_events() == [events[1]]
+    assert client.drain_events() == []
