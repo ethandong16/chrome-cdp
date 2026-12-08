@@ -20,6 +20,7 @@ uv run pytest
 
 # Lint and formatting
 uv run ruff check .
+uv run ruff format --check .
 
 # Strict type checking
 uv run mypy
@@ -41,12 +42,20 @@ Playwright smoke test against a running instance:
 
 ```bash
 uv run chrome-cdp start
-uv run scripts/smoke_test.py
+uv run scripts/smoke_test.py --url https://example.com --out /tmp/smoke.png
+```
+
+Reproducible benchmarks:
+
+```bash
+uv run python benchmarks/compare.py --rounds 3 --warmup 1
+chrome-cdp start bench-pub --port 0
+uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3 --json
 ```
 
 ## Releasing
 
-Push an annotated tag. CI runs `ruff`, `mypy`, `pytest`, and `uv build`, then attaches the wheel and sdist to a GitHub Release.
+Push an annotated tag. CI runs `ruff`, `ruff format --check`, `mypy`, `pytest`, checks the bundled JS assets, and verifies that the tag matches `pyproject.toml`, `src/chrome_cdp/__init__.py`, and `CHANGELOG.md`. It builds the wheel and sdist once, passes them to the release and PyPI jobs as artifacts, then attaches the wheel, sdist, and `SHA256SUMS` to a GitHub Release with build provenance attestation.
 
 ```bash
 git tag -a v0.3.0 -m "chrome-cdp 0.3.0"

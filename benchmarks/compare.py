@@ -2,7 +2,15 @@
 """Reproducible local benchmark for chrome-cdp snapshot compression and pipeline latency.
 
 Usage:
-    uv run python benchmarks/compare.py [--rows 30] [--json]
+    uv run python benchmarks/compare.py [--rows 30] [--rounds 1] [--warmup 0] [--json]
+
+Methodology:
+    Each round starts an isolated Chrome instance in a temporary CHROME_CDP_HOME,
+    serves the dashboard over loopback, and measures payload sizes plus wall-clock
+    latency. ``--rounds`` reports the median of measured rounds; ``--warmup`` runs
+    discarded rounds first. Timing includes Python CLI process startup and imports,
+    so the sequential call and pipeline numbers reflect real CLI overhead rather
+    than only CDP round-trip time.
 """
 
 from __future__ import annotations
@@ -13,6 +21,7 @@ import json
 import os
 import shutil
 import socketserver
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -21,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from chrome_cdp import browser, mcp_native
+from chrome_cdp import browser, mcp_native, server
 
 
 def _build_dashboard_html(rows: int) -> str:
@@ -170,13 +179,64 @@ def run_benchmark(rows: int = 30) -> dict[str, Any]:
             thread.join(timeout=2.0)
 
 
+def _aggregate(results: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(results) == 1:
+        return results[0]
+    combined: dict[str, Any] = {}
+    for key, value in results[0].items():
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            combined[key] = round(float(statistics.median([r[key] for r in results])), 1)
+        else:
+            combined[key] = value
+    combined["rounds"] = len(results)
+    return combined
+
+
+def _preflight() -> str | None:
+    try:
+        return server.find_chrome()
+    except server.ServerError as exc:
+        print(
+            f"error: {exc}\n"
+            "Install Chrome, Chromium, Brave, or Edge, or pass a browser path through "
+            "CHROME_CDP_CHROME before running this benchmark.",
+            file=sys.stderr,
+        )
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=30, help="dashboard row count (default: 30)")
+    parser.add_argument(
+        "--rounds", type=int, default=1, help="measured rounds; median is reported (default: 1)"
+    )
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=0,
+        help="discarded warmup rounds before measuring (default: 0)",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
+    if args.warmup < 0:
+        parser.error("--warmup cannot be negative")
 
-    result = run_benchmark(rows=args.rows)
+    chrome_path = _preflight()
+    if chrome_path is None:
+        return 2
+
+    for i in range(args.warmup):
+        print(f"warmup {i + 1}/{args.warmup}", file=sys.stderr)
+        run_benchmark(rows=args.rows)
+
+    results: list[dict[str, Any]] = []
+    for i in range(args.rounds):
+        print(f"round {i + 1}/{args.rounds}", file=sys.stderr)
+        results.append(run_benchmark(rows=args.rows))
+    result = _aggregate(results)
     if args.json:
         print(json.dumps(result, indent=2))
         return 0

@@ -5,12 +5,25 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- Exit status semantics for readiness checks: `status` returns 1 when the instance is stopped, stale, or unreachable; `url` returns 1 when it is not running; and `doctor` returns 1 when any check fails. `--json` output is still printed before the non-zero exit.
+- `doctor` now checks every state file for `0600` mode and reports the MCP backend state, including whether `CHROME_CDP_MCP_BIN` is executable and whether `npx` is available for `--devtools`.
+- `status`, `url`, and `doctor` exit-code behavior, `start --console --attach` rejection, and MCP lazy launching are documented in `README.md` and `docs/integration.md`.
 - Auth-gate detection: `open` and `snap` append `! auth-required (confidence): reason` for main-document 401/403 responses, login/SSO redirects, and visible password or one-time-code forms.
 - Session-only cookie preservation: `login`, `restart`, and supervisor restarts capture session cookies in memory and restore them after Chrome restarts, so SSO sessions such as CAS survive the headed-to-headless switch. `login --keep-headed` resumes in a headed window.
 - `--attach [URL]` reuses an existing CDP endpoint without launching, supervising, stopping, or reading the profile of the external browser.
 
 ### Fixed
+- `start --console --attach` now fails with status 1 and a message explaining that an attached browser owns its own process, instead of attempting to supervise an external Chrome.
+- The stdio MCP server now starts Chrome lazily on the first browser tool call and routes `--supervise`, `--auto-restart`, and `--max-memory` to a detached supervisor, so MCP launches use the same lifecycle guarantees as the CLI.
+- `doctor` no longer passes when state files are readable by group or others, and reports an unusable `CHROME_CDP_MCP_BIN` as a failed check.
 - Updated the OpenCode MCP client example in `docs/integration.md` to the V2 `mcp.servers` config shape, and documented the `opencode mcp add` command and the absolute-path workaround when OpenCode cannot find `chrome-cdp` on its `PATH`.
+
+### Changed
+- CI now tests Python 3.11, runs `ruff format --check`, pins read-only permissions with cancellation for superseded runs, and gives every job a timeout.
+- The CI and release build checks now derive the expected asset list from `src/chrome_cdp/js/*.js`, verify `py.typed` and every JS file in both the wheel and sdist, assert that runtime dependencies stay empty, and run a clean-venv install smoke test.
+- Releases verify the tag against `pyproject.toml`, `src/chrome_cdp/__init__.py`, and `CHANGELOG.md`, build distributions once, share them between the GitHub Release and PyPI jobs as artifacts, and publish `SHA256SUMS` plus a build provenance attestation.
+- Added a weekly Dependabot configuration for GitHub Actions and uv dependencies.
+- `benchmarks/compare.py` checks for a browser before starting, supports `--rounds` and `--warmup`, and reports median round values. `benchmarks/real_sites.py` checks that the benchmark instance is running, clears the snapshot cache between rounds, and supports `--json` stdout output. `scripts/smoke_test.py` accepts `--url`, `--endpoint`, and `--out` and prints an actionable error when it cannot connect.
 
 ## [0.4.0] - 2026-12-07
 

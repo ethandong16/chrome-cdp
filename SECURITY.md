@@ -13,12 +13,14 @@ Defaults that limit exposure:
 - Verifies exact `--user-data-dir=` argument boundaries (and supervisor `--name` arguments) before signaling a PID.
 - Executes only fixed JSON step schemas in `run` pipelines (`open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, `shot`) and never evaluates local scripts with Python `exec` or `eval`.
 - Passes `--no-usage-statistics` and `--no-performance-crux` by default when bridging upstream `chrome-devtools-mcp`.
+- Launches Chrome lazily from the stdio MCP server. The first browser tool call starts the instance with the same loopback bind, sandbox, state permissions, and launch flags as the CLI. A `--attach` endpoint is used as-is and never replaced by a newly launched browser.
 
 ### Sensitive data on disk
 
 - `chrome-profile/` stores browser cookies, session tokens, history, and local storage for logged-in sessions.
 - `cache/*.json` stores compressed accessibility tree snapshots (`<target>.json` and `<target>.baseline.json`) containing visible page text, URLs, and non-password input values for ref resolution and incremental diffing.
 - `chrome.log` and `supervisor.log` capture browser and supervisor stdout/stderr.
+- Screenshot files written by `shot PATH` go exactly to the path the caller supplies, which may be outside the state directory and may overwrite an existing file. Screenshots can contain authenticated page content. Choose the output path deliberately and treat the file as sensitive.
 - Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts are held in process memory only and are never written to disk. `--attach` records an external endpoint in `state.json` but does not copy or read the external profile.
 
 ### Operational recommendations

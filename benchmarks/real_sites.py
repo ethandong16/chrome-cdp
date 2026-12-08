@@ -7,6 +7,15 @@ structured JSON plus a Markdown summary table.
 
 Usage:
     uv run python benchmarks/real_sites.py [--instance bench-pub] [--rounds 3] [--out PATH]
+                                           [--json]
+
+Prerequisites:
+    Start the dedicated instance first; the script does not launch Chrome:
+
+        chrome-cdp start bench-pub --port 0
+
+    The instance must stay running for the whole run. Network access to the public
+    test sites is required.
 """
 
 from __future__ import annotations
@@ -24,13 +33,36 @@ from chrome_cdp import browser, state
 
 
 def _status(instance: str) -> dict[str, Any]:
-    out = subprocess.check_output(
+    proc = subprocess.run(
         [sys.executable, "-m", "chrome_cdp.cli", "status", instance, "--json"],
+        capture_output=True,
         text=True,
+        check=False,
     )
-    data = json.loads(out)
-    assert isinstance(data, dict)
+    if proc.returncode != 0:
+        print(
+            f"error: instance {instance!r} is not running; start it with "
+            f"`chrome-cdp start {instance} --port 0` and re-run this benchmark.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"error: could not parse status output: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if not isinstance(data, dict):
+        print("error: unexpected status output; expected a JSON object", file=sys.stderr)
+        raise SystemExit(2)
     return data
+
+
+def _clear_cache(instance_dir: Path) -> None:
+    cache_dir = instance_dir / "cache"
+    if not cache_dir.is_dir():
+        return
+    for path in cache_dir.glob("*.json"):
+        path.unlink(missing_ok=True)
 
 
 def _rss_mb(instance: str) -> float | None:
@@ -419,6 +451,9 @@ def main() -> int:
     parser.add_argument("--instance", default="bench-pub")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--out", help="Optional JSON output path")
+    parser.add_argument(
+        "--json", action="store_true", help="emit JSON results on stdout instead of a table"
+    )
     args = parser.parse_args()
 
     st = _status(args.instance)
@@ -435,6 +470,7 @@ def main() -> int:
         for name, fn in SCENARIOS:
             runs: list[dict[str, Any]] = []
             for r in range(args.rounds):
+                _clear_cache(inst_dir)
                 try:
                     entry = fn(page)
                 except Exception as exc:
@@ -477,6 +513,10 @@ def main() -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return 0
 
     print(
         "\n| Scenario | Pass | Raw AX JSON | HTML | snap | snap -i "

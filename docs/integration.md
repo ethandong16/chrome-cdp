@@ -9,7 +9,15 @@ chrome-cdp start
 chrome-cdp status
 ```
 
-`chrome-cdp open`, `chrome-cdp run`, `chrome-cdp tabs new`, and `chrome-cdp mcp` start Chrome automatically if it is not running. External clients such as Playwright and Puppeteer expect the browser to be listening already.
+`chrome-cdp open`, `chrome-cdp run`, `chrome-cdp tabs new`, and `chrome-cdp mcp` start Chrome automatically if it is not running. `chrome-cdp mcp` is lazy: its native and slim servers launch Chrome on the first tool call that needs a browser, not when the stdio server process starts. External clients such as Playwright and Puppeteer expect the browser to be listening already.
+
+`status` and `url` are suitable for readiness checks. Both return status 1 when the instance is stopped, stale, or unreachable (`url` also prints `not running` to stderr). `doctor` returns 1 when any check fails. In shell scripts:
+
+```bash
+until chrome-cdp status >/dev/null 2>&1; do sleep 0.2; done
+```
+
+`start --console` runs the supervisor in the foreground and cannot be combined with `--attach`, because the external browser owns its own process. That combination exits with status 1. Run `chrome-cdp start --attach URL` without `--console` instead.
 
 When using `--port 0` for an OS-assigned port, read the allocated endpoint dynamically:
 
@@ -95,6 +103,8 @@ const puppeteer = require("puppeteer-core");
 - `--devtools`: upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`
 
 If none of those three flags is passed, `chrome-cdp mcp` uses `--devtools` when `CHROME_CDP_MCP_BIN` or `npx` is present and falls back to `--native` otherwise.
+
+The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser.
 
 Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) if your client GUI does not inherit your shell `PATH`.
 
@@ -255,7 +265,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
-- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, and MCP tooling.
+- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
 - If a port is in use, check `chrome-cdp ls` or inspect listeners with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 - If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.
 - Set `CHROME_CDP_DEBUG=1` to print non-fatal CDP fallback diagnostics to stderr.

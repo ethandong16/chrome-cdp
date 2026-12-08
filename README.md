@@ -82,12 +82,28 @@ chrome-cdp rm <name> [--force]       # Delete a named instance and its profile d
 chrome-cdp status [name] [--json]    # Detailed status for one instance
 chrome-cdp url [name] [--ws]         # Print HTTP or WebSocket CDP URL
 chrome-cdp logs [name] [-n 50] [-f]  # Streaming tail; -f follows rename and truncate rotations
-chrome-cdp doctor [name] [--json]    # Check Chrome binary, port, state permissions, and MCP
+chrome-cdp doctor [name] [--json]    # Check Chrome, port, file modes, and MCP backends
 chrome-cdp login [url] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
 chrome-cdp start --attach http://127.0.0.1:9222       # Reuse a Chrome you started yourself
 ```
 
 `ls` also accepts the alias `list`. `rm` refuses to delete the `default` instance.
+
+`start --console` runs the supervisor loop in the foreground and owns the Chrome process. It cannot be combined with `--attach`, because an attached browser is already running outside this process. `chrome-cdp start --console --attach URL` exits with status 1 and asks you to drop `--console`.
+
+### Exit codes
+
+Commands exit with status 0 on success and status 1 when the requested state or check fails:
+
+- `status` returns 1 when the instance is stopped, the state is stale (the recorded PID is gone), or an attached endpoint is unreachable. With `--json`, the output still describes the state (`{"running": false, "state": "stopped"}`, `"stale"`, or `"unreachable"`).
+- `url` returns 1 and writes `not running` to stderr when the instance is not live.
+- `doctor` returns 1 when any check fails, including a missing browser binary, a port already in use, a state directory without `0700`, a state file without `0600`, or an unusable MCP backend. With `--json`, the report is printed before the non-zero exit.
+- Other command failures, such as an invalid `--attach` URL or a refused operation, print an actionable message to stderr and return 1.
+- Invalid command-line usage handled by `argparse` returns 2.
+
+`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`, and warns when a file is readable by group or others. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
+
+These exit codes make the commands usable in shell conditions, for example `chrome-cdp status --json >/dev/null || chrome-cdp start`.
 
 ### Launch flags and environment variables
 
@@ -176,11 +192,17 @@ Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` 
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 
+When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser.
+
 Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [docs/integration.md](docs/integration.md).
 
 ## Benchmarks
 
 ### Synthetic dashboard (`benchmarks/compare.py`)
+
+Run `uv run python benchmarks/compare.py`. It checks for a Chrome, Chromium, Brave, or Edge binary first and prints an actionable error if none is found. `--rounds` (default 1) and `--warmup` control repetition and report the median of measured rounds.
+
+The latency numbers include Python process startup and module imports for each CLI call, so they measure the real command overhead rather than only CDP round-trip time.
 
 Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row dashboard page using `uv run python benchmarks/compare.py`:
 
@@ -200,6 +222,15 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 
 ### Public websites (`benchmarks/real_sites.py`)
+
+Start the dedicated instance before running the script:
+
+```bash
+chrome-cdp start bench-pub --port 0
+uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3
+```
+
+The script connects to an already running instance and exits with status 2 with a startup hint if `bench-pub` is not running. It clears the instance snapshot cache between rounds so each round starts from a clean ref map, and `--json` prints the full results to stdout. Network access to the public test sites is required.
 
 Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`:
 

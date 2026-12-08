@@ -7,17 +7,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish (for example v0.3.0)"
+        description: "Tag to publish (for example v0.4.0)"
         required: true
         type: string
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,33 +33,135 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: uv run ruff check .
+      - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+      - name: Syntax-check bundled JS helpers
+        run: |
+          for f in src/chrome_cdp/js/*.js; do
+            node --check "$f"
+          done
+      - name: Verify tag matches package versions and changelog
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["TAG"].strip()
+          version = tag[1:] if tag.startswith("v") else tag
+
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text())
+          pyproject_version = pyproject["project"]["version"]
+
+          init_text = Path("src/chrome_cdp/__init__.py").read_text()
+          match = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+          assert match, "could not find __version__ in src/chrome_cdp/__init__.py"
+          init_version = match.group(1)
+
+          changelog = Path("CHANGELOG.md").read_text()
+          has_heading = re.search(rf"^## \[{re.escape(version)}\]", changelog, re.MULTILINE)
+
+          problems = []
+          if pyproject_version != version:
+              problems.append(f"pyproject.toml has {pyproject_version}")
+          if init_version != version:
+              problems.append(f"src/chrome_cdp/__init__.py has {init_version}")
+          if not has_heading:
+              problems.append(f"CHANGELOG.md has no ## [{version}] heading")
+          assert not problems, f"tag {tag} does not match: " + "; ".join(problems)
+          print(f"Tag {tag} matches package version {version}")
+          PY
+      - run: uv build
+      - name: Verify wheel and sdist contents
+        run: |
+          python3 - <<'PY'
+          import glob
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          root = Path("src/chrome_cdp")
+          expected = {f"chrome_cdp/js/{p.name}" for p in (root / "js").glob("*.js")}
+          expected.add("chrome_cdp/py.typed")
+          assert expected, "no bundled assets found under src/chrome_cdp"
+
+          wheels = glob.glob("dist/*.whl")
+          sdists = glob.glob("dist/*.tar.gz")
+          assert len(wheels) == 1, f"expected one wheel, found {wheels}"
+          assert len(sdists) == 1, f"expected one sdist, found {sdists}"
+
+          wheel_names = set(zipfile.ZipFile(wheels[0]).namelist())
+          missing_wheel = sorted(expected - wheel_names)
+          assert not missing_wheel, f"missing assets in wheel: {missing_wheel}"
+
+          with tarfile.open(sdists[0]) as tar:
+              sdist_names = {
+                  "/".join(Path(name).parts[1:]) for name in tar.getnames() if "/" in name
+              }
+          missing_sdist = sorted(
+              name for name in expected
+              if name not in sdist_names and f"src/{name}" not in sdist_names
+          )
+          assert not missing_sdist, f"missing assets in sdist: {missing_sdist}"
+
+          print(f"Verified {len(expected)} bundled assets in {wheels[0]} and {sdists[0]}")
+          PY
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
 
   github-release:
     if: github.event_name == 'push'
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv build
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.whl
             dist/*.tar.gz
+            dist/SHA256SUMS
           generate_release_notes: true
 
   pypi:
     if: vars.PYPI_PUBLISH == 'true'
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: pypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: astral-sh/setup-uv@v5
-      - run: uv build
+          name: dist
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1

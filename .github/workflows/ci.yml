@@ -5,9 +5,17 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -15,6 +23,7 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: uv run ruff check .
+      - run: uv run ruff format --check .
       - run: uv run mypy
       - name: Syntax-check bundled JS helpers
         run: |
@@ -27,8 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python-version: ["3.10", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -40,11 +50,17 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      - name: Install Chrome
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Use installed Chrome
+        run: echo "CHROME_CDP_CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
       - run: uv sync --frozen
       - name: Run headless Chrome E2E tests
         env:
@@ -53,24 +69,53 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv build
-      - name: Verify bundled JS files are inside wheel
+      - name: Verify package contents and zero runtime dependencies
         run: |
-          python3 -c '
-          import glob, zipfile
-          whl = glob.glob("dist/*.whl")[0]
-          names = zipfile.ZipFile(whl).namelist()
-          expected = [
-              "chrome_cdp/js/vision_detect.js",
-              "chrome_cdp/js/som_inject.js",
-              "chrome_cdp/js/som_cleanup.js",
-              "chrome_cdp/js/text_markdown.js",
-              "chrome_cdp/js/auth_probe.js",
-          ]
-          missing = [e for e in expected if e not in names]
-          assert not missing, f"missing JS assets in wheel: {missing}"
-          print("Verified JS assets in", whl)
-          '
+          python3 - <<'PY'
+          import glob
+          import sys
+          import tarfile
+          import tomllib
+          import zipfile
+          from pathlib import Path
+
+          root = Path("src/chrome_cdp")
+          expected = {f"chrome_cdp/js/{p.name}" for p in (root / "js").glob("*.js")}
+          expected.add("chrome_cdp/py.typed")
+          assert expected, "no bundled assets found under src/chrome_cdp"
+
+          wheels = glob.glob("dist/*.whl")
+          sdists = glob.glob("dist/*.tar.gz")
+          assert len(wheels) == 1, f"expected one wheel, found {wheels}"
+          assert len(sdists) == 1, f"expected one sdist, found {sdists}"
+
+          wheel_names = set(zipfile.ZipFile(wheels[0]).namelist())
+          missing_wheel = sorted(expected - wheel_names)
+          assert not missing_wheel, f"missing assets in wheel: {missing_wheel}"
+
+          with tarfile.open(sdists[0]) as tar:
+              sdist_names = {
+                  "/".join(Path(name).parts[1:]) for name in tar.getnames() if "/" in name
+              }
+          missing_sdist = sorted(
+              name for name in expected
+              if name not in sdist_names and f"src/{name}" not in sdist_names
+          )
+          assert not missing_sdist, f"missing assets in sdist: {missing_sdist}"
+
+          project = tomllib.loads(Path("pyproject.toml").read_text())
+          deps = project["project"].get("dependencies", [])
+          assert deps == [], f"runtime dependencies must stay empty, found {deps}"
+
+          print(f"Verified {len(expected)} bundled assets in {wheels[0]} and {sdists[0]}")
+          PY
+      - name: Clean-venv install smoke test
+        run: |
+          python3 -m venv /tmp/chrome-cdp-venv
+          /tmp/chrome-cdp-venv/bin/python -m pip install --quiet dist/*.whl
+          /tmp/chrome-cdp-venv/bin/chrome-cdp --version
