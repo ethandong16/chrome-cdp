@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from chrome_cdp import browser, cli, snapshot
+from chrome_cdp import browser, cli, pipeline, snapshot
 from chrome_cdp.cli import page
 
 
@@ -284,7 +285,7 @@ def test_cmd_run_from_file(
         captured.append(parsed_steps)
         return {"ok": True, "url": "https://example.test", "title": "Example", "steps": []}
 
-    monkeypatch.setattr(page.pipeline, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
     assert page.cmd_run(_parse(["run", str(source)])) == 0
     assert captured == [steps]
     assert json.loads(capsys.readouterr().out)["ok"] is True
@@ -295,7 +296,7 @@ def test_cmd_run_from_stdin(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(page.sys, "stdin", io.StringIO('[{"action": "text"}]'))
+    monkeypatch.setattr(sys, "stdin", io.StringIO('[{"action": "text"}]'))
     captured: list[list[dict[str, Any]]] = []
 
     def fake_run_pipeline(
@@ -304,7 +305,7 @@ def test_cmd_run_from_stdin(
         captured.append(parsed_steps)
         return {"ok": True, "url": "", "title": "", "steps": []}
 
-    monkeypatch.setattr(page.pipeline, "run_pipeline", fake_run_pipeline)
+    monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
     assert page.cmd_run(_parse(["run", "-"])) == 0
     assert captured == [[{"action": "text"}]]
     capsys.readouterr()

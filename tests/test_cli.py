@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from chrome_cdp import cli, server, state, targets
-from chrome_cdp.cli import common, lifecycle, mcp_cmd
+from chrome_cdp import cli, mcp_native, server, session, state, targets
+from chrome_cdp.cli import common, lifecycle, mcp_cmd, supervisor
 
 
 class _NoCookieClient:
@@ -296,9 +297,7 @@ def test_logs_command(
 def test_build_mcp_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
     monkeypatch.delenv("CHROME_CDP_MCP_PACKAGE", raising=False)
-    monkeypatch.setattr(
-        mcp_cmd.shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None
-    )
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
 
     args = cli.build_parser().parse_args(
         ["mcp", "--mcp-package", "chrome-devtools-mcp@1.0.0", "--", "--isolated"]
@@ -424,7 +423,7 @@ def test_login_headed_takeover_and_resume_headless(
             "webSocketDebuggerUrl": prev.endpoint,
         },
     )
-    monkeypatch.setattr(lifecycle.session, "connect_browser", lambda *_a, **_k: _NoCookieClient())
+    monkeypatch.setattr(session, "connect_browser", lambda *_a, **_k: _NoCookieClient())
 
     launches: list[tuple[bool, str]] = []
 
@@ -512,7 +511,7 @@ def test_login_restores_session_only_cookies(
         "expires": -1,
     }
     monkeypatch.setattr(
-        lifecycle.session,
+        session,
         "connect_browser",
         lambda *_a, **_k: _LoginCookieClient(cookie),
     )
@@ -526,7 +525,7 @@ def test_login_restores_session_only_cookies(
         restored.extend(cookies)
         return len(cookies)
 
-    monkeypatch.setattr(lifecycle.session, "reinject_session_cookies", fake_reinject)
+    monkeypatch.setattr(session, "reinject_session_cookies", fake_reinject)
     verified: list[tuple[str, bool]] = []
     monkeypatch.setattr(
         lifecycle,
@@ -799,11 +798,12 @@ def test_start_console_rejects_attach(
     home = tmp_path / "home"
     monkeypatch.setenv("CHROME_CDP_HOME", str(home))
     supervised: list[cli.RunSettings] = []
-    monkeypatch.setattr(
-        lifecycle.supervisor,
-        "supervise_loop",
-        lambda settings: supervised.append(settings) or 0,
-    )
+
+    def fake_supervise(settings: cli.RunSettings) -> int:
+        supervised.append(settings)
+        return 0
+
+    monkeypatch.setattr(supervisor, "supervise_loop", fake_supervise)
 
     assert cli.main(["start", "--console", "--attach", "http://127.0.0.1:9555"]) == 1
     assert supervised == []
@@ -836,7 +836,7 @@ def test_mcp_supervisor_flags_launch_detached_supervisor(
         launched.append(settings)
         return record, {"Browser": "Chrome/131"}
 
-    monkeypatch.setattr(mcp_cmd.supervisor, "launch_detached_supervisor", fake_launch)
+    monkeypatch.setattr(supervisor, "launch_detached_supervisor", fake_launch)
     monkeypatch.setattr(
         common,
         "ensure_detached",
@@ -853,7 +853,7 @@ def test_mcp_supervisor_flags_launch_detached_supervisor(
             assert directory == home
             return 0
 
-    monkeypatch.setattr(mcp_cmd.mcp_native, "NativeMCPServer", _FakeMCP)
+    monkeypatch.setattr(mcp_native, "NativeMCPServer", _FakeMCP)
     assert cli.main(["mcp", "--native", *flags]) == 0
     assert len(launched) == 1
     assert launched[0].supervise is ("--supervise" in flags)
@@ -882,7 +882,7 @@ def test_doctor_checks_file_modes_and_mcp_tooling(
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
     monkeypatch.setattr(
-        lifecycle.shutil,
+        shutil,
         "which",
         lambda name: "/usr/bin/npx" if name == "npx" else None,
     )
@@ -907,7 +907,7 @@ def test_doctor_checks_file_modes_and_mcp_tooling(
     fixed = json.loads(capsys.readouterr().out)
     assert fixed["state_files"]["state.json"]["ok"] is True
 
-    monkeypatch.setattr(lifecycle.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     assert cli.main(["doctor", "--json"]) == 0
     native = json.loads(capsys.readouterr().out)
     assert native["mcp"]["ok"] is True

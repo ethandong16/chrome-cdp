@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -86,7 +86,7 @@ def test_new_session_cookies_returns_added_and_changed_only() -> None:
 
 def test_set_cookies_drops_read_only_fields_and_session_expiry() -> None:
     client = _CookieClient([])
-    restored = session.set_cookies(client, [_SESSION_COOKIE])
+    restored = session.set_cookies(cast(cdp.CDPClient, client), [_SESSION_COOKIE])
     assert restored == 1
     sent = client.set_payloads[0]["cookies"]
     assert sent == [
@@ -175,7 +175,7 @@ def test_set_cookies_falls_back_to_individual_writes() -> None:
         {**_SESSION_COOKIE, "name": "BROKEN", "value": "bad"},
         {**_SESSION_COOKIE, "name": "GOOD2", "value": "2"},
     ]
-    restored = session.set_cookies(client, cookies)
+    restored = session.set_cookies(cast(cdp.CDPClient, client), cookies)
     assert restored == 2
     assert len(client.batches) == 1
     assert [cookie["name"] for cookie in client.singles] == ["GOOD1", "GOOD2"]
@@ -183,7 +183,7 @@ def test_set_cookies_falls_back_to_individual_writes() -> None:
 
 def test_set_cookies_batch_success_skips_fallback() -> None:
     client = _CookieClient([])
-    assert session.set_cookies(client, [_SESSION_COOKIE]) == 1
+    assert session.set_cookies(cast(cdp.CDPClient, client), [_SESSION_COOKIE]) == 1
     assert len(client.set_payloads) == 1
 
 

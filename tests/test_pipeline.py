@@ -10,7 +10,7 @@ from chrome_cdp import browser, pipeline
 
 class _StubPage:
     def __init__(self) -> None:
-        self.seen: list[tuple[str, Any]] = []
+        self.seen: list[tuple[Any, ...]] = []
         self.dialog: dict[str, Any] | None = None
         self.shot_error = False
 

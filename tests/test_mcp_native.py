@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -142,7 +143,7 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
     assert len(json.dumps(slim_tools)) < len(json.dumps(native_tools))
 
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
-    monkeypatch.setattr(mcp_cmd.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     assert mcp_cmd.resolve_backend(cli.build_parser().parse_args(["mcp"])) == "native"
     assert mcp_cmd.resolve_backend(cli.build_parser().parse_args(["mcp", "--slim"])) == "slim"
     assert (
@@ -390,32 +391,34 @@ def test_oserror_is_reported_as_tool_error(tmp_path: Path, monkeypatch: pytest.M
 
 def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     srv = _make_server(tmp_path)
-    page = _FakePage()
+    fake = _FakePage()
+    # _FakePage implements only the BrowserPage methods exercised by browser_act.
+    page = cast(browser.BrowserPage, fake)
 
     srv._handle_act(page, {"action": "dblclick", "ref": "e1"})
-    assert page.calls[-1][0] == "click"
-    assert page.calls[-1][1]["double"] is True
+    assert fake.calls[-1][0] == "click"
+    assert fake.calls[-1][1]["double"] is True
 
     srv._handle_act(page, {"action": "rightclick", "ref": "e1"})
-    assert page.calls[-1][0] == "click"
-    assert page.calls[-1][1]["button"] == "right"
+    assert fake.calls[-1][0] == "click"
+    assert fake.calls[-1][1]["button"] == "right"
 
     srv._handle_act(page, {"action": "press", "key": "Enter"})
-    assert page.calls[-1][0:2] == ("press", "Enter")
+    assert fake.calls[-1][0:2] == ("press", "Enter")
 
     srv._handle_act(page, {"action": "select", "ref": "e1", "value": "v1"})
-    assert page.calls[-1][0] == "select"
-    assert page.calls[-1][1]["value"] == "v1"
+    assert fake.calls[-1][0] == "select"
+    assert fake.calls[-1][1]["value"] == "v1"
 
     srv._handle_act(page, {"action": "scroll", "direction": "up", "amount": 120})
-    assert page.calls[-1][0:3] == ("scroll", "up", 120)
+    assert fake.calls[-1][0:3] == ("scroll", "up", 120)
 
     with pytest.raises(browser.BrowserError):
         srv._handle_act(page, {"action": "fill", "ref": "e1"})
 
     srv._handle_act(page, {"action": "hover", "selector": "#menu"})
-    assert page.calls[-1][0] == "hover"
-    assert page.calls[-1][1]["selector"] == "#menu"
+    assert fake.calls[-1][0] == "hover"
+    assert fake.calls[-1][1]["selector"] == "#menu"
 
     with pytest.raises(browser.BrowserError, match="unknown browser_act action"):
         srv._handle_act(page, {"action": "bogus"})

@@ -491,8 +491,8 @@ def test_pid_guards_never_signal_init_or_own_group(
 ) -> None:
     kill_calls: list[tuple[object, ...]] = []
     killpg_calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(server.os, "kill", lambda *args: kill_calls.append(args))
-    monkeypatch.setattr(server.os, "killpg", lambda *args: killpg_calls.append(args))
+    monkeypatch.setattr(os, "kill", lambda *args: kill_calls.append(args))
+    monkeypatch.setattr(os, "killpg", lambda *args: killpg_calls.append(args))
 
     assert server.alive(process_id) is False
     server.kill_group(process_id, signal.SIGTERM)
@@ -609,7 +609,7 @@ def test_process_group_rss_kb_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_other_group_members_alive_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     _force_no_proc(monkeypatch)
-    monkeypatch.setattr(server.os, "killpg", lambda *_args: None)
+    monkeypatch.setattr(os, "killpg", lambda *_args: None)
 
     with mock.patch.object(
         subprocess,
@@ -632,5 +632,5 @@ def test_other_group_members_alive_missing_group(monkeypatch: pytest.MonkeyPatch
     def missing(*_args: object) -> None:
         raise ProcessLookupError
 
-    monkeypatch.setattr(server.os, "killpg", missing)
+    monkeypatch.setattr(os, "killpg", missing)
     assert server._other_group_members_alive(54321) is False

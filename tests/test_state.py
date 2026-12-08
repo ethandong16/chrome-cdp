@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -210,7 +211,7 @@ def test_ensure_state_dir_reports_chmod_failures(
     def deny(_path: object, _mode: int) -> None:
         raise OSError("permission denied")
 
-    monkeypatch.setattr(state.os, "chmod", deny)
+    monkeypatch.setattr(os, "chmod", deny)
     with pytest.raises(OSError, match="permission denied"):
         state.ensure_state_dir(tmp_path / "state")
 

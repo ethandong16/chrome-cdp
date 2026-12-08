@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -14,6 +14,8 @@ from chrome_cdp import browser, cdp, snapshot
 class _MockCDP:
     def __init__(self, handler: Any) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.sessions: list[tuple[str, dict[str, Any], str | None]] = []
+        self.last_session_id: str | None = None
         self._handler = handler
         self._listeners: dict[str, list[Any]] = {}
 
@@ -24,20 +26,28 @@ class _MockCDP:
         self,
         method: str,
         params: dict[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
         **_kw: Any,
     ) -> dict[str, Any]:
         payload = params or {}
         self.calls.append((method, payload))
-        return self._handler(method, payload)
+        self.sessions.append((method, payload, session_id))
+        self.last_session_id = session_id
+        return cast(dict[str, Any], self._handler(method, payload))
 
     def send_or_event(
         self,
         method: str,
         params: dict[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
         **_kw: Any,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         payload = params or {}
         self.calls.append((method, payload))
+        self.sessions.append((method, payload, session_id))
+        self.last_session_id = session_id
         res = self._handler(method, payload)
         if isinstance(res, tuple):
             return res
@@ -393,6 +403,206 @@ def test_snap_stitches_child_iframe_ax_tree(tmp_path: Path) -> None:
     assert '[e1] link "Notice 1"' in text
     node = snap_obj.find_ref("e1")
     assert isinstance(node, snapshot.SnapshotNode) and node.backend_node_id == 202
+
+
+def test_snap_stitches_out_of_process_iframe_ax_tree(tmp_path: Path) -> None:
+    main_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Host"},
+            "childIds": ["2"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "Iframe"},
+            "name": {"value": ""},
+            "backendDOMNodeId": 79,
+        },
+    ]
+    oopif_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "OOPIF Child"},
+            "childIds": ["2", "3"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "button"},
+            "name": {"value": "Inside OOPIF"},
+            "backendDOMNodeId": 201,
+        },
+        {
+            "nodeId": "3",
+            "role": {"value": "StaticText"},
+            "name": {"value": "OOPIF details"},
+            "backendDOMNodeId": 202,
+        },
+    ]
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = client.last_session_id
+        if method == "Page.getFrameTree":
+            if session_id == "S1":
+                return {"frameTree": {"frame": {"id": "OOPIF1"}}}
+            return {"frameTree": {"frame": {"id": "MAIN"}}}
+        if method == "Target.getTargets":
+            return {
+                "targetInfos": [
+                    {"targetId": "OOPIF-TARGET", "type": "iframe"},
+                    {"targetId": "PAGE-TARGET", "type": "page"},
+                ]
+            }
+        if method == "Target.attachToTarget":
+            assert params == {"targetId": "OOPIF-TARGET", "flatten": True}
+            return {"sessionId": "S1"}
+        if method == "Target.detachFromTarget":
+            return {}
+        if method == "DOM.getFrameOwner" and params.get("frameId") == "OOPIF1":
+            return {"backendNodeId": 79}
+        if method == "Accessibility.getFullAXTree":
+            if session_id == "S1":
+                return {"nodes": oopif_nodes}
+            return {"nodes": main_nodes}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    nodes = page._collect_full_ax_tree()
+
+    iframe_node = next(n for n in nodes if n.get("backendDOMNodeId") == 79)
+    assert "f1:1" in iframe_node["childIds"]
+    child_names = [
+        n.get("name", {}).get("value") for n in nodes if n.get("backendDOMNodeId") == 201
+    ]
+    assert child_names == ["Inside OOPIF"]
+
+    session_calls = [(method, sid) for method, _, sid in client.sessions if sid is not None]
+    assert ("Page.getFrameTree", "S1") in session_calls
+    assert ("Accessibility.getFullAXTree", "S1") in session_calls
+    assert any(
+        method == "Target.detachFromTarget" and params.get("sessionId") == "S1"
+        for method, params in client.calls
+    )
+    owner_calls = [
+        (method, sid)
+        for method, params, sid in client.sessions
+        if method == "DOM.getFrameOwner" and params.get("frameId") == "OOPIF1"
+    ]
+    assert owner_calls == [("DOM.getFrameOwner", None)]
+
+
+def test_oopif_session_detached_when_ax_fetch_fails(tmp_path: Path) -> None:
+    main_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Host"},
+            "childIds": ["2"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "Iframe"},
+            "backendDOMNodeId": 79,
+        },
+    ]
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = client.last_session_id
+        if method == "Page.getFrameTree":
+            if session_id == "S1":
+                return {"frameTree": {"frame": {"id": "OOPIF1"}}}
+            return {"frameTree": {"frame": {"id": "MAIN"}}}
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"targetId": "OOPIF-TARGET", "type": "iframe"}]}
+        if method == "Target.attachToTarget":
+            return {"sessionId": "S1"}
+        if method == "Target.detachFromTarget":
+            return {}
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": 79}
+        if method == "Accessibility.getFullAXTree":
+            if session_id == "S1":
+                raise cdp.CDPCommandError(method, -32000, "AX tree unavailable")
+            return {"nodes": main_nodes}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    nodes = page._collect_full_ax_tree()
+
+    assert [n.get("backendDOMNodeId") for n in nodes] == [None, 79]
+    assert any(
+        method == "Target.detachFromTarget" and params.get("sessionId") == "S1"
+        for method, params in client.calls
+    )
+
+
+def test_oopif_attach_failure_keeps_same_process_stitch(tmp_path: Path) -> None:
+    main_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Host"},
+            "childIds": ["2"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "Iframe"},
+            "backendDOMNodeId": 79,
+        },
+    ]
+    local_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Local Child"},
+            "childIds": ["2", "3"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "heading"},
+            "name": {"value": "Same Process Child"},
+            "backendDOMNodeId": 101,
+        },
+        {
+            "nodeId": "3",
+            "role": {"value": "StaticText"},
+            "name": {"value": "Local details"},
+            "backendDOMNodeId": 102,
+        },
+    ]
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.getFrameTree":
+            return {
+                "frameTree": {
+                    "frame": {"id": "MAIN"},
+                    "childFrames": [{"frame": {"id": "CHILD1"}}],
+                }
+            }
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"targetId": "OOPIF-TARGET", "type": "iframe"}]}
+        if method == "Target.attachToTarget":
+            raise cdp.CDPCommandError(method, -32000, "attach refused")
+        if method == "Accessibility.getFullAXTree":
+            if params.get("frameId") == "CHILD1":
+                return {"nodes": local_nodes}
+            return {"nodes": main_nodes}
+        if method == "DOM.getFrameOwner" and params.get("frameId") == "CHILD1":
+            return {"backendNodeId": 79}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    nodes = page._collect_full_ax_tree()
+
+    child = next(n for n in nodes if n.get("backendDOMNodeId") == 101)
+    assert child["name"]["value"] == "Same Process Child"
+    iframe_node = next(n for n in nodes if n.get("backendDOMNodeId") == 79)
+    assert "f1:1" in iframe_node["childIds"]
+    assert not any(method == "Target.detachFromTarget" for method, _ in client.calls)
 
 
 def test_open_snap_settles_empty_csr_page(tmp_path: Path) -> None:

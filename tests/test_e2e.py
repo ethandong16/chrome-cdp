@@ -252,6 +252,37 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert pipe_out["ok"] is True
         assert pipe_out["saved"] == {"heading": "Second Page", "path": "/page2"}
 
+        # 7b. Cross-origin (different port) OOPIF child content is stitched into snapshots.
+        oopif_main = (
+            "<!doctype html><html><head><title>OOPIF Host</title></head><body>"
+            "<h1>OOPIF Host</h1>"
+            f"<iframe src='{local_site}/page2'></iframe>"
+            "</body></html>"
+        )
+
+        class _OopifHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                raw = oopif_main.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _OopifHandler) as oopif_httpd:
+            oopif_port = oopif_httpd.server_address[1]
+            oopif_thread = threading.Thread(target=oopif_httpd.serve_forever, daemon=True)
+            oopif_thread.start()
+            try:
+                r_oopif = run_cli("open", f"http://127.0.0.1:{oopif_port}", "--snap")
+                assert "Second Page" in r_oopif.stdout
+            finally:
+                oopif_httpd.shutdown()
+                oopif_thread.join(timeout=2.0)
+
         # 8. Tabs pruning.
         run_cli("tabs", "new", "about:blank")
         run_cli("tabs", "new", local_site)

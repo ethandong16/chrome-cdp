@@ -70,7 +70,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.10"
 strict = true
-files = ["src/chrome_cdp"]
+files = ["src/chrome_cdp", "tests"]
 
 [tool.coverage.run]
 branch = true

@@ -8,7 +8,7 @@ import socket
 import struct
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -319,7 +319,7 @@ def test_send_timeout_closes_socket() -> None:
             self.closed = True
 
     sock = _TimeoutSocket()
-    ws = cdp.WebSocket(sock)
+    ws = cdp.WebSocket(cast(socket.socket, sock))
     with pytest.raises(cdp.CDPTimeoutError):
         ws.send_text("hello", timeout=0.1)
     assert ws.closed is True
@@ -373,14 +373,14 @@ def test_close_frame_is_echoed_once() -> None:
 
 
 def test_send_timeout_prunes_pending_response() -> None:
-    client = cdp.CDPClient(_FakeWS())
+    client = cdp.CDPClient(cast(cdp.WebSocket, _FakeWS()))
     with pytest.raises(cdp.CDPTimeoutError):
         client.send("Slow.call", timeout=0.01)
     assert client._responses == {}
 
 
 def test_response_buffer_is_capped() -> None:
-    client = cdp.CDPClient(_FakeWS())
+    client = cdp.CDPClient(cast(cdp.WebSocket, _FakeWS()))
     for msg_id in range(cdp._MAX_PENDING_RESPONSES + 10):
         client._dispatch_message({"id": msg_id, "result": {}})
     assert len(client._responses) == cdp._MAX_PENDING_RESPONSES
@@ -390,7 +390,7 @@ def test_response_buffer_is_capped() -> None:
 
 def test_send_or_event_consumes_buffered_interrupt() -> None:
     fake = _FakeWS()
-    client = cdp.CDPClient(fake)
+    client = cdp.CDPClient(cast(cdp.WebSocket, fake))
     client._dispatch_message(
         {
             "method": "Page.javascriptDialogOpening",
@@ -415,7 +415,7 @@ def test_poll_and_drain_events() -> None:
             json.dumps({"method": "Network.responseReceived", "sessionId": "s1"}),
         ]
     )
-    client = cdp.CDPClient(fake)
+    client = cdp.CDPClient(cast(cdp.WebSocket, fake))
     events = client.poll_events(timeout=0.5)
     assert [event["method"] for event in events] == [
         "Page.loadEventFired",

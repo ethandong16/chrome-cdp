@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -73,11 +74,12 @@ def test_supervise_loop_restarts_crashes_with_backoff(
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", lambda _pid: False)
     monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
-    monkeypatch.setattr(
-        server,
-        "wait_port_available",
-        lambda *args, **_kwargs: waits.append(args) or True,
-    )
+
+    def fake_wait(*args: Any, **_kwargs: Any) -> bool:
+        waits.append(args)
+        return True
+
+    monkeypatch.setattr(server, "wait_port_available", fake_wait)
     monkeypatch.setattr(supervisor, "_sleep_interruptible", fake_sleep)
 
     with pytest.raises(_StopLoop):
@@ -114,14 +116,15 @@ def test_supervise_loop_restarts_on_rss_watchdog(
     monkeypatch.setattr(server, "alive", lambda pid: pid == 2000)
     monkeypatch.setattr(server, "process_group_rss_kb", lambda _pid: 4096)
     monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
-    monkeypatch.setattr(
-        server,
-        "wait_port_available",
-        lambda *args, **_kwargs: waits.append(args) or True,
-    )
+
+    def fake_wait(*args: Any, **_kwargs: Any) -> bool:
+        waits.append(args)
+        return True
+
+    monkeypatch.setattr(server, "wait_port_available", fake_wait)
     monkeypatch.setattr(session, "capture_session_cookies", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(supervisor, "_MEMORY_CHECK_INTERVAL_S", 0.0)
-    monkeypatch.setattr(supervisor.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
     assert supervisor.supervise_loop(settings) == 0
     assert len(launches) == 2
