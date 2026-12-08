@@ -121,26 +121,34 @@ def register_tabs_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser
 
     tsub = tabs_p.add_subparsers(dest="tabs_action")
 
+    # Duplicate parent flags must use SUPPRESS so subparser defaults do not
+    # overwrite values supplied before the subcommand (`tabs --json ls`).
     ls_p = tsub.add_parser("ls", aliases=["list"], help="list open tabs")
-    ls_p.add_argument("--name", help="instance name")
-    ls_p.add_argument("--all", action="store_true", help="include non-page targets")
-    ls_p.add_argument("--json", action="store_true", help="emit JSON output")
+    ls_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
+    ls_p.add_argument(
+        "--all", action="store_true", default=argparse.SUPPRESS, help="include non-page targets"
+    )
+    ls_p.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON output"
+    )
 
     new_p = tsub.add_parser("new", help="open a new tab")
     new_p.add_argument("url", nargs="?", default="about:blank", help="URL to open")
-    new_p.add_argument("--name", help="instance name")
-    new_p.add_argument("--json", action="store_true", help="emit JSON output")
+    new_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
+    new_p.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON output"
+    )
 
     focus_p = tsub.add_parser("focus", help="focus/select a tab as active")
     focus_p.add_argument("target", help="tab index, target ID prefix, or URL/title substring")
-    focus_p.add_argument("--name", help="instance name")
+    focus_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
 
     close_p = tsub.add_parser("close", help="close one or more tabs")
     close_p.add_argument("targets", nargs="+", help="tab indices, ID prefixes, or substrings")
-    close_p.add_argument("--name", help="instance name")
+    close_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
 
     prune_p = tsub.add_parser("prune", help="close blank, duplicate, matching, or excess tabs")
-    prune_p.add_argument("--name", help="instance name")
+    prune_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
     prune_p.add_argument("--keep", type=int, help="keep at most N tabs (0 allows closing all)")
     prune_p.add_argument("--match", help="close tabs whose title or URL matches regex")
     prune_p.add_argument("--blank-only", action="store_true", help="close only blank/newtab tabs")

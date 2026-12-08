@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .. import mcp_native, server, state
-from . import common
+from . import common, supervisor
 
 
 def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, list[str]]:
@@ -58,6 +58,21 @@ def resolve_backend(args: argparse.Namespace) -> str:
     return "native"
 
 
+def _ensure_instance(settings: common.RunSettings) -> state.State:
+    """Ensure Chrome is running, routing supervisor flags to the detached daemon."""
+    if not settings.attach_url and settings.needs_supervisor:
+        _, state_path, _ = common.state_paths(settings.name)
+        current = state.State.load(state_path)
+        live, _ = common.is_live(current)
+        if live and current is not None:
+            common.warn_if_mismatched(current, settings)
+            return current
+        record, _ = supervisor.launch_detached_supervisor(settings)
+        return record
+    record, _, _ = common.ensure_detached(settings)
+    return record
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     try:
         settings = common.resolve_settings(args)
@@ -69,7 +84,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if backend in ("native", "slim"):
 
         def _ensure() -> tuple[state.State, Path]:
-            record, _, _ = common.ensure_detached(settings)
+            record = _ensure_instance(settings)
             directory, _, _ = common.state_paths(settings.name)
             return record, directory
 
@@ -77,7 +92,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return srv.serve()
 
     try:
-        record, _, _ = common.ensure_detached(settings)
+        record = _ensure_instance(settings)
         exe, argv = build_mcp_argv(args, record.endpoint_url)
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import cli, server, state
+from chrome_cdp import cli, server, state, targets
 from chrome_cdp.cli import common, lifecycle, mcp_cmd
 
 
@@ -637,6 +637,293 @@ def test_attach_rejects_supervisor_login_and_restart(
 
     assert cli.main(["restart"]) == 1
     assert "cannot restart an attached instance" in capsys.readouterr().err
+
+
+def _prepare_tabs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, state.State]:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    home.mkdir(parents=True, exist_ok=True)
+    record = _make_state(home)
+    monkeypatch.setattr(
+        common,
+        "require_running",
+        lambda args, auto_start=False: (record, home),
+    )
+    return home, record
+
+
+def test_tabs_ls_json_and_parent_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, _ = _prepare_tabs(tmp_path, monkeypatch)
+    items = [
+        {"id": "aaaa11112222", "url": "https://alpha.test", "title": "Alpha"},
+        {"id": "bbbb33334444", "url": "https://beta.test", "title": ""},
+    ]
+    include_all_calls: list[bool] = []
+
+    def fake_page_targets(
+        port: int,
+        bind: str = "127.0.0.1",
+        *,
+        include_all: bool = False,
+    ) -> list[dict[str, Any]]:
+        include_all_calls.append(include_all)
+        return items
+
+    monkeypatch.setattr(targets, "page_targets", fake_page_targets)
+    state.set_active_target(home, items[0]["id"])
+
+    assert cli.main(["tabs", "ls"]) == 0
+    out = capsys.readouterr().out
+    assert "* [0] aaaa1111  https://alpha.test | Alpha" in out
+    assert "  [1] bbbb3333  https://beta.test" in out
+
+    assert cli.main(["tabs", "--json", "ls"]) == 0
+    assert json.loads(capsys.readouterr().out) == items
+    assert cli.main(["tabs", "ls", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == items
+
+    assert cli.main(["tabs", "--all", "ls"]) == 0
+    assert include_all_calls[-1] is True
+    assert cli.main(["tabs", "ls", "--all"]) == 0
+    assert include_all_calls[-1] is True
+
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_k: [])
+    assert cli.main(["tabs", "ls"]) == 0
+    assert "no tabs open" in capsys.readouterr().out
+
+
+def test_tabs_new_focus_close_and_prune(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, _ = _prepare_tabs(tmp_path, monkeypatch)
+    items = [
+        {"id": "aaaa11112222", "url": "https://alpha.test", "title": "Alpha"},
+        {"id": "bbbb33334444", "url": "https://beta.test", "title": "Beta"},
+    ]
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_k: items)
+
+    opened: list[tuple[str, str]] = []
+
+    def fake_new(
+        port: int,
+        target_url: str = "about:blank",
+        bind: str = "127.0.0.1",
+        timeout: float = 5.0,
+    ) -> dict[str, Any]:
+        opened.append((target_url, bind))
+        return {"id": "cccc55556666", "url": target_url}
+
+    monkeypatch.setattr(server, "new_target", fake_new)
+    assert cli.main(["tabs", "new", "https://new.test"]) == 0
+    out = capsys.readouterr().out
+    assert "opened tab cccc5555  https://new.test" in out
+    assert opened == [("https://new.test", "127.0.0.1")]
+    assert state.get_active_target(home) == "cccc55556666"
+
+    activated: list[str] = []
+
+    def fake_activate(
+        port: int,
+        target_id: str,
+        bind: str = "127.0.0.1",
+        timeout: float = 2.0,
+    ) -> bool:
+        activated.append(target_id)
+        return True
+
+    monkeypatch.setattr(server, "activate_target", fake_activate)
+    assert cli.main(["tabs", "focus", "0"]) == 0
+    assert "focused aaaa1111" in capsys.readouterr().out
+    assert activated == ["aaaa11112222"]
+    assert state.get_active_target(home) == "aaaa11112222"
+
+    closed: list[str] = []
+
+    def fake_close(
+        port: int,
+        target_id: str,
+        bind: str = "127.0.0.1",
+        timeout: float = 2.0,
+    ) -> bool:
+        closed.append(target_id)
+        return True
+
+    monkeypatch.setattr(server, "close_target", fake_close)
+    assert cli.main(["tabs", "close", "1"]) == 0
+    assert closed == ["bbbb33334444"]
+    assert "closed bbbb3333" in capsys.readouterr().out
+
+    selected: dict[str, Any] = {}
+
+    def fake_prune(
+        all_targets: list[dict[str, Any]],
+        *,
+        active_id: str | None = None,
+        keep: int | None = None,
+        match_pattern: str | None = None,
+        blank_only: bool = False,
+        duplicates: bool = False,
+    ) -> list[dict[str, Any]]:
+        selected.update(
+            {
+                "active_id": active_id,
+                "keep": keep,
+                "match_pattern": match_pattern,
+                "blank_only": blank_only,
+                "duplicates": duplicates,
+            }
+        )
+        return [items[1]]
+
+    monkeypatch.setattr(targets, "select_targets_to_prune", fake_prune)
+    closed.clear()
+    assert cli.main(["tabs", "prune", "--keep", "1"]) == 0
+    assert selected["keep"] == 1
+    assert closed == ["bbbb33334444"]
+
+    closed.clear()
+    assert cli.main(["tabs", "prune", "--dry-run"]) == 0
+    assert closed == []
+    assert "would close bbbb3333" in capsys.readouterr().out
+
+
+def test_start_console_rejects_attach(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    supervised: list[cli.RunSettings] = []
+    monkeypatch.setattr(
+        lifecycle.supervisor,
+        "supervise_loop",
+        lambda settings: supervised.append(settings) or 0,
+    )
+
+    assert cli.main(["start", "--console", "--attach", "http://127.0.0.1:9555"]) == 1
+    assert supervised == []
+    assert "--console cannot be combined with --attach" in capsys.readouterr().err
+
+    assert cli.main(["start", "--console"]) == 0
+    assert len(supervised) == 1
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected_memory"),
+    [
+        (["--supervise"], None),
+        (["--auto-restart"], None),
+        (["--max-memory", "512"], 512),
+    ],
+)
+def test_mcp_supervisor_flags_launch_detached_supervisor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    expected_memory: int | None,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home, pid=1234)
+    launched: list[cli.RunSettings] = []
+
+    def fake_launch(settings: cli.RunSettings) -> tuple[state.State, dict[str, str]]:
+        launched.append(settings)
+        return record, {"Browser": "Chrome/131"}
+
+    monkeypatch.setattr(mcp_cmd.supervisor, "launch_detached_supervisor", fake_launch)
+    monkeypatch.setattr(
+        common,
+        "ensure_detached",
+        lambda _settings: pytest.fail("ensure_detached should not be used"),
+    )
+
+    class _FakeMCP:
+        def __init__(self, ensure: Any, slim: bool = False) -> None:
+            self.ensure = ensure
+
+        def serve(self) -> int:
+            chosen, directory = self.ensure()
+            assert chosen is record
+            assert directory == home
+            return 0
+
+    monkeypatch.setattr(mcp_cmd.mcp_native, "NativeMCPServer", _FakeMCP)
+    assert cli.main(["mcp", "--native", *flags]) == 0
+    assert len(launched) == 1
+    assert launched[0].supervise is ("--supervise" in flags)
+    assert launched[0].auto_restart is ("--auto-restart" in flags)
+    assert launched[0].max_memory_mb == expected_memory
+
+
+def test_doctor_checks_file_modes_and_mcp_tooling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    home.mkdir(parents=True)
+    home.chmod(0o700)
+    state_path = home / "state.json"
+    state_path.write_text("{}", encoding="utf-8")
+    state_path.chmod(0o644)
+    log_path = home / "chrome.log"
+    log_path.write_text("", encoding="utf-8")
+    log_path.chmod(0o600)
+
+    monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/google-chrome")
+    monkeypatch.setattr(lifecycle, "probe_chrome_version", lambda _p: "Google Chrome 130.0")
+    monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
+    monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
+    monkeypatch.setattr(
+        lifecycle.shutil,
+        "which",
+        lambda name: "/usr/bin/npx" if name == "npx" else None,
+    )
+
+    assert cli.main(["doctor"]) == 1
+    text = capsys.readouterr().out
+    assert "state_files  WARN (expected 0600: state.json)" in text
+    assert "\u2014" not in text
+
+    assert cli.main(["doctor", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["state_files"]["state.json"]["ok"] is False
+    assert report["state_files"]["state.json"]["mode"] == "0o644"
+    assert report["state_files"]["chrome.log"]["ok"] is True
+    assert report["state_files"]["lock"]["exists"] is False
+    assert report["mcp"]["ok"] is True
+    assert report["mcp"]["devtools_ok"] is True
+    assert report["mcp"]["npx"] == "/usr/bin/npx"
+
+    state_path.chmod(0o600)
+    assert cli.main(["doctor", "--json"]) == 0
+    fixed = json.loads(capsys.readouterr().out)
+    assert fixed["state_files"]["state.json"]["ok"] is True
+
+    monkeypatch.setattr(lifecycle.shutil, "which", lambda _name: None)
+    assert cli.main(["doctor", "--json"]) == 0
+    native = json.loads(capsys.readouterr().out)
+    assert native["mcp"]["ok"] is True
+    assert native["mcp"]["devtools_ok"] is False
+    assert native["mcp"]["npx"] is None
+
+    monkeypatch.setenv("CHROME_CDP_MCP_BIN", str(tmp_path / "missing-bin"))
+    assert cli.main(["doctor", "--json"]) == 1
+    bad = json.loads(capsys.readouterr().out)
+    assert bad["mcp"]["ok"] is False
+    assert bad["mcp"]["devtools_ok"] is False
 
 
 def test_supervisor_argv_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:

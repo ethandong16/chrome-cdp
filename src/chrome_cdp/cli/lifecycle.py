@@ -27,6 +27,14 @@ def cmd_start(args: argparse.Namespace) -> int:
         return 1
 
     if getattr(args, "console", False):
+        if settings.attach_url is not None:
+            print(
+                "error: --console cannot be combined with --attach; the external "
+                "browser owns the process. Run `chrome-cdp start --attach ...` "
+                "without --console.",
+                file=sys.stderr,
+            )
+            return 1
         return supervisor.supervise_loop(settings)
 
     directory, state_path, log_path = common.state_paths(settings.name)
@@ -334,10 +342,14 @@ def cmd_login(args: argparse.Namespace) -> int:
                 server.stop(headed_record.pid)
             if headed_record.port > 0:
                 server.wait_port_available(headed_record.port, headed_record.bind, timeout=5.0)
-            state_path.unlink(missing_ok=True)
+            with state.locked(directory) as acquired:
+                if acquired:
+                    remaining = state.State.load(state_path)
+                    if remaining is not None and remaining.pid == headed_record.pid:
+                        state_path.unlink(missing_ok=True)
 
     if not should_resume:
-        print("login window closed (left stopped; pass no --no-resume to restart)")
+        print("login window closed; instance left stopped (run `chrome-cdp start` to resume)")
         return 0
 
     resume_settings = common.RunSettings(
@@ -629,12 +641,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         port_ok = server.endpoint_alive(attach_port, bind=attach_host) is not None
         port_bind, port_number = attach_host, attach_port
     else:
-        port_ok = (
-            True
-            if live or settings.port == 0
-            else server.port_available(settings.port, settings.bind)
-        )
         port_bind, port_number = settings.bind, settings.port
+        if settings.port == 0 and current is not None and current.port > 0:
+            # An ephemeral launch recorded the port Chrome actually picked.
+            port_bind, port_number = current.bind, current.port
+        if live or port_number == 0:
+            port_ok = True
+        else:
+            port_ok = server.port_available(port_number, port_bind)
 
     dir_mode_ok = True
     dir_mode: str | None = None
@@ -643,14 +657,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         dir_mode = oct(mode_bits)
         dir_mode_ok = (mode_bits & 0o077) == 0
 
+    state_files: dict[str, Any] = {}
+    files_ok = True
+    for file_name in ("state.json", "lock", "chrome.log", "supervisor.log", "active_target"):
+        file_path = directory / file_name
+        if not file_path.exists():
+            state_files[file_name] = {
+                "path": str(file_path),
+                "exists": False,
+                "mode": None,
+                "ok": True,
+            }
+            continue
+        file_mode = file_path.stat().st_mode & 0o777
+        file_ok = file_mode == state.FILE_MODE
+        files_ok = files_ok and file_ok
+        state_files[file_name] = {
+            "path": str(file_path),
+            "exists": True,
+            "mode": oct(file_mode),
+            "ok": file_ok,
+        }
+
     mcp_bin = os.environ.get("CHROME_CDP_MCP_BIN")
     npx_path = shutil.which("npx")
     mcp_bin_executable: bool | None = None
-    mcp_ok = True
     if mcp_bin:
         expanded = Path(mcp_bin).expanduser()
         mcp_bin_executable = expanded.is_file() and os.access(expanded, os.X_OK)
         mcp_ok = mcp_bin_executable
+        devtools_ok = mcp_bin_executable
+    else:
+        # The built-in native server needs no Node, but report devtools availability.
+        mcp_ok = True
+        devtools_ok = npx_path is not None
 
     report: dict[str, Any] = {
         "version": __version__,
@@ -685,16 +725,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "mode": dir_mode,
             "ok": dir_mode_ok,
         },
+        "state_files": state_files,
         "mcp": {
             "ok": mcp_ok,
             "native_ok": True,
+            "devtools_ok": devtools_ok,
             "mcp_bin": mcp_bin,
             "mcp_bin_executable": mcp_bin_executable,
             "npx": npx_path,
         },
     }
 
-    overall_ok = chrome_ok and port_ok and dir_mode_ok and mcp_ok
+    overall_ok = chrome_ok and port_ok and dir_mode_ok and files_ok and mcp_ok
     if as_json:
         print(json.dumps(report, indent=2))
         return 0 if overall_ok else 1
@@ -717,9 +759,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
     if not dir_mode_ok:
         perm_label = f"WARN ({dir_mode}, expected 0o700)"
-    print(f"state_dir    {perm_label} — {directory}")
+    print(f"state_dir    {perm_label}  {directory}")
+    bad_files = [name for name, meta in state_files.items() if not meta["ok"]]
+    present_files = [name for name, meta in state_files.items() if meta["exists"]]
+    if bad_files:
+        print(f"state_files  WARN (expected 0600: {', '.join(bad_files)})")
+    elif present_files:
+        print(f"state_files  ok ({len(present_files)} private file(s))")
+    else:
+        print("state_files  not created yet")
     if mcp_bin:
         print(f"mcp_bin      {'ok' if mcp_bin_executable else 'FAIL (not executable)'} ({mcp_bin})")
+    elif npx_path:
+        print(f"npx          ok ({npx_path})")
     else:
-        print(f"npx          {npx_path or 'not found'}")
+        print("npx          not found (native MCP still available)")
     return 0 if overall_ok else 1
