@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
 ### Added
 - `hover` page command moves a real `mouseMoved` event over a ref, CSS selector, or `--xy` point and prints the usual diff, so hover menus and tooltips can be opened before the next action.
 - `console` page command merges `console.*` calls, page exceptions, and log entries, with `-n` and `--wait-ms` limits.
