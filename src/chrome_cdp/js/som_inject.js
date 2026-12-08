@@ -3,6 +3,10 @@
   const existing = document.getElementById(OVERLAY_ID);
   if (existing) existing.remove();
 
+  const parsedLimit = Number(maxMarks);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 0
+    ? Math.floor(parsedLimit)
+    : 120;
   const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement.clientHeight || 800;
   const interactiveSelector = [
@@ -29,6 +33,18 @@
     '[role="option"]',
     '[role="slider"]',
     '[role="spinbutton"]'
+  ].join(',');
+  const descendantSelector = [
+    'a[href]',
+    'button',
+    'input:not([type="hidden"])',
+    'select',
+    'textarea',
+    'summary',
+    '[role]',
+    '[contenteditable="true"]',
+    '[onclick]',
+    '[tabindex]:not([tabindex="-1"])'
   ].join(',');
 
   const marks = [];
@@ -62,27 +78,62 @@
     return raw.slice(0, 60);
   }
 
-  function isDuplicateBox(list, rect) {
-    for (const item of list) {
+  function totalMarks() {
+    return marks.length + canvasMarks.length;
+  }
+
+  function isDuplicateBox(rect) {
+    for (const item of marks.concat(canvasMarks)) {
       if (
         Math.abs(item.x - rect.left) < 4 &&
         Math.abs(item.y - rect.top) < 4 &&
         Math.abs(item.width - rect.width) < 6 &&
         Math.abs(item.height - rect.height) < 6
       ) return true;
+      const overlapWidth = Math.max(
+        0,
+        Math.min(item.x + item.width, rect.left + rect.width) - Math.max(item.x, rect.left)
+      );
+      const overlapHeight = Math.max(
+        0,
+        Math.min(item.y + item.height, rect.top + rect.height) - Math.max(item.y, rect.top)
+      );
+      const overlap = overlapWidth * overlapHeight;
+      const smaller = Math.min(item.width * item.height, rect.width * rect.height);
+      if (smaller > 0 && overlap / smaller > 0.8) return true;
     }
     return false;
+  }
+
+  function isGenericTabindexWrapper(el) {
+    if (el.hasAttribute('role') || el.hasAttribute('onclick') || el.isContentEditable) {
+      return false;
+    }
+    const tag = el.tagName;
+    if (
+      tag === 'A' ||
+      tag === 'BUTTON' ||
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SUMMARY'
+    ) {
+      return false;
+    }
+    if (!el.hasAttribute('tabindex')) return false;
+    return Boolean(el.querySelector(descendantSelector));
   }
 
   function walk(root, inShadow, ox, oy, depth) {
     if (!root || !root.querySelectorAll || depth > 4) return;
     for (const el of root.querySelectorAll(interactiveSelector)) {
-      if (marks.length >= maxMarks) break;
+      if (totalMarks() >= limit) break;
       if (seen.has(el)) continue;
       seen.add(el);
+      if (isGenericTabindexWrapper(el)) continue;
       const rect = visibleRect(el, ox, oy);
       if (!rect) continue;
-      if (isDuplicateBox(marks, rect)) continue;
+      if (isDuplicateBox(rect)) continue;
       const tag = el.tagName.toLowerCase();
       const role = (el.getAttribute('role') || tag).toLowerCase();
       marks.push({
@@ -97,7 +148,7 @@
       });
     }
     for (const el of root.querySelectorAll('canvas, iframe, video')) {
-      if (canvasMarks.length >= 20) break;
+      if (totalMarks() >= limit || canvasMarks.length >= 20) break;
       const rect = visibleRect(el, ox, oy);
       if (!rect || rect.width < 100 || rect.height < 60) continue;
       const tag = el.tagName.toLowerCase();
@@ -113,6 +164,7 @@
           continue;
         }
       }
+      if (isDuplicateBox(rect)) continue;
       canvasMarks.push({
         tag,
         role: tag,
