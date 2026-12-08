@@ -250,8 +250,10 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     should_resume = not getattr(args, "no_resume", False)
     keep_headed = bool(getattr(args, "keep_headed", False))
-    resume_headless = should_resume and not keep_headed and (
-        previous.headless if (was_running and previous is not None) else True
+    resume_headless = (
+        should_resume
+        and not keep_headed
+        and (previous.headless if (was_running and previous is not None) else True)
     )
     headed_settings = common.RunSettings(
         **{**settings.__dict__, "headless": False, "supervise": False}
@@ -322,10 +324,7 @@ def cmd_login(args: argparse.Namespace) -> int:
         captured = session.session_cookies(latest)
         new_cookies = session.new_session_cookies(baseline, latest)
         if new_cookies:
-            print(
-                f"detected {len(new_cookies)} new or changed session-only cookie(s) "
-                "during login"
-            )
+            print(f"detected {len(new_cookies)} new or changed session-only cookie(s) during login")
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
@@ -352,9 +351,7 @@ def cmd_login(args: argparse.Namespace) -> int:
         print("login window closed; instance left stopped (run `chrome-cdp start` to resume)")
         return 0
 
-    resume_settings = common.RunSettings(
-        **{**settings.__dict__, "headless": resume_headless}
-    )
+    resume_settings = common.RunSettings(**{**settings.__dict__, "headless": resume_headless})
     try:
         if resume_settings.needs_supervisor:
             resumed, info = supervisor.launch_detached_supervisor(resume_settings)
@@ -715,9 +712,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "port": port_number,
         },
         "attach": (
-            {"url": settings.attach_url, "ok": port_ok}
-            if settings.attach_url is not None
-            else None
+            {"url": settings.attach_url, "ok": port_ok} if settings.attach_url is not None else None
         ),
         "state_dir": {
             "path": str(directory),

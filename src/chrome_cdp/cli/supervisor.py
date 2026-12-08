@@ -202,9 +202,10 @@ def supervise_loop(
 
                 if now - last_endpoint_check >= _ENDPOINT_CHECK_INTERVAL_S:
                     last_endpoint_check = now
-                    if record.port > 0 and server.endpoint_alive(
-                        record.port, bind=record.bind
-                    ) is None:
+                    if (
+                        record.port > 0
+                        and server.endpoint_alive(record.port, bind=record.bind) is None
+                    ):
                         restart_reason = "CDP endpoint became unresponsive"
                         break
 

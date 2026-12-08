@@ -815,10 +815,7 @@ class NativeMCPServer:
                     return f"browser_act {action} requires a target (ref, selector, or xy)"
             elif action == "fill":
                 if not self._has_target(args) and not args.get("append"):
-                    return (
-                        "browser_act fill requires a target (ref, selector, or xy) "
-                        "or 'append'"
-                    )
+                    return "browser_act fill requires a target (ref, selector, or xy) or 'append'"
                 if args.get("value") is None:
                     return "browser_act fill requires 'value'"
             elif action == "press":

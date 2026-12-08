@@ -173,9 +173,7 @@ def test_multi_instance_dirs_and_validation(
     assert state.get_active_target(tmp_path) is None
 
 
-def test_base_state_dir_resolves_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_base_state_dir_resolves_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CHROME_CDP_HOME", "relative-home")
     assert state.base_state_dir() == (tmp_path / "relative-home").resolve()
@@ -248,9 +246,7 @@ def _state_payload() -> dict[str, object]:
         {"supervisor_pid": True},
     ],
 )
-def test_state_load_rejects_invalid_fields(
-    tmp_path: Path, overrides: dict[str, object]
-) -> None:
+def test_state_load_rejects_invalid_fields(tmp_path: Path, overrides: dict[str, object]) -> None:
     payload = _state_payload()
     payload.update(overrides)
     path = tmp_path / "state.json"

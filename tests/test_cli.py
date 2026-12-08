@@ -368,9 +368,7 @@ def test_multi_instance_ls_rm_and_stop_all(
     monkeypatch.setattr(
         server,
         "list_targets",
-        lambda _p, bind="127.0.0.1", timeout=2.0: [
-            {"id": "1", "type": "page", "url": "https://x"}
-        ],
+        lambda _p, bind="127.0.0.1", timeout=2.0: [{"id": "1", "type": "page", "url": "https://x"}],
     )
     monkeypatch.setattr(
         server,
@@ -629,10 +627,7 @@ def test_attach_rejects_supervisor_login_and_restart(
     assert cli.main(["login", "https://example.com"]) == 1
     assert "attach mode" in capsys.readouterr().err
 
-    assert (
-        cli.main(["login", "https://example.com", "--attach", "http://127.0.0.1:9555"])
-        == 1
-    )
+    assert cli.main(["login", "https://example.com", "--attach", "http://127.0.0.1:9555"]) == 1
     assert "attach mode" in capsys.readouterr().err
 
     assert cli.main(["restart"]) == 1

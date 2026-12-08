@@ -115,9 +115,7 @@ def _cookie_params(cookie: dict[str, Any]) -> dict[str, Any]:
 def set_cookies(client: cdp.CDPClient, cookies: list[dict[str, Any]]) -> int:
     """Restore ``cookies`` in the connected browser; returns the restored count."""
     params_list = [
-        _cookie_params(cookie)
-        for cookie in cookies
-        if cookie.get("name") and cookie.get("domain")
+        _cookie_params(cookie) for cookie in cookies if cookie.get("name") and cookie.get("domain")
     ]
     if not params_list:
         return 0

@@ -267,9 +267,7 @@ def test_notifications_never_emit_a_response(tmp_path: Path) -> None:
 
 def test_notifications_namespace_request_with_id_is_not_swallowed(tmp_path: Path) -> None:
     srv = _make_server(tmp_path)
-    reply = srv.handle_message(
-        {"jsonrpc": "2.0", "id": 9, "method": "notifications/initialized"}
-    )
+    reply = srv.handle_message({"jsonrpc": "2.0", "id": 9, "method": "notifications/initialized"})
     assert reply is not None and reply["error"]["code"] == -32601
 
 
@@ -331,9 +329,7 @@ def test_missing_or_invalid_tool_arguments_return_32602(
     assert reply["error"]["code"] == -32602
 
 
-def test_oserror_is_reported_as_tool_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_oserror_is_reported_as_tool_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _make_server(tmp_path)
 
     def _raise_oserror(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
@@ -382,9 +378,7 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
         srv._handle_act(page, {"action": "bogus"})
 
 
-def test_handle_tabs_covers_all_actions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     srv = _make_server(tmp_path)
     pages = [
         {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"},

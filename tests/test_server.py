@@ -27,9 +27,7 @@ def test_switches_use_equals_form() -> None:
     assert "--remote-debugging-port=9222" in flags
     assert "--remote-debugging-address=127.0.0.1" in flags
     assert "--user-data-dir=/tmp/p" in flags
-    assert not any(
-        item in ("--remote-debugging-port", "--user-data-dir") for item in flags
-    )
+    assert not any(item in ("--remote-debugging-port", "--user-data-dir") for item in flags)
     assert flags[-1] == "about:blank"
 
 
@@ -616,9 +614,7 @@ def test_other_group_members_alive_ps_fallback(monkeypatch: pytest.MonkeyPatch) 
     with mock.patch.object(
         subprocess,
         "run",
-        return_value=subprocess.CompletedProcess(
-            args=["ps"], returncode=0, stdout="500 Z\n"
-        ),
+        return_value=subprocess.CompletedProcess(args=["ps"], returncode=0, stdout="500 Z\n"),
     ):
         assert server._other_group_members_alive(500) is False
 

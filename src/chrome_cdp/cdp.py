@@ -455,9 +455,7 @@ class CDPClient:
                     return result if isinstance(result, dict) else {}
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise CDPTimeoutError(
-                        f"CDP command {method} timed out after {timeout:.1f}s"
-                    )
+                    raise CDPTimeoutError(f"CDP command {method} timed out after {timeout:.1f}s")
                 self._read_one(remaining)
         except CDPTimeoutError:
             self._responses.pop(msg_id, None)
@@ -502,9 +500,7 @@ class CDPClient:
                     return (result if isinstance(result, dict) else {}), None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise CDPTimeoutError(
-                        f"CDP command {method} timed out after {timeout:.1f}s"
-                    )
+                    raise CDPTimeoutError(f"CDP command {method} timed out after {timeout:.1f}s")
                 event = self._read_one(remaining)
                 if (
                     event

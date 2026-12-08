@@ -198,9 +198,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             n["ref"] for n in snap_data["nodes"] if n["role"] == "button" and "Save" in n["name"]
         )
         confirm_ref = next(
-            n["ref"]
-            for n in snap_data["nodes"]
-            if n["role"] == "button" and "Confirm" in n["name"]
+            n["ref"] for n in snap_data["nodes"] if n["role"] == "button" and "Confirm" in n["name"]
         )
 
         # Filtered snap right before fill; diff must remain minimal (no static paragraph re-added).

@@ -212,20 +212,24 @@ class State:
             if pid <= 1 and raw.get("attached") is not True:
                 return None
         port = raw.get("port")
-        if "port" in raw and (
-            not isinstance(port, int) or isinstance(port, bool) or port < 0
-        ):
+        if "port" in raw and (not isinstance(port, int) or isinstance(port, bool) or port < 0):
             return None
         started_at = raw.get("started_at")
-        if "started_at" in raw and started_at is not None and (
-            isinstance(started_at, bool) or not isinstance(started_at, (int, float))
+        if (
+            "started_at" in raw
+            and started_at is not None
+            and (isinstance(started_at, bool) or not isinstance(started_at, (int, float)))
         ):
             return None
         supervisor_pid = raw.get("supervisor_pid")
-        if "supervisor_pid" in raw and supervisor_pid is not None and (
-            not isinstance(supervisor_pid, int)
-            or isinstance(supervisor_pid, bool)
-            or supervisor_pid <= 1
+        if (
+            "supervisor_pid" in raw
+            and supervisor_pid is not None
+            and (
+                not isinstance(supervisor_pid, int)
+                or isinstance(supervisor_pid, bool)
+                or supervisor_pid <= 1
+            )
         ):
             return None
         allowed = {item.name for item in fields(cls)}

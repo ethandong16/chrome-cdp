@@ -95,8 +95,7 @@ def attach_endpoint(attach_url: str) -> tuple[str, int]:
     port = parsed.port if parsed.port is not None else 80
     if not (1 <= port <= 65535):
         raise server.ServerError(
-            f"invalid --attach port {port}: expected 1..65535 "
-            "(do not attach with --port 0)"
+            f"invalid --attach port {port}: expected 1..65535 (do not attach with --port 0)"
         )
     return host, port
 
@@ -247,9 +246,7 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
         explicit_bind=arg_bind,
         explicit_headed=headed,
         explicit_headless=explicit_headless,
-        explicit_profile=(
-            Path(arg_profile).expanduser().resolve() if arg_profile else None
-        ),
+        explicit_profile=(Path(arg_profile).expanduser().resolve() if arg_profile else None),
         explicit_chrome=arg_chrome,
         explicit_gpu=arg_gpu,
         explicit_extensions=bool(arg_exts),

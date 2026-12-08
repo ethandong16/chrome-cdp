@@ -120,9 +120,7 @@ def find_chrome(explicit: str | None = None) -> str:
         if resolved:
             return resolved
 
-    raise ServerError(
-        "no Chrome/Chromium binary found; install one or set CHROME_PATH / --chrome"
-    )
+    raise ServerError("no Chrome/Chromium binary found; install one or set CHROME_PATH / --chrome")
 
 
 def _resolve_executable(candidate: str) -> str | None:
