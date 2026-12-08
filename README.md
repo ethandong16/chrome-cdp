@@ -153,6 +153,9 @@ chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--u
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
+chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
+chrome-cdp hover --selector "#menu"
+chrome-cdp hover --xy 420,310
 chrome-cdp fill e2 "hello world" [--submit]
 chrome-cdp fill --selector "#email" "a@b.com"
 chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
@@ -163,13 +166,17 @@ chrome-cdp wait --text "Results" [--gone] [--timeout 15]
 chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
 chrome-cdp shot page.png [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]
+chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
+chrome-cdp net [--failed] [-n 50] [--wait-ms 500] # Resource timings and fetch/XHR requests
 ```
+
+`hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges resource timings with live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
 
 `open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `hover`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[
@@ -186,7 +193,7 @@ Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` 
 
 `chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
 
-- `--native`: built-in pure-Python server with 9 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`).
+- `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`).
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`).
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
@@ -217,7 +224,7 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 
 - Cold start (`--port 0`): `177.5 ms`; warm `open`: `92.0 ms`
 - 4 sequential CLI calls vs single `run` pipeline: `566.8 ms` vs `366.4 ms`
-- MCP schema size: `--native` 9 tools (`7,580` chars), `--slim` 4 tools (`4,648` chars)
+- MCP schema size: `--native` 11 tools (`15,005` chars), `--slim` 4 tools (`10,758` chars)
 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 

@@ -36,6 +36,37 @@ class _FakePage:
         self.calls.append(("click", kwargs))
         return browser.ActionResult(summary="clicked [e1]", diff='+ "done"')
 
+    def hover(self, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("hover", kwargs))
+        return browser.ActionResult(summary="hovered [e1]", diff='~ "menu"')
+
+    def console_logs(self, wait_ms: int = 500) -> list[dict[str, Any]]:
+        self.calls.append(("console", wait_ms))
+        return [
+            {
+                "level": "log" if index % 2 else "error",
+                "text": f"message {index}",
+                "source": "https://example.com/app.js",
+                "line": index + 1,
+                "timestamp": 1000.0 + index,
+            }
+            for index in range(60)
+        ]
+
+    def net_logs(self, wait_ms: int = 500, *, failed_only: bool = False) -> list[dict[str, Any]]:
+        self.calls.append(("net", wait_ms, failed_only))
+        return [
+            {
+                "method": "GET",
+                "status": 500 if index % 3 == 0 else 200,
+                "duration_ms": 12.5,
+                "type": "fetch",
+                "failed": index % 3 == 0,
+                "url": f"https://example.com/api/{index}",
+            }
+            for index in range(60)
+        ]
+
     def fill(self, value: str, **kwargs: Any) -> browser.ActionResult:
         self.calls.append(("fill", value, kwargs))
         return browser.ActionResult(summary="filled [e1]", diff=f'~ [e1] val="{value}"')
@@ -92,8 +123,10 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
 ) -> None:
     native_tools = mcp_native.tool_definitions(slim=False)
     slim_tools = mcp_native.tool_definitions(slim=True)
-    assert len(native_tools) == 9
-    assert "browser_pdf" not in {t["name"] for t in native_tools}
+    assert len(native_tools) == 11
+    native_names = {t["name"] for t in native_tools}
+    assert {"browser_console", "browser_net"} <= native_names
+    assert "browser_pdf" not in native_names
     assert len(slim_tools) == 4
     assert {t["name"] for t in slim_tools} == {
         "browser_open",
@@ -101,6 +134,11 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
         "browser_act",
         "browser_run",
     }
+    assert "browser_console" not in {t["name"] for t in slim_tools}
+    for tool in native_tools:
+        assert tool["inputSchema"]["additionalProperties"] is False
+    act_schema = next(t for t in native_tools if t["name"] == "browser_act")
+    assert "hover" in act_schema["inputSchema"]["properties"]["action"]["enum"]
     assert len(json.dumps(slim_tools)) < len(json.dumps(native_tools))
 
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
@@ -303,6 +341,7 @@ def test_invalid_jsonrpc_and_params(tmp_path: Path) -> None:
         ("browser_open", {}),
         ("browser_open", {"url": "   "}),
         ("browser_act", {"action": "press"}),
+        ("browser_act", {"action": "hover"}),
         ("browser_act", {"action": "fill", "ref": "e1"}),
         ("browser_act", {"action": "select", "ref": "e1"}),
         ("browser_act", {"action": "select", "value": "v"}),
@@ -374,8 +413,55 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     with pytest.raises(browser.BrowserError):
         srv._handle_act(page, {"action": "fill", "ref": "e1"})
 
+    srv._handle_act(page, {"action": "hover", "selector": "#menu"})
+    assert page.calls[-1][0] == "hover"
+    assert page.calls[-1][1]["selector"] == "#menu"
+
     with pytest.raises(browser.BrowserError, match="unknown browser_act action"):
         srv._handle_act(page, {"action": "bogus"})
+
+
+def test_console_and_net_tools_format_entries_and_enforce_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+
+    console = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "browser_console", "arguments": {"limit": 5, "wait_ms": 25}},
+        }
+    )
+    assert console is not None
+    console_text = console["result"]["content"][0]["text"]
+    assert "\n" not in console_text
+    entries = json.loads(console_text)
+    assert len(entries) == 5
+    assert entries[-1]["text"] == "message 59"
+    assert set(entries[-1]) == {"level", "text", "source", "line", "timestamp"}
+    assert ("console", 25) in fake.calls
+
+    console_default = srv._call_tool("browser_console", {})
+    default_entries = json.loads(console_default["content"][0]["text"])
+    assert len(default_entries) == 50
+
+    net = srv._call_tool("browser_net", {"limit": 3, "wait_ms": 10, "failed": True})
+    net_entries = json.loads(net["content"][0]["text"])
+    assert len(net_entries) == 3
+    assert net_entries[-1]["url"] == "https://example.com/api/59"
+    assert set(net_entries[-1]) == {
+        "method",
+        "status",
+        "duration_ms",
+        "type",
+        "failed",
+        "url",
+    }
+    assert ("net", 10, True) in fake.calls
 
 
 def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

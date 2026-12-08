@@ -51,7 +51,7 @@ def _step_object(
 _RUN_STEP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
-        "One action key (open, snap, click, fill, press, select, scroll, wait, "
+        "One action key (open, snap, click, hover, fill, press, select, scroll, wait, "
         "eval, text, shot) plus an optional 'save' key."
     ),
     "properties": {
@@ -103,6 +103,19 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "diff": {"type": "boolean"},
                         "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
                         "dialog_prompt": {"type": "string"},
+                    }
+                ),
+            ]
+        },
+        "hover": {
+            "oneOf": [
+                {"type": "string", "description": "Ref to hover"},
+                _step_object(
+                    {
+                        "ref": {"type": "string"},
+                        "selector": {"type": "string"},
+                        "xy": _STEP_XY_SCHEMA,
+                        "diff": {"type": "boolean"},
                     }
                 ),
             ]
@@ -280,7 +293,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_act",
         "description": (
             "Interact using real CDP mouse/keyboard input and return an incremental AX diff. "
-            "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]."
+            "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
+            "Actions are click, dblclick, rightclick, hover, fill, press, select, and scroll."
         ),
         "inputSchema": {
             "type": "object",
@@ -291,6 +305,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                         "click",
                         "dblclick",
                         "rightclick",
+                        "hover",
                         "fill",
                         "press",
                         "select",
@@ -448,7 +463,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_run",
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, fill, press, select, scroll, wait, eval, text, shot. "
+            "Steps: open, snap, click, hover, fill, press, select, scroll, wait, eval, text, shot. "
             "Attach save:'key' to collect outputs."
         ),
         "inputSchema": {
@@ -471,16 +486,71 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "browser_console",
+        "description": (
+            "Read browser diagnostics: console messages, page errors, and failed resource logs. "
+            "Returns the most recent entries as compact JSON."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "description": "Return the last N entries (default 50)",
+                },
+                "wait_ms": {
+                    "type": "integer",
+                    "description": "Collect live events for this long in ms (default 500)",
+                },
+                "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "browser_net",
+        "description": (
+            "Read browser diagnostics: resource timings and fetch/XHR request history. "
+            "Returns the most recent entries as compact JSON."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "failed": {
+                    "type": "boolean",
+                    "description": "Only failed requests (status >= 400 or network error)",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Return the last N entries (default 50)",
+                },
+                "wait_ms": {
+                    "type": "integer",
+                    "description": "Collect live events for this long in ms (default 500)",
+                },
+                "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 _SLIM_NAMES = frozenset({"browser_open", "browser_snap", "browser_act", "browser_run"})
 
 
 def tool_definitions(*, slim: bool = False) -> list[dict[str, Any]]:
-    """Return MCP tool definitions (9 in native mode, 4 in slim mode)."""
+    """Return MCP tool definitions (11 in native mode, 4 in slim mode)."""
     if slim:
         return [tool for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
     return list(_ALL_TOOLS)
+
+
+def _diagnostic_json(entries: list[dict[str, Any]], args: dict[str, Any]) -> str:
+    limit = max(0, int(args.get("limit", 50)))
+    if limit:
+        entries = entries[-limit:]
+    return json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
 
 
 def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
@@ -574,6 +644,15 @@ class NativeMCPServer:
                 stats=stats,
                 on_dialog=on_dialog,
                 dialog_prompt=dialog_prompt,
+            )
+        if action == "hover":
+            return page.hover(
+                ref=ref,
+                selector=selector,
+                xy=xy,
+                diff=diff,
+                full_snap=full,
+                stats=stats,
             )
         if action == "fill":
             if args.get("value") is None:
@@ -717,6 +796,19 @@ class NativeMCPServer:
                 res = self._handle_act(page, args)
             return _text_result(res.format_text())
 
+        if name == "browser_console":
+            with self._connect(args) as page:
+                entries = page.console_logs(wait_ms=int(args.get("wait_ms", 500)))
+            return _text_result(_diagnostic_json(entries, args))
+
+        if name == "browser_net":
+            with self._connect(args) as page:
+                entries = page.net_logs(
+                    wait_ms=int(args.get("wait_ms", 500)),
+                    failed_only=bool(args.get("failed", False)),
+                )
+            return _text_result(_diagnostic_json(entries, args))
+
         if name == "browser_text":
             with self._connect(args) as page:
                 out = page.text(
@@ -810,7 +902,7 @@ class NativeMCPServer:
             if not isinstance(raw_action, str) or not raw_action.strip():
                 return "browser_act requires 'action'"
             action = raw_action.strip()
-            if action in ("click", "dblclick", "rightclick"):
+            if action in ("click", "dblclick", "rightclick", "hover"):
                 if not self._has_target(args):
                     return f"browser_act {action} requires a target (ref, selector, or xy)"
             elif action == "fill":

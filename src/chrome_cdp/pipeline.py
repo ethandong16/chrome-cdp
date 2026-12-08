@@ -13,6 +13,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "open",
         "snap",
         "click",
+        "hover",
         "fill",
         "press",
         "select",
@@ -117,6 +118,16 @@ def _exec_action(
             diff=bool(opts.get("diff", default_diff)),
             on_dialog=opts.get("on_dialog"),
             dialog_prompt=opts.get("dialog_prompt"),
+        )
+        return res.summary, res.format_text(), res.dialog
+
+    if action == "hover":
+        opts = {"ref": payload} if isinstance(payload, str) else dict(payload)
+        res = page.hover(
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            diff=bool(opts.get("diff", default_diff)),
         )
         return res.summary, res.format_text(), res.dialog
 

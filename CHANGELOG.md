@@ -4,6 +4,15 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- `hover` page command moves a real `mouseMoved` event over a ref, CSS selector, or `--xy` point and prints the usual diff, so hover menus and tooltips can be opened before the next action.
+- `console` page command merges `console.*` calls, page exceptions, and log entries, with `-n` and `--wait-ms` limits.
+- `net` page command merges resource timings with live fetch/XHR events, with `--failed`, `-n`, and `--wait-ms` filters.
+- Native MCP server gains `browser_console` and `browser_net` diagnostics tools (11 tools total); `browser_act` accepts `hover`, and `run` pipelines accept `hover` steps.
+
+### Changed
+- CI now runs `benchmarks/local_fixtures.py --check` against deterministic local fixtures to catch snapshot or diff token-ratio regressions.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

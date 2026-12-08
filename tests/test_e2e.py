@@ -261,7 +261,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         after_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
         assert len(after_tabs) < len(before_tabs)
 
-        # 9. Native (9 tools) & slim (4 tools) zero-Node MCP stdio server.
+        # 9. Native (11 tools) & slim (4 tools) zero-Node MCP stdio server.
         run_cli("open", local_site)
         mcp_in = (
             "\n".join(
@@ -296,7 +296,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             for line in run_cli("mcp", "--native", stdin_text=mcp_in).stdout.splitlines()
             if line.strip()
         ]
-        assert len(replies[1]["result"]["tools"]) == 9
+        assert len(replies[1]["result"]["tools"]) == 11
         assert replies[2]["result"]["content"][0]["text"] == "E2E Playground"
 
         slim_in = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"

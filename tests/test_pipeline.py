@@ -34,6 +34,10 @@ class _StubPage:
         self.seen.append(("click", kw.get("selector"), kw.get("on_dialog")))
         return browser.ActionResult(summary="clicked")
 
+    def hover(self, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("hover", kw))
+        return browser.ActionResult(summary="hovered", diff='~ "menu"')
+
     def text(self, selector: str | None = None, markdown: bool = False) -> str:
         self.seen.append(("text", selector, markdown))
         return "Hello World"
@@ -150,6 +154,27 @@ def test_pipeline_forwards_render_options_and_dialog_options() -> None:
     press_seen = next(item for item in page.seen if item[0] == "press")
     assert press_seen[2]["on_dialog"] == "accept"
     assert press_seen[2]["dialog_prompt"] == "q"
+
+
+def test_pipeline_hover_dispatches_parsed_targets() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {"hover": "e4"},
+            {"hover": {"selector": "#menu", "diff": True}},
+            {"hover": {"xy": [420, 310]}},
+            {"hover": {"xy": "12,34"}},
+        ],
+    )
+    assert report["ok"] is True
+    hovers = [item[1] for item in page.seen if item[0] == "hover"]
+    assert hovers[0]["ref"] == "e4"
+    assert hovers[0]["diff"] is False
+    assert hovers[1]["selector"] == "#menu"
+    assert hovers[1]["diff"] is True
+    assert hovers[2]["xy"] == (420.0, 310.0)
+    assert hovers[3]["xy"] == (12.0, 34.0)
 
 
 def test_pipeline_marks_unhandled_dialog_as_failed_and_stops() -> None:

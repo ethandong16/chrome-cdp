@@ -98,7 +98,7 @@ const puppeteer = require("puppeteer-core");
 
 `chrome-cdp mcp` serves stdio JSON-RPC in three modes:
 
-- `--native`: built-in pure-Python server (9 tools, no Node.js required)
+- `--native`: built-in pure-Python server (11 tools, no Node.js required)
 - `--slim`: built-in pure-Python server (4 tools, smallest schema size)
 - `--devtools`: upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`
 
