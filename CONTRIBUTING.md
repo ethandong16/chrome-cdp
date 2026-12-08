@@ -70,6 +70,19 @@ Publishing to PyPI runs only when the repository variable `PYPI_PUBLISH` is set 
 
 When bumping the version, keep `version` in `pyproject.toml`, `__version__` in `src/chrome_cdp/__init__.py`, `uv.lock` (CI runs `uv sync --frozen`), `CHANGELOG.md`, and the git tag in sync.
 
+### Pinned GitHub Actions
+
+Every external action in `.github/workflows/` is pinned to a full commit SHA, with the release tag kept in a trailing comment for readability. Tags are mutable, so pinning to a SHA makes builds reproducible and protects the release jobs from a moved or compromised tag. Dependabot checks the pins weekly and opens a grouped pull request when a newer release exists; review it like any other dependency bump.
+
+To update a pin manually, resolve the tag to a commit SHA and replace both the SHA and the comment:
+
+```bash
+repo=actions/checkout
+ref=v7
+sha=$(gh api "repos/$repo/commits/$ref" --jq .sha)
+# Edit each line to: uses: $repo@$sha # $ref
+```
+
 ## Guidelines
 
 - Keep `dependencies = []` in `pyproject.toml` (Python stdlib only at runtime; no Node.js, Playwright, or Pillow runtime requirements).
