@@ -56,11 +56,12 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Install Chrome
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@v1
-      - name: Use installed Chrome
-        run: echo "CHROME_CDP_CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+      - name: Verify pre-installed Chrome
+        run: |
+          chrome_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$chrome_path"
+          echo "CHROME_CDP_CHROME=$chrome_path" >> "$GITHUB_ENV"
+          "$chrome_path" --version
       - run: uv sync --frozen
       - name: Run headless Chrome E2E tests
         env:
