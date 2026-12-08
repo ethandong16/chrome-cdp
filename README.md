@@ -221,6 +221,28 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 
+### Deterministic local fixtures (`benchmarks/local_fixtures.py`)
+
+The fixture pages under `benchmarks/fixtures/` are self-contained HTML with inline CSS and JavaScript and no external requests. The script serves them over loopback, starts an isolated Chrome instance in a temporary `CHROME_CDP_HOME`, and measures payload sizes per fixture. It clears the ref cache before every fixture so ref ids and output sizes do not depend on earlier navigations.
+
+```bash
+uv run python benchmarks/local_fixtures.py
+uv run python benchmarks/local_fixtures.py --check
+```
+
+`--rounds` (default 3) repeats the measurements and reports the median. `--json PATH` writes the aggregated result. `--check` exits nonzero when the dashboard snapshot-to-raw ratio exceeds `0.25` or the dashboard click diff exceeds 10 percent of the full snapshot. It uses those two dashboard thresholds because a single text change is a much larger fraction of the smaller shadow, frame, and canvas pages.
+
+Measured on Linux with Chrome 158.0.8127.107 using `uv run python benchmarks/local_fixtures.py` (3 rounds, median, 2026-12-09):
+
+| Fixture | Raw HTML | `open --snap --stats` | snap/raw | `snap -i` | `text --markdown` | click diff | diff/full |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dashboard | 53,670 | 7,820 | 14.6% | 2,032 | 4,269 | 108 | 1.4% |
+| shadow | 3,173 | 611 | 19.3% | 311 | 287 | 78 | 14.1% |
+| frames | 1,338 | 764 | 57.1% | 474 | 259 | 111 | 15.6% |
+| canvas | 5,803 | 642 | 11.1% | 378 | 143 | 120 | 32.9% |
+
+The fixture pages are static, so these sizes should stay stable across machines. Latency is not measured here. Use `benchmarks/compare.py` for CLI latency and the `run` pipeline comparison.
+
 ### Public websites (`benchmarks/real_sites.py`)
 
 Start the dedicated instance before running the script:
@@ -232,7 +254,7 @@ uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3
 
 The script connects to an already running instance and exits with status 2 with a startup hint if `bench-pub` is not running. It clears the instance snapshot cache between rounds so each round starts from a clean ref map, and `--json` prints the full results to stdout. Network access to the public test sites is required.
 
-Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`:
+Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`. These numbers depend on live third-party sites and can change as those sites change their markup, scripts, or network behavior:
 
 | Site | Pass | Raw AX JSON | HTML | `snap` (vs AX) | `snap -i` | Action diff | `snap` p50 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

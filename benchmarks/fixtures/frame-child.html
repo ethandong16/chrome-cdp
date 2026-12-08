@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Request Form</title>
+<style>
+  body { margin: 0; padding: 16px; font: 14px/1.5 system-ui, sans-serif; color: #1f2933; background: #fff; }
+  h2 { margin-top: 0; font-size: 15px; }
+  form { display: grid; gap: 10px; max-width: 420px; }
+  label { display: block; font-weight: 600; margin-bottom: 3px; }
+  input, select, textarea { width: 100%; padding: 5px 8px; border: 1px solid #b8c4d0; border-radius: 4px; font: inherit; box-sizing: border-box; }
+  textarea { min-height: 64px; }
+  button { padding: 6px 12px; border: 1px solid #2f6feb; border-radius: 4px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h2>Submit a deployment request</h2>
+  <p id="child-status" role="status">Child status: idle</p>
+  <form id="request-form">
+    <div>
+      <label for="child-name">Requester</label>
+      <input id="child-name" type="text" value="release-bot" autocomplete="off">
+    </div>
+    <div>
+      <label for="child-email">Contact email</label>
+      <input id="child-email" type="email" value="release@example.com">
+    </div>
+    <div>
+      <label for="child-env">Environment</label>
+      <select id="child-env">
+        <option value="staging">staging</option>
+        <option value="production">production</option>
+      </select>
+    </div>
+    <div>
+      <label for="child-notes">Notes</label>
+      <textarea id="child-notes">Promote build 2026.12.09-1.</textarea>
+    </div>
+    <div>
+      <label><input id="child-confirm" type="checkbox"> I confirm the rollout window</label>
+    </div>
+    <button id="child-submit" type="submit">Submit request</button>
+  </form>
+  <script>
+    const childStatus = document.getElementById('child-status');
+    document.getElementById('request-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      childStatus.textContent = 'Child status: request queued';
+    });
+  </script>
+</body>
+</html>

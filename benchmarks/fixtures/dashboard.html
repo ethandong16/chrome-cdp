@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Operations Console</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #1f2933; background: #f5f7fa; }
+  header { display: flex; align-items: center; gap: 24px; padding: 12px 24px; background: #16233a; color: #fff; }
+  header h1 { margin: 0; font-size: 16px; }
+  header nav a { color: #c7d2e4; margin-right: 16px; text-decoration: none; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px; }
+  section { background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; margin-bottom: 20px; }
+  section > h2 { margin: 0; padding: 12px 16px; font-size: 14px; border-bottom: 1px solid #e6ebf1; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px 16px; text-align: left; border-bottom: 1px solid #eef2f6; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #52606d; }
+  .service-name { font-weight: 600; }
+  .service-kind { display: block; font-size: 12px; color: #7b8794; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e4e7eb; }
+  .badge.running { background: #d7f0e0; color: #1f6b3a; }
+  .badge.degraded { background: #fbe4d5; color: #8a3b12; }
+  .badge.idle { background: #e4e7eb; color: #3e4c59; }
+  .dot { width: 8px; height: 8px; fill: currentColor; }
+  .row-action { display: inline-flex; align-items: center; gap: 6px; }
+  .icon { width: 14px; height: 14px; fill: currentColor; }
+  form { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 12px 16px; padding: 16px; }
+  form .wide { grid-column: 1 / -1; }
+  label { display: block; font-weight: 600; margin-bottom: 4px; }
+  input, select, textarea { width: 100%; padding: 6px 8px; border: 1px solid #b8c4d0; border-radius: 4px; font: inherit; }
+  textarea { min-height: 72px; }
+  .actions { display: flex; gap: 8px; padding: 0 16px 16px; }
+  button { padding: 6px 12px; border: 1px solid #2f6feb; border-radius: 4px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
+  button.secondary { background: #fff; color: #2f6feb; }
+  footer { padding: 16px 24px; color: #616e7c; font-size: 12px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Operations Console</h1>
+    <nav aria-label="Primary">
+      <a href="#overview">Overview</a>
+      <a href="#services">Services</a>
+      <a href="#filters">Filters</a>
+    </nav>
+  </header>
+  <main>
+    <section id="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">Cluster status</h2>
+      <p style="padding: 0 16px 12px;">Region us-east-1. 48 services registered.</p>
+      <p id="status" role="status" style="padding: 0 16px 12px;">Last action: none</p>
+    </section>
+    <section id="services" aria-labelledby="services-title">
+      <h2 id="services-title">Services</h2>
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Service</th><th>Status</th><th>Replicas</th><th>Action</th></tr>
+        </thead>
+        <tbody>
+      <tr class="service-row" data-service-id="1001" data-region="eu-central-1" data-owner-team="payments" data-created="2026-11-22">
+        <td class="id-cell"><span class="id">#1001</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1001</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">6</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1001" data-endpoint="/api/v1/services/1001/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1001</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1002" data-region="us-east-1" data-owner-team="identity" data-created="2026-11-23">
+        <td class="id-cell"><span class="id">#1002</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1002</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">7</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1002" data-endpoint="/api/v1/services/1002/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1002</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1003" data-region="us-west-2" data-owner-team="data" data-created="2026-11-24">
+        <td class="id-cell"><span class="id">#1003</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1003</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">8</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1003" data-endpoint="/api/v1/services/1003/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1003</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1004" data-region="eu-central-1" data-owner-team="platform" data-created="2026-11-25">
+        <td class="id-cell"><span class="id">#1004</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1004</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">9</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1004" data-endpoint="/api/v1/services/1004/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1004</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1005" data-region="us-east-1" data-owner-team="payments" data-created="2026-11-26">
+        <td class="id-cell"><span class="id">#1005</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1005</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">10</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1005" data-endpoint="/api/v1/services/1005/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1005</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1006" data-region="us-west-2" data-owner-team="identity" data-created="2026-11-27">
+        <td class="id-cell"><span class="id">#1006</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1006</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">11</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1006" data-endpoint="/api/v1/services/1006/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1006</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1007" data-region="eu-central-1" data-owner-team="data" data-created="2026-11-28">
+        <td class="id-cell"><span class="id">#1007</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1007</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">12</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1007" data-endpoint="/api/v1/services/1007/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1007</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1008" data-region="us-east-1" data-owner-team="platform" data-created="2026-11-01">
+        <td class="id-cell"><span class="id">#1008</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1008</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">1</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1008" data-endpoint="/api/v1/services/1008/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1008</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1009" data-region="us-west-2" data-owner-team="payments" data-created="2026-11-02">
+        <td class="id-cell"><span class="id">#1009</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1009</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">2</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1009" data-endpoint="/api/v1/services/1009/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1009</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1010" data-region="eu-central-1" data-owner-team="identity" data-created="2026-11-03">
+        <td class="id-cell"><span class="id">#1010</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1010</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">3</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1010" data-endpoint="/api/v1/services/1010/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1010</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1011" data-region="us-east-1" data-owner-team="data" data-created="2026-11-04">
+        <td class="id-cell"><span class="id">#1011</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1011</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">4</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1011" data-endpoint="/api/v1/services/1011/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1011</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1012" data-region="us-west-2" data-owner-team="platform" data-created="2026-11-05">
+        <td class="id-cell"><span class="id">#1012</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1012</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">5</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1012" data-endpoint="/api/v1/services/1012/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1012</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1013" data-region="eu-central-1" data-owner-team="payments" data-created="2026-11-06">
+        <td class="id-cell"><span class="id">#1013</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1013</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">6</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1013" data-endpoint="/api/v1/services/1013/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1013</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1014" data-region="us-east-1" data-owner-team="identity" data-created="2026-11-07">
+        <td class="id-cell"><span class="id">#1014</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1014</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">7</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1014" data-endpoint="/api/v1/services/1014/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1014</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1015" data-region="us-west-2" data-owner-team="data" data-created="2026-11-08">
+        <td class="id-cell"><span class="id">#1015</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1015</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">8</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1015" data-endpoint="/api/v1/services/1015/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1015</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1016" data-region="eu-central-1" data-owner-team="platform" data-created="2026-11-09">
+        <td class="id-cell"><span class="id">#1016</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1016</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">9</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1016" data-endpoint="/api/v1/services/1016/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1016</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1017" data-region="us-east-1" data-owner-team="payments" data-created="2026-11-10">
+        <td class="id-cell"><span class="id">#1017</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1017</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">10</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1017" data-endpoint="/api/v1/services/1017/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1017</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1018" data-region="us-west-2" data-owner-team="identity" data-created="2026-11-11">
+        <td class="id-cell"><span class="id">#1018</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1018</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">11</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1018" data-endpoint="/api/v1/services/1018/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1018</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1019" data-region="eu-central-1" data-owner-team="data" data-created="2026-11-12">
+        <td class="id-cell"><span class="id">#1019</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1019</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">12</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1019" data-endpoint="/api/v1/services/1019/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1019</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1020" data-region="us-east-1" data-owner-team="platform" data-created="2026-11-13">
+        <td class="id-cell"><span class="id">#1020</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1020</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">1</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1020" data-endpoint="/api/v1/services/1020/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1020</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1021" data-region="us-west-2" data-owner-team="payments" data-created="2026-11-14">
+        <td class="id-cell"><span class="id">#1021</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1021</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">2</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1021" data-endpoint="/api/v1/services/1021/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1021</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1022" data-region="eu-central-1" data-owner-team="identity" data-created="2026-11-15">
+        <td class="id-cell"><span class="id">#1022</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1022</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">3</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1022" data-endpoint="/api/v1/services/1022/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1022</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1023" data-region="us-east-1" data-owner-team="data" data-created="2026-11-16">
+        <td class="id-cell"><span class="id">#1023</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1023</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">4</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1023" data-endpoint="/api/v1/services/1023/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1023</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1024" data-region="us-west-2" data-owner-team="platform" data-created="2026-11-17">
+        <td class="id-cell"><span class="id">#1024</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1024</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">5</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1024" data-endpoint="/api/v1/services/1024/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1024</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1025" data-region="eu-central-1" data-owner-team="payments" data-created="2026-11-18">
+        <td class="id-cell"><span class="id">#1025</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1025</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">6</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1025" data-endpoint="/api/v1/services/1025/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1025</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1026" data-region="us-east-1" data-owner-team="identity" data-created="2026-11-19">
+        <td class="id-cell"><span class="id">#1026</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1026</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">7</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1026" data-endpoint="/api/v1/services/1026/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1026</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1027" data-region="us-west-2" data-owner-team="data" data-created="2026-11-20">
+        <td class="id-cell"><span class="id">#1027</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1027</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">8</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1027" data-endpoint="/api/v1/services/1027/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1027</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1028" data-region="eu-central-1" data-owner-team="platform" data-created="2026-11-21">
+        <td class="id-cell"><span class="id">#1028</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1028</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">9</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1028" data-endpoint="/api/v1/services/1028/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1028</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1029" data-region="us-east-1" data-owner-team="payments" data-created="2026-11-22">
+        <td class="id-cell"><span class="id">#1029</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1029</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">10</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1029" data-endpoint="/api/v1/services/1029/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1029</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1030" data-region="us-west-2" data-owner-team="identity" data-created="2026-11-23">
+        <td class="id-cell"><span class="id">#1030</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1030</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">11</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1030" data-endpoint="/api/v1/services/1030/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1030</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1031" data-region="eu-central-1" data-owner-team="data" data-created="2026-11-24">
+        <td class="id-cell"><span class="id">#1031</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1031</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">12</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1031" data-endpoint="/api/v1/services/1031/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1031</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1032" data-region="us-east-1" data-owner-team="platform" data-created="2026-11-25">
+        <td class="id-cell"><span class="id">#1032</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1032</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">1</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1032" data-endpoint="/api/v1/services/1032/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1032</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1033" data-region="us-west-2" data-owner-team="payments" data-created="2026-11-26">
+        <td class="id-cell"><span class="id">#1033</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1033</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">2</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1033" data-endpoint="/api/v1/services/1033/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1033</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1034" data-region="eu-central-1" data-owner-team="identity" data-created="2026-11-27">
+        <td class="id-cell"><span class="id">#1034</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1034</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">3</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1034" data-endpoint="/api/v1/services/1034/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1034</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1035" data-region="us-east-1" data-owner-team="data" data-created="2026-11-28">
+        <td class="id-cell"><span class="id">#1035</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1035</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">4</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1035" data-endpoint="/api/v1/services/1035/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1035</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1036" data-region="us-west-2" data-owner-team="platform" data-created="2026-11-01">
+        <td class="id-cell"><span class="id">#1036</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1036</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">5</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1036" data-endpoint="/api/v1/services/1036/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1036</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1037" data-region="eu-central-1" data-owner-team="payments" data-created="2026-11-02">
+        <td class="id-cell"><span class="id">#1037</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1037</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">6</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1037" data-endpoint="/api/v1/services/1037/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1037</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1038" data-region="us-east-1" data-owner-team="identity" data-created="2026-11-03">
+        <td class="id-cell"><span class="id">#1038</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1038</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">7</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1038" data-endpoint="/api/v1/services/1038/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1038</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1039" data-region="us-west-2" data-owner-team="data" data-created="2026-11-04">
+        <td class="id-cell"><span class="id">#1039</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1039</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">8</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1039" data-endpoint="/api/v1/services/1039/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1039</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1040" data-region="eu-central-1" data-owner-team="platform" data-created="2026-11-05">
+        <td class="id-cell"><span class="id">#1040</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1040</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">9</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1040" data-endpoint="/api/v1/services/1040/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1040</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1041" data-region="us-east-1" data-owner-team="payments" data-created="2026-11-06">
+        <td class="id-cell"><span class="id">#1041</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1041</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">10</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1041" data-endpoint="/api/v1/services/1041/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1041</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1042" data-region="us-west-2" data-owner-team="identity" data-created="2026-11-07">
+        <td class="id-cell"><span class="id">#1042</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1042</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">11</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1042" data-endpoint="/api/v1/services/1042/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1042</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1043" data-region="eu-central-1" data-owner-team="data" data-created="2026-11-08">
+        <td class="id-cell"><span class="id">#1043</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1043</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">12</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1043" data-endpoint="/api/v1/services/1043/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1043</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1044" data-region="us-east-1" data-owner-team="platform" data-created="2026-11-09">
+        <td class="id-cell"><span class="id">#1044</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1044</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">1</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1044" data-endpoint="/api/v1/services/1044/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1044</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1045" data-region="us-west-2" data-owner-team="payments" data-created="2026-11-10">
+        <td class="id-cell"><span class="id">#1045</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1045</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge degraded"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>degraded</span></td>
+        <td class="replicas-cell"><span class="replicas">2</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1045" data-endpoint="/api/v1/services/1045/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1045</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1046" data-region="eu-central-1" data-owner-team="identity" data-created="2026-11-11">
+        <td class="id-cell"><span class="id">#1046</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1046</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge idle"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>idle</span></td>
+        <td class="replicas-cell"><span class="replicas">3</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1046" data-endpoint="/api/v1/services/1046/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1046</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1047" data-region="us-east-1" data-owner-team="data" data-created="2026-11-12">
+        <td class="id-cell"><span class="id">#1047</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1047</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">4</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1047" data-endpoint="/api/v1/services/1047/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1047</span>
+          </button>
+        </td>
+      </tr>
+      <tr class="service-row" data-service-id="1048" data-region="us-west-2" data-owner-team="platform" data-created="2026-11-13">
+        <td class="id-cell"><span class="id">#1048</span></td>
+        <td class="name-cell">
+          <span class="service-name">payments-api-1048</span>
+          <span class="service-kind" aria-hidden="true">deployment</span>
+        </td>
+        <td class="status-cell"><span class="badge running"><svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="3"/></svg>running</span></td>
+        <td class="replicas-cell"><span class="replicas">5</span> pods</td>
+        <td class="action-cell">
+          <button type="button" class="row-action" data-row="1048" data-endpoint="/api/v1/services/1048/restart">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.2 9H11l3-3 3 3h-2.1A8 8 0 1 1 8 0v2z"/></svg>
+            <span class="label">Restart #1048</span>
+          </button>
+        </td>
+      </tr>
+        </tbody>
+      </table>
+    </section>
+    <section id="filters" aria-labelledby="filters-title">
+      <h2 id="filters-title">Deployment filters</h2>
+      <form id="deploy-form">
+        <div>
+          <label for="filter-name">Service name</label>
+          <input id="filter-name" name="name" type="text" value="payments-api" autocomplete="off">
+        </div>
+        <div>
+          <label for="filter-email">Owner email</label>
+          <input id="filter-email" name="email" type="email" value="ops@example.com">
+        </div>
+        <div>
+          <label for="filter-token">API token</label>
+          <input id="filter-token" name="token" type="password" value="not-a-real-token">
+        </div>
+        <div>
+          <label for="filter-region">Region</label>
+          <select id="filter-region" name="region">
+            <option value="us-east-1">us-east-1</option>
+            <option value="us-west-2">us-west-2</option>
+            <option value="eu-central-1">eu-central-1</option>
+          </select>
+        </div>
+        <div>
+          <label for="filter-notes">Rollout notes</label>
+          <textarea id="filter-notes" name="notes">Canary at 10 percent for 15 minutes.</textarea>
+        </div>
+        <div>
+          <label><input id="filter-dry-run" name="dry_run" type="checkbox" checked> Dry run</label>
+          <label><input id="filter-notify" name="notify" type="checkbox"> Notify on-call</label>
+        </div>
+        <div class="wide actions" style="padding: 0;">
+          <button type="submit">Apply filters</button>
+          <button type="reset" class="secondary">Reset</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <footer>Operations Console 2026. Data is synthetic and served from loopback.</footer>
+  <script>
+    const status = document.getElementById('status');
+    document.querySelectorAll('button[data-row]').forEach((button) => {
+      button.addEventListener('click', () => {
+        status.textContent = 'Last action: restarted ' + button.dataset.row;
+      });
+    });
+    document.getElementById('deploy-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      status.textContent = 'Last action: filters applied';
+    });
+  </script>
+</body>
+</html>

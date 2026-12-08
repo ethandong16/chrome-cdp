@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas and SVG Fixture</title>
+<style>
+  body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, sans-serif; color: #1f2933; background: #f5f7fa; }
+  h1 { margin-top: 0; }
+  .panel { background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; padding: 16px; margin-bottom: 20px; max-width: 760px; }
+  canvas, svg { display: block; width: 100%; max-width: 640px; border: 1px solid #b8c4d0; border-radius: 4px; background: #fff; }
+  .controls { display: flex; gap: 8px; margin-top: 12px; }
+  button { padding: 6px 12px; border: 1px solid #2f6feb; border-radius: 4px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>Canvas and SVG Fixture</h1>
+  <p id="canvas-status" role="status">Canvas status: initial render</p>
+  <div class="panel">
+    <canvas id="chart" width="640" height="280" aria-label="Latency chart"></canvas>
+    <div class="controls">
+      <button id="redraw" type="button">Redraw chart</button>
+      <button id="clear" type="button">Clear chart</button>
+    </div>
+  </div>
+  <div class="panel">
+    <svg id="topology" viewBox="0 0 640 280" role="img" aria-label="Service topology">
+      <defs>
+        <linearGradient id="zoneA" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#dbeafe"/>
+          <stop offset="1" stop-color="#bfdbfe"/>
+        </linearGradient>
+        <linearGradient id="zoneB" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#dcfce7"/>
+          <stop offset="1" stop-color="#bbf7d0"/>
+        </linearGradient>
+        <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+          <feDropShadow dx="2" dy="2" stdDeviation="3" flood-color="#1f2933" flood-opacity="0.25"/>
+        </filter>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="#52606d"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="640" height="280" fill="#f8fafc"/>
+      <rect x="24" y="24" width="250" height="232" rx="12" fill="url(#zoneA)" stroke="#60a5fa"/>
+      <text x="149" y="52" text-anchor="middle" font-family="system-ui" font-size="14" fill="#1e3a8a">Zone A</text>
+      <rect x="366" y="24" width="250" height="232" rx="12" fill="url(#zoneB)" stroke="#34d399"/>
+      <text x="491" y="52" text-anchor="middle" font-family="system-ui" font-size="14" fill="#065f46">Zone B</text>
+      <g filter="url(#shadow)">
+        <rect x="60" y="80" width="170" height="48" rx="6" fill="#fff" stroke="#3b82f6"/>
+        <text x="145" y="109" text-anchor="middle" font-family="system-ui" font-size="13">api-gateway</text>
+        <rect x="60" y="176" width="170" height="48" rx="6" fill="#fff" stroke="#3b82f6"/>
+        <text x="145" y="205" text-anchor="middle" font-family="system-ui" font-size="13">auth-service</text>
+        <rect x="402" y="80" width="170" height="48" rx="6" fill="#fff" stroke="#10b981"/>
+        <text x="487" y="109" text-anchor="middle" font-family="system-ui" font-size="13">payments-api</text>
+        <rect x="402" y="176" width="170" height="48" rx="6" fill="#fff" stroke="#10b981"/>
+        <text x="487" y="205" text-anchor="middle" font-family="system-ui" font-size="13">ledger-worker</text>
+      </g>
+      <path d="M230 104 C300 104 330 104 402 104" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M230 200 C300 200 330 200 402 200" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M145 128 L145 176" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M487 128 L487 176" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+      <circle cx="60" cy="52" r="6" fill="#3b82f6"/>
+      <circle cx="402" cy="52" r="6" fill="#10b981"/>
+    </svg>
+  </div>
+  <script>
+    const canvas = document.getElementById('chart');
+    const ctx = canvas.getContext('2d');
+    const status = document.getElementById('canvas-status');
+    const points = [42, 55, 48, 63, 58, 71, 66, 80, 74, 88, 82, 95];
+
+    function drawChart() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#d9e0e8';
+      ctx.lineWidth = 1;
+      for (let y = 40; y < canvas.height; y += 40) {
+        ctx.beginPath();
+        ctx.moveTo(40, y);
+        ctx.lineTo(canvas.width - 20, y);
+        ctx.stroke();
+      }
+      const stepX = (canvas.width - 80) / (points.length - 1);
+      const toY = (value) => canvas.height - 30 - (value / 100) * (canvas.height - 70);
+      ctx.beginPath();
+      points.forEach((value, index) => {
+        const x = 40 + index * stepX;
+        const y = toY(value);
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = '#2f6feb';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      points.forEach((value, index) => {
+        const x = 40 + index * stepX;
+        const y = toY(value);
+        ctx.beginPath();
+        ctx.arc(x, y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#2f6feb';
+        ctx.fill();
+      });
+      ctx.fillStyle = '#52606d';
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.fillText('p95 latency (ms)', 40, 20);
+    }
+
+    drawChart();
+    document.getElementById('redraw').addEventListener('click', () => {
+      drawChart();
+      status.textContent = 'Canvas status: chart redrawn';
+    });
+    document.getElementById('clear').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      status.textContent = 'Canvas status: chart cleared';
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shadow DOM Fixture</title>
+<style>
+  body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, sans-serif; color: #1f2933; background: #f5f7fa; }
+  h1 { margin-top: 0; }
+  .card { background: #fff; border: 1px solid #d9e0e8; border-radius: 6px; padding: 16px; margin-bottom: 20px; max-width: 640px; }
+  button { padding: 6px 12px; border: 1px solid #2f6feb; border-radius: 4px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1>Shadow DOM Fixture</h1>
+  <p id="light-status" role="status">Light DOM status: ready</p>
+  <div class="card">
+    <support-counter label="Support queue"></support-counter>
+  </div>
+  <div class="card">
+    <audit-log label="Audit log"></audit-log>
+  </div>
+  <div class="card">
+    <label for="light-note">Light DOM note</label>
+    <input id="light-note" type="text" value="visible control">
+    <button id="light-toggle" type="button">Toggle light DOM status</button>
+  </div>
+  <script>
+    class SupportCounter extends HTMLElement {
+      connectedCallback() {
+        if (this.shadowRoot) return;
+        const root = this.attachShadow({ mode: 'open' });
+        root.innerHTML = `
+          <style>
+            h2 { margin: 0 0 8px; font-size: 15px; }
+            p { margin: 0 0 8px; }
+            input { padding: 5px 8px; border: 1px solid #b8c4d0; border-radius: 4px; }
+          </style>
+          <h2>Support queue</h2>
+          <p>Open tickets: <output id="count">17</output></p>
+          <label for="owner">Queue owner</label>
+          <input id="owner" type="text" value="oncall-primary">
+          <button id="bump" type="button">Increment support count</button>
+        `;
+        const count = root.getElementById('count');
+        root.getElementById('bump').addEventListener('click', () => {
+          count.textContent = String(Number(count.textContent) + 1);
+        });
+      }
+    }
+    customElements.define('support-counter', SupportCounter);
+
+    class AuditLog extends HTMLElement {
+      connectedCallback() {
+        if (this.shadowRoot) return;
+        const root = this.attachShadow({ mode: 'open' });
+        root.innerHTML = `
+          <style>
+            h2 { margin: 0 0 8px; font-size: 15px; }
+            li { margin: 2px 0; }
+          </style>
+          <h2>Audit log</h2>
+          <ul>
+            <li>09:14 deploy payments-api-1001</li>
+            <li>09:22 rollback payments-api-1002</li>
+            <li>09:31 scale worker-queue-1003</li>
+          </ul>
+          <button id="clear" type="button">Clear audit log</button>
+        `;
+        root.getElementById('clear').addEventListener('click', () => {
+          root.querySelector('ul').replaceChildren();
+        });
+      }
+    }
+    customElements.define('audit-log', AuditLog);
+
+    const lightStatus = document.getElementById('light-status');
+    document.getElementById('light-toggle').addEventListener('click', () => {
+      lightStatus.textContent =
+        lightStatus.textContent.includes('ready')
+          ? 'Light DOM status: toggled'
+          : 'Light DOM status: ready';
+    });
+  </script>
+</body>
+</html>
