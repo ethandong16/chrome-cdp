@@ -675,3 +675,263 @@ def test_auth_ignores_benign_scheme_upgrade(tmp_path: Path) -> None:
     client: Any = _MockCDP(handler)
     page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
     assert page.auth_state(requested_url="http://example.com/app") is None
+
+
+def test_hover_dispatches_mouse_moved_and_returns_diff(tmp_path: Path) -> None:
+    mouse_events: list[dict[str, Any]] = []
+    heading = {"name": "Before"}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+            return {"result": {"value": []}}
+        if method == "Accessibility.getFullAXTree":
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "X"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": heading["name"]},
+                        "backendDOMNodeId": 10,
+                    },
+                ]
+            }
+        if method == "DOM.getContentQuads":
+            return {"quads": [[10, 20, 30, 20, 30, 40, 10, 40]]}
+        if method == "Input.dispatchMouseEvent":
+            mouse_events.append(dict(params))
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.snap(vision_hints=False)
+    heading["name"] = "After"
+
+    res = page.hover(ref="e1", wait_after=0.0, diff=True)
+    assert "hovered" in res.summary
+    assert "After" in res.diff
+    moved = [event for event in mouse_events if event.get("type") == "mouseMoved"]
+    assert moved and moved[-1]["x"] == 20.0 and moved[-1]["y"] == 30.0
+
+    xy_res = page.hover(xy=(5.0, 6.0), wait_after=0.0, diff=False)
+    assert xy_res.summary == "hovered (5,6)"
+    assert mouse_events[-1]["type"] == "mouseMoved"
+    assert (mouse_events[-1]["x"], mouse_events[-1]["y"]) == (5.0, 6.0)
+
+
+def test_console_logs_merges_replay_ring_and_exceptions(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+
+    def _emit(method: str, params: dict[str, Any]) -> None:
+        client = holder["client"]
+        for callback in list(client._listeners.get(method, [])):
+            callback({"method": method, "params": params})
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.enable":
+            _emit(
+                "Runtime.consoleAPICalled",
+                {
+                    "type": "log",
+                    "args": [{"type": "string", "value": "hello"}],
+                    "timestamp": 1_700_000_000.0,
+                    "stackTrace": {
+                        "callFrames": [{"url": "https://x.test/app.js", "lineNumber": 41}]
+                    },
+                },
+            )
+            _emit(
+                "Runtime.exceptionThrown",
+                {
+                    "timestamp": 1_700_000_001.0,
+                    "exceptionDetails": {
+                        "text": "Uncaught",
+                        "exception": {"description": "Uncaught TypeError: boom"},
+                        "url": "https://x.test/app.js",
+                        "lineNumber": 41,
+                        "columnNumber": 3,
+                    },
+                },
+            )
+        elif method == "Log.enable":
+            _emit(
+                "Log.entryAdded",
+                {
+                    "entry": {
+                        "level": "warning",
+                        "text": "deprecated API",
+                        "url": "https://x.test/app.js",
+                        "lineNumber": 9,
+                        "timestamp": 1_700_000_002_000,
+                    }
+                },
+            )
+        elif method == "Runtime.evaluate":
+            return {
+                "result": {
+                    "value": [
+                        {
+                            "level": "log",
+                            "text": "hello",
+                            "source": "https://x.test/app.js",
+                            "line": None,
+                            "timestamp": 1_700_000_000_000,
+                        },
+                        {
+                            "level": "warn",
+                            "text": "early warn",
+                            "source": "https://x.test/app.js",
+                            "line": 12,
+                            "timestamp": 1_700_000_000_500,
+                        },
+                    ]
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    logs = page.console_logs(wait_ms=0)
+
+    assert [(entry["level"], entry["text"]) for entry in logs] == [
+        ("log", "hello"),
+        ("error", "Uncaught TypeError: boom"),
+        ("warn", "deprecated API"),
+        ("warn", "early warn"),
+    ]
+    error = logs[1]
+    assert error["source"] == "https://x.test/app.js"
+    assert error["line"] == 42
+    assert logs[2]["line"] == 10
+    assert not client._listeners.get("Runtime.consoleAPICalled")
+    assert not client._listeners.get("Log.entryAdded")
+
+
+def test_net_logs_merges_sources_and_filters_failures(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+
+    def _emit(method: str, params: dict[str, Any]) -> None:
+        client = holder["client"]
+        for callback in list(client._listeners.get(method, [])):
+            callback({"method": method, "params": params})
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Network.enable":
+            _emit(
+                "Network.requestWillBeSent",
+                {
+                    "requestId": "r1",
+                    "type": "XHR",
+                    "request": {"method": "POST", "url": "https://x.test/live"},
+                },
+            )
+            _emit(
+                "Network.responseReceived",
+                {
+                    "requestId": "r1",
+                    "type": "XHR",
+                    "response": {"status": 500, "url": "https://x.test/live"},
+                },
+            )
+            _emit(
+                "Network.requestWillBeSent",
+                {
+                    "requestId": "r2",
+                    "type": "Fetch",
+                    "request": {"method": "GET", "url": "https://x.test/missing"},
+                },
+            )
+            _emit(
+                "Network.loadingFailed",
+                {
+                    "requestId": "r2",
+                    "type": "Fetch",
+                    "errorText": "net::ERR_FAILED",
+                },
+            )
+        elif method == "Runtime.evaluate":
+            return {
+                "result": {
+                    "value": {
+                        "href": "https://x.test/page",
+                        "resources": [
+                            {
+                                "name": "https://x.test/app.js",
+                                "type": "script",
+                                "duration": 12.5,
+                                "transferSize": 900,
+                            },
+                            {
+                                "name": "https://x.test/api/ok",
+                                "type": "fetch",
+                                "duration": 3.0,
+                                "transferSize": 40,
+                            },
+                        ],
+                        "requests": [
+                            {
+                                "method": "GET",
+                                "url": "/api/ok",
+                                "status": 200,
+                                "ok": True,
+                                "duration": 4.0,
+                                "failed": False,
+                                "type": "fetch",
+                            },
+                            {
+                                "method": "GET",
+                                "url": "/api/bad",
+                                "status": 503,
+                                "ok": False,
+                                "duration": 9.0,
+                                "failed": True,
+                                "type": "xhr",
+                            },
+                        ],
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    entries = page.net_logs(wait_ms=0)
+    by_url = {entry["url"]: entry for entry in entries}
+
+    ok = by_url["https://x.test/api/ok"]
+    assert ok["method"] == "GET"
+    assert ok["status"] == 200
+    assert ok["duration_ms"] == 4.0
+    assert ok["type"] == "fetch"
+    assert ok["failed"] is False
+
+    live = by_url["https://x.test/live"]
+    assert live["method"] == "POST"
+    assert live["status"] == 500
+    assert live["type"] == "xhr"
+    assert live["failed"] is True
+
+    assert by_url["https://x.test/missing"]["failed"] is True
+    assert by_url["https://x.test/app.js"]["failed"] is False
+
+    client2: Any = _MockCDP(handler)
+    holder["client"] = client2
+    page2 = browser.BrowserPage(client2, "T2", instance_dir=tmp_path)
+    failed = page2.net_logs(wait_ms=0, failed_only=True)
+    assert {entry["url"] for entry in failed} == {
+        "https://x.test/live",
+        "https://x.test/missing",
+        "https://x.test/api/bad",
+    }
+    assert not client2._listeners.get("Network.requestWillBeSent")

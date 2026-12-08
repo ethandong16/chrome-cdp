@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +122,101 @@ def cmd_click(args: argparse.Namespace) -> int:
                 dialog_prompt=args.dialog_prompt,
             )
         _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_hover(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        with _open_page(args, auto_start=False) as page:
+            res = page.hover(
+                ref=args.ref,
+                selector=args.selector,
+                xy=xy,
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def _format_console_entry(entry: dict[str, Any]) -> str:
+    level = str(entry.get("level") or "log")
+    text = str(entry.get("text") or "")
+    source = str(entry.get("source") or "")
+    location = ""
+    if source:
+        name = source
+        parsed = urllib.parse.urlsplit(source)
+        if parsed.scheme and parsed.netloc:
+            name = parsed.path.rsplit("/", 1)[-1] or parsed.netloc
+        line = entry.get("line")
+        location = f"({name}:{line})" if isinstance(line, int) else f"({name})"
+    suffix = f"  {location}" if location else ""
+    return f"[{level}] {text}{suffix}"
+
+
+def cmd_console(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            entries = page.console_logs(wait_ms=int(args.wait_ms))
+        limit = max(0, int(args.limit))
+        if limit:
+            entries = entries[-limit:]
+        if args.json:
+            print(json.dumps(entries, ensure_ascii=False, indent=2))
+        elif not entries:
+            print("(no console messages)")
+        else:
+            for entry in entries:
+                print(_format_console_entry(entry))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def _format_net_table(entries: list[dict[str, Any]]) -> str:
+    headers = ("METHOD", "STATUS", "DURATION", "TYPE", "URL")
+    rows: list[tuple[str, str, str, str, str]] = []
+    for entry in entries:
+        method = str(entry.get("method") or "-")
+        status = entry.get("status")
+        status_text = str(status) if isinstance(status, int) else "-"
+        duration = entry.get("duration_ms")
+        duration_text = f"{float(duration):.0f}ms" if isinstance(duration, (int, float)) else "-"
+        type_text = str(entry.get("type") or "-")
+        url = str(entry.get("url") or "")
+        if entry.get("failed"):
+            url = f"{url} [failed]"
+        rows.append((method, status_text, duration_text, type_text, url))
+    widths = [max(len(head), *(len(row[i]) for row in rows)) for i, head in enumerate(headers)]
+    lines = ["  ".join(head.ljust(widths[i]) for i, head in enumerate(headers)).rstrip()]
+    for row in rows:
+        lines.append("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
+    return "\n".join(lines)
+
+
+def cmd_net(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            entries = page.net_logs(
+                wait_ms=int(args.wait_ms),
+                failed_only=bool(args.failed),
+            )
+        limit = max(0, int(args.limit))
+        if limit:
+            entries = entries[-limit:]
+        if args.json:
+            print(json.dumps(entries, ensure_ascii=False, indent=2))
+        elif not entries:
+            print("(no network requests)")
+        else:
+            print(_format_net_table(entries))
         return 0
 
     return _run_guarded(_do)
@@ -399,6 +495,34 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     click_p.add_argument("--stats", action="store_true")
     click_p.add_argument("--json", action="store_true")
     click_p.set_defaults(func=cmd_click)
+
+    hover_p = sub.add_parser("hover", help="move the mouse over a ref, CSS selector, or X,Y")
+    _add_target_flags(hover_p)
+    hover_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
+    hover_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
+    hover_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    hover_p.add_argument("--no-diff", action="store_true")
+    hover_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
+    hover_p.add_argument("--stats", action="store_true")
+    hover_p.add_argument("--json", action="store_true")
+    hover_p.set_defaults(func=cmd_hover)
+
+    console_p = sub.add_parser("console", help="show console messages and page errors")
+    _add_target_flags(console_p)
+    console_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
+    console_p.add_argument(
+        "--wait-ms", type=int, default=500, help="collect live events for this long"
+    )
+    console_p.add_argument("--json", action="store_true")
+    console_p.set_defaults(func=cmd_console)
+
+    net_p = sub.add_parser("net", help="show resource timings and fetch/XHR requests")
+    _add_target_flags(net_p)
+    net_p.add_argument("--failed", action="store_true", help="only failed requests (status >= 400)")
+    net_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
+    net_p.add_argument("--wait-ms", type=int, default=500, help="collect live events for this long")
+    net_p.add_argument("--json", action="store_true")
+    net_p.set_defaults(func=cmd_net)
 
     fill_p = sub.add_parser("fill", help="clear and insert text (or --append without clearing)")
     _add_target_flags(fill_p)

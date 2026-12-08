@@ -19,6 +19,142 @@ from . import cdp, server, snapshot, state, targets
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
 _BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
 
+# Console levels reported by the Log domain that differ from Runtime.consoleAPICalled.
+_CONSOLE_LEVEL_ALIASES = {"warning": "warn", "verbose": "debug"}
+
+# Installed on every new document and into the current document by open/connect.
+# The marker makes repeated installs cheap, and the ring buffers let the CLI see
+# console output and fetch/XHR activity that happened before it attached.
+_PAGE_HOOKS_JS = r"""(() => {
+  if (window.__chrome_cdp_hooks_installed) return;
+  window.__chrome_cdp_hooks_installed = true;
+  const MAX = 500;
+  const consoleLog = (window.__chrome_cdp_console = window.__chrome_cdp_console || []);
+  const netLog = (window.__chrome_cdp_net = window.__chrome_cdp_net || []);
+  const trim = (buffer) => {
+    if (buffer.length > MAX) buffer.splice(0, buffer.length - MAX);
+  };
+  const format = (value) => {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) return value.stack || String(value);
+    try {
+      const text = JSON.stringify(value);
+      return text === undefined ? String(value) : text;
+    } catch (_) {
+      return String(value);
+    }
+  };
+  const recordConsole = (level, args, source, line) => {
+    try {
+      consoleLog.push({
+        level: level,
+        text: args.map(format).join(' '),
+        source: source || String(location.href || ''),
+        line: typeof line === 'number' ? line : null,
+        timestamp: Date.now(),
+      });
+      trim(consoleLog);
+    } catch (_) {}
+  };
+  ['log', 'info', 'warn', 'error', 'debug'].forEach((name) => {
+    const original = console[name];
+    if (typeof original !== 'function' || original.__chrome_cdp_wrapped) return;
+    const wrapped = function (...args) {
+      recordConsole(name, args, null, null);
+      return original.apply(this, args);
+    };
+    wrapped.__chrome_cdp_wrapped = true;
+    console[name] = wrapped;
+  });
+  window.addEventListener('error', (event) => {
+    recordConsole('error', [event.message || 'error'], event.filename, event.lineno);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    recordConsole('error', ['Uncaught (in promise) ' + format(event.reason)]);
+  });
+  const recordNet = (entry) => {
+    try {
+      netLog.push(entry);
+      trim(netLog);
+    } catch (_) {}
+  };
+  if (typeof window.fetch === 'function') {
+    const originalFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const started = performance.now();
+      let url = '';
+      let method = 'GET';
+      try {
+        url = typeof input === 'string' ? input : String((input && input.url) || '');
+        const requested = (init && init.method) || (input && input.method);
+        if (requested) method = String(requested).toUpperCase();
+      } catch (_) {}
+      const finish = (status, ok, failed) => {
+        recordNet({
+          method: method,
+          url: url,
+          status: status,
+          ok: ok,
+          duration: performance.now() - started,
+          failed: failed,
+          type: 'fetch',
+          timestamp: Date.now(),
+        });
+      };
+      return originalFetch.apply(this, arguments).then(
+        (response) => {
+          finish(response.status, response.ok, !response.ok);
+          return response;
+        },
+        (error) => {
+          finish(0, false, true);
+          throw error;
+        }
+      );
+    };
+  }
+  const originalOpen = XMLHttpRequest.prototype.open;
+  const originalSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__chrome_cdp_request = {
+      method: String(method || 'GET').toUpperCase(),
+      url: String(url || ''),
+    };
+    return originalOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function () {
+    const request = this.__chrome_cdp_request || {method: 'GET', url: ''};
+    const started = performance.now();
+    this.addEventListener('loadend', () => {
+      recordNet({
+        method: request.method,
+        url: request.url,
+        status: this.status,
+        ok: this.status >= 200 && this.status < 400,
+        duration: performance.now() - started,
+        failed: this.status === 0 || this.status >= 400,
+        type: 'xhr',
+        timestamp: Date.now(),
+      });
+    });
+    return originalSend.apply(this, arguments);
+  };
+})();"""
+
+_NET_LOG_JS = r"""(() => ({
+  href: String(location.href || ''),
+  resources: (performance.getEntriesByType
+    ? performance.getEntriesByType('resource') : []).map((entry) => ({
+      name: entry.name,
+      type: entry.initiatorType,
+      duration: entry.duration,
+      transferSize: entry.transferSize,
+    })),
+  requests: window.__chrome_cdp_net || [],
+}))()"""
+
+_CONSOLE_LOG_JS = "window.__chrome_cdp_console || []"
+
 _AUTH_PATH_TOKENS = frozenset(
     {
         "login",
@@ -98,6 +234,57 @@ class BrowserError(targets.TargetError):
 
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _console_level(value: Any) -> str:
+    level = str(value or "log").strip().lower()
+    return _CONSOLE_LEVEL_ALIASES.get(level, level)
+
+
+def _console_timestamp(value: Any) -> int:
+    if isinstance(value, (int, float)):
+        stamp = float(value)
+        if stamp <= 0:
+            return int(time.time() * 1000)
+        # Runtime timestamps are seconds; Log entries and ring buffers use milliseconds.
+        return int(stamp * 1000) if stamp < 1_000_000_000_000 else int(stamp)
+    return int(time.time() * 1000)
+
+
+def _format_remote_arg(arg: Any) -> str:
+    """Render a CDP ``RemoteObject`` the way ``console.log`` would show it."""
+    if not isinstance(arg, dict):
+        return str(arg)
+    if "value" in arg:
+        value = arg["value"]
+        if isinstance(value, str):
+            return value
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(value)
+    if arg.get("type") == "undefined":
+        return "undefined"
+    description = arg.get("description")
+    if isinstance(description, str):
+        return description
+    return str(arg.get("type") or "")
+
+
+def _console_entry(
+    level: Any,
+    text: Any,
+    source: Any,
+    line: Any,
+    timestamp: Any,
+) -> dict[str, Any]:
+    return {
+        "level": _console_level(level),
+        "text": str(text or ""),
+        "source": str(source or ""),
+        "line": line if isinstance(line, int) and line > 0 else None,
+        "timestamp": _console_timestamp(timestamp),
+    }
 
 
 def _debug(msg: str) -> None:
@@ -326,6 +513,7 @@ class BrowserPage:
         self._main_doc_status: int | None = None
         self._main_doc_status_url = ""
         self._main_frame_id: str | None = None
+        self._hooks_installed = False
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
         self.client.on("Network.responseReceived", self._on_network_response)
 
@@ -391,7 +579,9 @@ class BrowserPage:
         client = cdp.CDPClient.connect(ws_url, timeout=timeout)
         if instance_dir is not None and target_id:
             state.set_active_target(instance_dir, target_id)
-        return cls(client, target_id, instance_dir=instance_dir, port=port, bind=bind)
+        page = cls(client, target_id, instance_dir=instance_dir, port=port, bind=bind)
+        page._ensure_page_hooks()
+        return page
 
     def close(self) -> None:
         self.client.close()
@@ -406,6 +596,24 @@ class BrowserPage:
         if domain not in self._enabled_domains:
             self.client.send(f"{domain}.enable")
             self._enabled_domains.add(domain)
+
+    def _ensure_page_hooks(self) -> None:
+        """Install console/network ring buffers on future and current documents."""
+        if self._hooks_installed:
+            return
+        self._hooks_installed = True
+        try:
+            self.enable("Page")
+            self.client.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": _PAGE_HOOKS_JS},
+            )
+        except cdp.CDPError as exc:
+            _debug(f"addScriptToEvaluateOnNewDocument skipped: {exc}")
+        try:
+            self.eval_js(_PAGE_HOOKS_JS, await_promise=False, timeout=5.0)
+        except (BrowserError, cdp.CDPError) as exc:
+            _debug(f"page hooks injection skipped: {exc}")
 
     def _load_latest_snapshot(self) -> snapshot.Snapshot | None:
         if self.instance_dir is None:
@@ -1167,6 +1375,7 @@ class BrowserPage:
         self._main_doc_status = None
         self._main_doc_status_url = ""
         self.client.drain_events()
+        self._ensure_page_hooks()
         self._refresh_main_frame_id()
 
         inflight: set[str] = set()
@@ -1438,6 +1647,283 @@ class BrowserPage:
             stats=stats,
             dialog=dialog_event,
         )
+
+    def hover(
+        self,
+        ref: str | None = None,
+        *,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        wait_after: float = 0.1,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Move the real mouse pointer over a ref, selector, or viewport point."""
+        self.enable("Page")
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        cx, cy, _backend_id, label = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+        self.client.send(
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
+        )
+        return self._after_action(
+            f"hovered {label}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+        )
+
+    def console_logs(self, wait_ms: int = 500) -> list[dict[str, Any]]:
+        """Return console messages, page errors, and log entries seen by the page.
+
+        In current Chrome, ``Runtime.enable`` does not replay console history,
+        while ``Log.enable`` replays entries such as failed resource loads.
+        Listeners are attached before enabling so that replay is captured, and
+        the page-side ring buffer supplies ``console.*`` calls made before the
+        client attached. Overlapping entries are dropped during the merge, so
+        identical messages logged back to back collapse into one entry.
+        """
+        entries: list[dict[str, Any]] = []
+
+        def _on_console(event: dict[str, Any]) -> None:
+            params = _as_dict(event.get("params"))
+            args = params.get("args")
+            text = (
+                " ".join(_format_remote_arg(arg) for arg in args) if isinstance(args, list) else ""
+            )
+            source = ""
+            line: int | None = None
+            frames = _as_dict(params.get("stackTrace")).get("callFrames")
+            if isinstance(frames, list) and frames and isinstance(frames[0], dict):
+                frame = frames[0]
+                source = str(frame.get("url") or "")
+                raw_line = frame.get("lineNumber")
+                if isinstance(raw_line, int):
+                    line = raw_line + 1
+            entries.append(
+                _console_entry(params.get("type"), text, source, line, params.get("timestamp"))
+            )
+
+        def _on_exception(event: dict[str, Any]) -> None:
+            params = _as_dict(event.get("params"))
+            details = _as_dict(params.get("exceptionDetails"))
+            exception = _as_dict(details.get("exception"))
+            text = str(
+                exception.get("description") or details.get("text") or "JavaScript exception"
+            )
+            raw_line = details.get("lineNumber")
+            entries.append(
+                _console_entry(
+                    "error",
+                    text,
+                    details.get("url"),
+                    raw_line + 1 if isinstance(raw_line, int) else None,
+                    params.get("timestamp"),
+                )
+            )
+
+        def _on_log(event: dict[str, Any]) -> None:
+            entry = _as_dict(_as_dict(event.get("params")).get("entry"))
+            raw_line = entry.get("lineNumber")
+            entries.append(
+                _console_entry(
+                    entry.get("level"),
+                    entry.get("text"),
+                    entry.get("url"),
+                    raw_line + 1 if isinstance(raw_line, int) else None,
+                    entry.get("timestamp"),
+                )
+            )
+
+        listeners: list[tuple[str, Any]] = [
+            ("Runtime.consoleAPICalled", _on_console),
+            ("Runtime.exceptionThrown", _on_exception),
+            ("Log.entryAdded", _on_log),
+        ]
+        for method, callback in listeners:
+            self.client.on(method, callback)
+        ring: Any = []
+        try:
+            self.enable("Runtime")
+            self.enable("Log")
+            self.client.poll_events(timeout=max(0.0, wait_ms / 1000.0))
+            ring = self.eval_js(_CONSOLE_LOG_JS, await_promise=False, timeout=5.0)
+        finally:
+            for method, callback in listeners:
+                _remove_event_listener(self.client, method, callback)
+
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str, int | None]] = set()
+        for entry in entries:
+            key = (entry["level"], entry["text"], entry["source"], entry["line"])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(entry)
+
+        replayed = {(entry["level"], entry["text"]) for entry in merged}
+        if isinstance(ring, list):
+            for raw in ring:
+                if not isinstance(raw, dict):
+                    continue
+                entry = _console_entry(
+                    raw.get("level"),
+                    raw.get("text"),
+                    raw.get("source"),
+                    raw.get("line"),
+                    raw.get("timestamp"),
+                )
+                if (entry["level"], entry["text"]) in replayed:
+                    continue
+                replayed.add((entry["level"], entry["text"]))
+                merged.append(entry)
+        return merged
+
+    def net_logs(self, wait_ms: int = 500, *, failed_only: bool = False) -> list[dict[str, Any]]:
+        """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
+        live: dict[str, dict[str, Any]] = {}
+        live_order: list[str] = []
+
+        def _slot(params: dict[str, Any]) -> dict[str, Any]:
+            request_id = str(params.get("requestId") or "")
+            if request_id not in live:
+                live[request_id] = {}
+                live_order.append(request_id)
+            return live[request_id]
+
+        def _on_request(event: dict[str, Any]) -> None:
+            params = _as_dict(event.get("params"))
+            request = _as_dict(params.get("request"))
+            slot = _slot(params)
+            slot["method"] = str(request.get("method") or "")
+            slot["url"] = str(request.get("url") or "")
+            slot["type"] = str(params.get("type") or "")
+
+        def _on_response(event: dict[str, Any]) -> None:
+            params = _as_dict(event.get("params"))
+            response = _as_dict(params.get("response"))
+            slot = _slot(params)
+            status = response.get("status")
+            if isinstance(status, int):
+                slot["status"] = status
+            slot["url"] = str(response.get("url") or slot.get("url") or "")
+            slot["type"] = str(params.get("type") or slot.get("type") or "")
+
+        def _on_failed(event: dict[str, Any]) -> None:
+            params = _as_dict(event.get("params"))
+            slot = _slot(params)
+            slot["failed"] = True
+            slot["error"] = str(params.get("errorText") or "")
+
+        def _on_finished(event: dict[str, Any]) -> None:
+            _slot(_as_dict(event.get("params")))["finished"] = True
+
+        listeners: list[tuple[str, Any]] = [
+            ("Network.requestWillBeSent", _on_request),
+            ("Network.responseReceived", _on_response),
+            ("Network.loadingFailed", _on_failed),
+            ("Network.loadingFinished", _on_finished),
+        ]
+        for method, callback in listeners:
+            self.client.on(method, callback)
+        data: Any = {}
+        try:
+            self.enable("Network")
+            self.enable("Runtime")
+            self.client.poll_events(timeout=max(0.0, wait_ms / 1000.0))
+            data = self.eval_js(_NET_LOG_JS, await_promise=False, timeout=5.0)
+        finally:
+            for method, callback in listeners:
+                _remove_event_listener(self.client, method, callback)
+
+        merged: dict[str, dict[str, Any]] = {}
+        url_order: list[str] = []
+
+        def _entry(url: str) -> dict[str, Any]:
+            if url not in merged:
+                merged[url] = {
+                    "method": None,
+                    "status": None,
+                    "duration_ms": None,
+                    "type": None,
+                    "failed": False,
+                    "url": url,
+                }
+                url_order.append(url)
+            return merged[url]
+
+        payload = _as_dict(data)
+        base_url = str(payload.get("href") or "")
+
+        def _normalize_url(raw: Any) -> str:
+            url = str(raw or "")
+            if base_url and url:
+                return urllib.parse.urljoin(base_url, url)
+            return url
+
+        def _set_duration(entry: dict[str, Any], raw: Any) -> None:
+            if isinstance(raw, (int, float)):
+                entry["duration_ms"] = round(float(raw), 1)
+
+        resources = payload.get("resources")
+        if isinstance(resources, list):
+            for raw in resources:
+                if not isinstance(raw, dict):
+                    continue
+                url = _normalize_url(raw.get("name"))
+                if not url:
+                    continue
+                entry = _entry(url)
+                entry["type"] = str(raw.get("type") or entry["type"] or "resource")
+                _set_duration(entry, raw.get("duration"))
+
+        buffered = payload.get("requests")
+        if isinstance(buffered, list):
+            for raw in buffered:
+                if not isinstance(raw, dict):
+                    continue
+                url = _normalize_url(raw.get("url"))
+                if not url:
+                    continue
+                entry = _entry(url)
+                method = str(raw.get("method") or "")
+                if method:
+                    entry["method"] = method
+                status = raw.get("status")
+                if isinstance(status, int):
+                    entry["status"] = status
+                entry["type"] = str(raw.get("type") or entry["type"] or "resource")
+                _set_duration(entry, raw.get("duration"))
+                if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
+                    entry["failed"] = True
+
+        for request_id in live_order:
+            raw = live[request_id]
+            url = _normalize_url(raw.get("url"))
+            if not url:
+                continue
+            entry = _entry(url)
+            method = str(raw.get("method") or "")
+            if method:
+                entry["method"] = method
+            status = raw.get("status")
+            if isinstance(status, int):
+                entry["status"] = status
+            kind = str(raw.get("type") or "")
+            if kind:
+                entry["type"] = kind.lower()
+            if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
+                entry["failed"] = True
+
+        results = [merged[url] for url in url_order]
+        if failed_only:
+            results = [entry for entry in results if entry["failed"]]
+        return results
 
     def _ensure_input_cleared(self, backend_id: int) -> None:
         try:

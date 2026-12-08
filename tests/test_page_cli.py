@@ -24,6 +24,8 @@ class _FakePage:
         self.eval_result: Any = {"ok": True}
         self.text_result = "page text"
         self.wait_result = browser.ActionResult(summary="wait condition satisfied")
+        self.console_result: list[dict[str, Any]] = []
+        self.net_result: list[dict[str, Any]] = []
 
     def __enter__(self) -> _FakePage:
         return self
@@ -53,6 +55,18 @@ class _FakePage:
     def fill(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("fill", *args, **kwargs)
         return browser.ActionResult(summary="filled")
+
+    def hover(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("hover", *args, **kwargs)
+        return browser.ActionResult(summary="hovered")
+
+    def console_logs(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self._record("console_logs", *args, **kwargs)
+        return self.console_result
+
+    def net_logs(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self._record("net_logs", *args, **kwargs)
+        return self.net_result
 
     def press(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("press", *args, **kwargs)
@@ -325,3 +339,106 @@ def test_run_guarded_maps_errors_to_exit_code_one(
 
     assert page._run_guarded(fail) == 1
     assert capsys.readouterr().err.strip() == "error: boom"
+
+
+def test_cmd_hover_wires_target_and_flags(fake_page: _FakePage) -> None:
+    assert page.cmd_hover(_parse(["hover", "e1", "--no-diff", "--stats"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["ref"] == "e1"
+    assert kwargs["selector"] is None
+    assert kwargs["diff"] is False
+    assert kwargs["stats"] is True
+
+    assert page.cmd_hover(_parse(["hover", "--selector", "#go"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["selector"] == "#go"
+    assert kwargs["diff"] is True
+
+    assert page.cmd_hover(_parse(["hover", "--xy", "12,34"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["xy"] == (12.0, 34.0)
+
+
+def test_cmd_console_prints_lines_and_json(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_page.console_result = [
+        {
+            "level": "error",
+            "text": "Uncaught TypeError: boom",
+            "source": "https://example.test/static/app.js",
+            "line": 42,
+            "timestamp": 1,
+        },
+        {
+            "level": "log",
+            "text": "plain",
+            "source": "",
+            "line": None,
+            "timestamp": 2,
+        },
+    ]
+    assert page.cmd_console(_parse(["console"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["wait_ms"] == 500
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "[error] Uncaught TypeError: boom  (app.js:42)"
+    assert out[1] == "[log] plain"
+
+    assert page.cmd_console(_parse(["console", "--json", "-n", "1"])) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1 and payload[0]["text"] == "plain"
+
+    assert page.cmd_console(_parse(["console", "--wait-ms", "25"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["wait_ms"] == 25
+    capsys.readouterr()
+
+
+def test_cmd_console_empty_message(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert page.cmd_console(_parse(["console"])) == 0
+    assert capsys.readouterr().out.strip() == "(no console messages)"
+
+
+def test_cmd_net_table_failed_filter_and_json(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_page.net_result = [
+        {
+            "method": "GET",
+            "status": 200,
+            "duration_ms": 4.0,
+            "type": "fetch",
+            "failed": False,
+            "url": "https://example.test/api/ok",
+        },
+        {
+            "method": "POST",
+            "status": 500,
+            "duration_ms": 12.5,
+            "type": "xhr",
+            "failed": True,
+            "url": "https://example.test/api/bad",
+        },
+    ]
+    assert page.cmd_net(_parse(["net"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["failed_only"] is False
+    assert kwargs["wait_ms"] == 500
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].split() == ["METHOD", "STATUS", "DURATION", "TYPE", "URL"]
+    assert "api/ok" in out[1]
+    assert "api/bad [failed]" in out[2]
+
+    assert page.cmd_net(_parse(["net", "--failed", "--json", "-n", "1"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["failed_only"] is True
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1 and payload[0]["status"] == 500
+
+
+def test_cmd_net_empty_message(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    assert page.cmd_net(_parse(["net"])) == 0
+    assert capsys.readouterr().out.strip() == "(no network requests)"
