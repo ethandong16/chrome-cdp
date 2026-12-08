@@ -38,6 +38,7 @@ def _print_action(res: browser.ActionResult, *, as_json: bool = False) -> None:
                     "dialog": res.dialog,
                     "data": res.data,
                     "stats": res.stats,
+                    "notices": res.notices,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -86,9 +87,16 @@ def cmd_snap(args: argparse.Namespace) -> int:
                 vision_hints=not bool(args.no_vision_hints),
                 stats=bool(args.stats),
             )
+            auth = page.auth_state()
+        notice = browser.format_auth_notice(auth)
         if args.json:
-            print(json.dumps(snap_obj.to_dict(), ensure_ascii=False, indent=2))
+            payload = snap_obj.to_dict()
+            if auth is not None:
+                payload["auth"] = auth
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
+            if notice:
+                text = f"{text}\n{notice}"
             print(text)
         return 0
 

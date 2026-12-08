@@ -479,6 +479,10 @@ class NativeMCPServer:
                     include_urls=bool(args.get("urls", False)),
                     stats=bool(args.get("stats", False)),
                 )
+                auth = page.auth_state()
+            notice = browser.format_auth_notice(auth)
+            if notice:
+                text = f"{text}\n{notice}"
             return _text_result(text)
 
         if name == "browser_act":

@@ -226,6 +226,113 @@ def test_click_on_dialog_and_fill_append_focused(tmp_path: Path) -> None:
         page.fill("x", diff=False)
 
 
+def test_auth_url_hint_matches_login_and_sso_redirects() -> None:
+    assert "login" in str(browser.auth_url_hint("https://example.com/login"))
+    assert "sso" in str(browser.auth_url_hint("https://sso.example.com/cas/login"))
+    assert browser.auth_url_hint("https://example.com/app?return_to=https%3A%2F%2Fx") is not None
+    assert browser.auth_url_hint("https://example.com/oauth2/authorize?client_id=x") is not None
+    assert browser.auth_url_hint("https://example.com/about") is None
+    assert browser.auth_url_hint("https://example.com/authors") is None
+
+
+def test_open_flags_auth_required_and_formats_notice(tmp_path: Path) -> None:
+    final_url = "https://app.example.com/login"
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {"result": {"value": {"url": final_url, "title": "Sign in"}}}
+            return {
+                "result": {
+                    "value": {
+                        "password_fields": 1,
+                        "otp_fields": 0,
+                        "form_in_viewport": True,
+                        "text_length": 400,
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.open("https://app.example.com/dashboard", wait="none")
+    assert res.data["auth"]["required"] is True
+    assert res.data["auth"]["confidence"] == "high"
+    assert res.notices and res.notices[0].startswith("! auth-required")
+    assert "! auth-required" in res.format_text()
+
+
+def test_auth_detection_ignores_public_page_login_modal(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {
+                    "result": {"value": {"url": "https://example.com/", "title": "Home"}}
+                }
+            return {
+                "result": {
+                    "value": {
+                        "password_fields": 1,
+                        "otp_fields": 0,
+                        "form_in_viewport": True,
+                        "text_length": 6000,
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    assert page.auth_state(requested_url="https://example.com/") is None
+
+
+def test_auth_detection_uses_http_status_and_redirect_without_password(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {
+                    "result": {
+                        "value": {
+                            "url": "https://idp.example.com/account/choose",
+                            "title": "Choose account",
+                        }
+                    }
+                }
+            return {
+                "result": {
+                    "value": {
+                        "password_fields": 0,
+                        "otp_fields": 0,
+                        "form_in_viewport": False,
+                        "text_length": 500,
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    page._main_doc_status = 401
+    auth = page.auth_state()
+    assert auth is not None
+    assert auth["reason"] == "HTTP 401"
+
+    page._main_doc_status_url = "https://other.example.com/old"
+    assert page.auth_state() is None
+
+    page._main_doc_status = 200
+    page._main_doc_status_url = ""
+    auth = page.auth_state(requested_url="https://app.example.com/dashboard")
+    assert auth is not None
+    assert auth["confidence"] == "medium"
+    assert "redirected" in auth["reason"]
+
+
 def test_snap_stitches_child_iframe_ax_tree(tmp_path: Path) -> None:
     def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "Runtime.evaluate":

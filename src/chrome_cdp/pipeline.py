@@ -70,7 +70,16 @@ def _exec_action(
             snap_after=bool(opts.get("snap", False)),
             interactive=bool(opts.get("interactive", False)),
         )
-        return res.summary, res.diff or res.data
+        out: Any = res.diff or res.data
+        if res.notices:
+            notice_text = "\n".join(res.notices)
+            if isinstance(out, str) and out:
+                out = f"{out}\n{notice_text}"
+            elif isinstance(out, dict):
+                out = {**out, "notices": res.notices}
+            else:
+                out = notice_text
+        return res.summary, out
 
     if action == "snap":
         opts = {} if isinstance(payload, bool) else dict(payload)
@@ -82,6 +91,10 @@ def _exec_action(
             max_depth=int(opts["max_depth"]) if opts.get("max_depth") is not None else None,
             include_urls=bool(opts.get("urls", False)),
         )
+        auth_fn = getattr(page, "auth_state", None)
+        notice = browser.format_auth_notice(auth_fn() if callable(auth_fn) else None)
+        if notice:
+            snap_text = f"{snap_text}\n{notice}"
         return f"snap ({len(snap_text)} chars)", snap_text
 
     if action == "click":

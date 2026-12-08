@@ -68,6 +68,7 @@ jobs:
               "chrome_cdp/js/som_inject.js",
               "chrome_cdp/js/som_cleanup.js",
               "chrome_cdp/js/text_markdown.js",
+              "chrome_cdp/js/auth_probe.js",
           ]
           missing = [e for e in expected if e not in names]
           assert not missing, f"missing JS assets in wheel: {missing}"
