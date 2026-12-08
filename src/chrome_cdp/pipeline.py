@@ -59,7 +59,7 @@ def _exec_action(
     payload: Any,
     *,
     default_diff: bool,
-) -> tuple[str, Any]:
+) -> tuple[str, Any, dict[str, Any] | None]:
     opts: dict[str, Any]
     if action == "open":
         opts = {"url": payload} if isinstance(payload, str) else dict(payload)
@@ -69,6 +69,11 @@ def _exec_action(
             timeout=float(opts.get("timeout", 30.0)),
             snap_after=bool(opts.get("snap", False)),
             interactive=bool(opts.get("interactive", False)),
+            stats=bool(opts.get("stats", False)),
+            max_text=int(opts["max_text"]) if opts.get("max_text") is not None else 120,
+            vision_hints=bool(opts.get("vision_hints", True)),
+            on_dialog=opts.get("on_dialog"),
+            dialog_prompt=opts.get("dialog_prompt"),
         )
         out: Any = res.diff or res.data
         if res.notices:
@@ -79,7 +84,7 @@ def _exec_action(
                 out = {**out, "notices": res.notices}
             else:
                 out = notice_text
-        return res.summary, out
+        return res.summary, out, res.dialog
 
     if action == "snap":
         opts = {} if isinstance(payload, bool) else dict(payload)
@@ -89,13 +94,16 @@ def _exec_action(
             diff=bool(opts.get("diff", False)),
             selector=opts.get("selector"),
             max_depth=int(opts["max_depth"]) if opts.get("max_depth") is not None else None,
+            max_text=int(opts["max_text"]) if opts.get("max_text") is not None else 120,
             include_urls=bool(opts.get("urls", False)),
+            vision_hints=bool(opts.get("vision_hints", True)),
+            stats=bool(opts.get("stats", False)),
         )
         auth_fn = getattr(page, "auth_state", None)
         notice = browser.format_auth_notice(auth_fn() if callable(auth_fn) else None)
         if notice:
             snap_text = f"{snap_text}\n{notice}"
-        return f"snap ({len(snap_text)} chars)", snap_text
+        return f"snap ({len(snap_text)} chars)", snap_text, None
 
     if action == "click":
         opts = {"ref": payload} if isinstance(payload, str) else dict(payload)
@@ -110,7 +118,7 @@ def _exec_action(
             on_dialog=opts.get("on_dialog"),
             dialog_prompt=opts.get("dialog_prompt"),
         )
-        return res.summary, res.format_text()
+        return res.summary, res.format_text(), res.dialog
 
     if action == "fill":
         opts = dict(payload)
@@ -124,16 +132,20 @@ def _exec_action(
             delay_ms=int(raw_delay) if raw_delay is not None else 0,
             submit=bool(opts.get("submit", False)),
             diff=bool(opts.get("diff", default_diff)),
+            on_dialog=opts.get("on_dialog"),
+            dialog_prompt=opts.get("dialog_prompt"),
         )
-        return res.summary, res.diff or res.summary
+        return res.summary, res.diff or res.summary, res.dialog
 
     if action == "press":
         opts = {"key": payload} if isinstance(payload, str) else dict(payload)
         res = page.press(
             str(opts["key"]),
             diff=bool(opts.get("diff", default_diff)),
+            on_dialog=opts.get("on_dialog"),
+            dialog_prompt=opts.get("dialog_prompt"),
         )
-        return res.summary, res.diff or res.summary
+        return res.summary, res.diff or res.summary, res.dialog
 
     if action == "select":
         opts = dict(payload)
@@ -146,7 +158,7 @@ def _exec_action(
             index=int(raw_idx) if raw_idx is not None else None,
             diff=bool(opts.get("diff", default_diff)),
         )
-        return res.summary, res.diff or res.summary
+        return res.summary, res.diff or res.summary, res.dialog
 
     if action == "scroll":
         opts = {"direction": payload} if isinstance(payload, str) else dict(payload)
@@ -158,7 +170,7 @@ def _exec_action(
             xy=_xy_from_spec(opts.get("xy")),
             diff=bool(opts.get("diff", False)),
         )
-        return res.summary, res.diff or res.summary
+        return res.summary, res.diff or res.summary, res.dialog
 
     if action == "wait":
         opts = {"ms": int(payload)} if isinstance(payload, (int, float)) else dict(payload)
@@ -172,13 +184,13 @@ def _exec_action(
             gone=bool(opts.get("gone", False)),
             timeout=float(opts.get("timeout", 15.0)),
         )
-        return res.summary, True
+        return res.summary, True, None
 
     if action == "eval":
         opts = {"expr": payload} if isinstance(payload, str) else dict(payload)
         expr = str(opts.get("expr") or opts.get("expression", ""))
         val = page.eval_js(expr, await_promise=bool(opts.get("await", True)))
-        return "eval ok", val
+        return "eval ok", val, None
 
     if action == "text":
         opts = (
@@ -190,7 +202,7 @@ def _exec_action(
             selector=opts.get("selector"),
             markdown=bool(opts.get("markdown", False)),
         )
-        return f"text ({len(val)} chars)", val
+        return f"text ({len(val)} chars)", val, None
 
     if action == "shot":
         opts = {"path": payload} if isinstance(payload, str) else dict(payload)
@@ -210,7 +222,7 @@ def _exec_action(
             "bytes": len(sres.data),
             "marks": len(sres.som_marks),
         }
-        return summary, out
+        return summary, out, None
 
     supported = ", ".join(sorted(SUPPORTED_ACTIONS))
     raise browser.BrowserError(f"unknown step action {action!r} (supported: {supported})")
@@ -232,7 +244,26 @@ def run_pipeline(
         action = "?"
         try:
             action, payload, save_key = _parse_step(raw_step, idx)
-            summary, out_val = _exec_action(page, action, payload, default_diff=default_diff)
+            summary, out_val, dialog = _exec_action(
+                page, action, payload, default_diff=default_diff
+            )
+            if dialog is not None and not dialog.get("_handled"):
+                ok = False
+                dtype = dialog.get("type", "dialog")
+                dmsg = dialog.get("message", "")
+                log.append(
+                    {
+                        "step": idx,
+                        "action": action,
+                        "ok": False,
+                        "summary": summary,
+                        "dialog": dialog,
+                        "error": f"unhandled dialog ({dtype}): {dmsg!r}",
+                    }
+                )
+                if stop_on_error:
+                    break
+                continue
             if save_key is not None:
                 saved[save_key] = out_val
             entry: dict[str, Any] = {
@@ -241,10 +272,19 @@ def run_pipeline(
                 "ok": True,
                 "summary": summary,
             }
+            if dialog is not None:
+                entry["dialog"] = dialog
             if action in ("eval", "snap", "text") and save_key is None:
                 entry["output"] = out_val
             log.append(entry)
-        except (browser.BrowserError, cdp.CDPError, KeyError, TypeError, ValueError) as exc:
+        except (
+            browser.BrowserError,
+            cdp.CDPError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+        ) as exc:
             ok = False
             log.append({"step": idx, "action": action, "ok": False, "error": str(exc)})
             if stop_on_error:

@@ -11,14 +11,24 @@ from chrome_cdp import browser, pipeline
 class _StubPage:
     def __init__(self) -> None:
         self.seen: list[tuple[str, Any]] = []
+        self.dialog: dict[str, Any] | None = None
+        self.shot_error = False
 
-    def open(self, url: str, **_kw: Any) -> browser.ActionResult:
-        self.seen.append(("open", url))
+    def open(self, url: str, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("open", url, kw))
         return browser.ActionResult(summary=f"opened {url}", data={"url": url, "title": "Demo"})
 
+    def snap(self, **kw: Any) -> tuple[Any, str]:
+        self.seen.append(("snap", kw))
+        return None, "snap text"
+
     def fill(self, value: str, **kw: Any) -> browser.ActionResult:
-        self.seen.append(("fill", value, kw.get("selector")))
+        self.seen.append(("fill", value, kw.get("selector"), kw))
         return browser.ActionResult(summary="filled")
+
+    def press(self, key: str, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("press", key, kw))
+        return browser.ActionResult(summary=f"pressed {key}", dialog=self.dialog)
 
     def click(self, **kw: Any) -> browser.ActionResult:
         self.seen.append(("click", kw.get("selector"), kw.get("on_dialog")))
@@ -38,6 +48,8 @@ class _StubPage:
         return "https://example.com", "Demo"
 
     def shot(self, path: Path | None = None, **_kw: Any) -> browser.ShotResult:
+        if self.shot_error:
+            raise OSError("permission denied writing screenshot")
         return browser.ShotResult(data=b"png", fmt="png", path=path)
 
 
@@ -83,3 +95,104 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["ok"] is False
     assert "unknown step action" in continued["steps"][0]["error"]
     assert continued["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_forwards_render_options_and_dialog_options() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {
+                "open": {
+                    "url": "https://example.com",
+                    "stats": True,
+                    "max_text": 80,
+                    "vision_hints": False,
+                }
+            },
+            {
+                "snap": {
+                    "stats": True,
+                    "max_text": 60,
+                    "vision_hints": False,
+                    "all_refs": True,
+                }
+            },
+            {
+                "fill": {
+                    "selector": "#q",
+                    "value": "x",
+                    "on_dialog": "dismiss",
+                    "dialog_prompt": "p",
+                }
+            },
+            {
+                "press": {
+                    "key": "Enter",
+                    "on_dialog": "accept",
+                    "dialog_prompt": "q",
+                }
+            },
+        ],
+    )
+    assert report["ok"] is True
+    open_seen = next(item for item in page.seen if item[0] == "open")
+    assert open_seen[2]["stats"] is True
+    assert open_seen[2]["max_text"] == 80
+    assert open_seen[2]["vision_hints"] is False
+    snap_seen = next(item for item in page.seen if item[0] == "snap")
+    assert snap_seen[1]["stats"] is True
+    assert snap_seen[1]["max_text"] == 60
+    assert snap_seen[1]["vision_hints"] is False
+    fill_seen = next(item for item in page.seen if item[0] == "fill")
+    assert fill_seen[3]["on_dialog"] == "dismiss"
+    assert fill_seen[3]["dialog_prompt"] == "p"
+    press_seen = next(item for item in page.seen if item[0] == "press")
+    assert press_seen[2]["on_dialog"] == "accept"
+    assert press_seen[2]["dialog_prompt"] == "q"
+
+
+def test_pipeline_marks_unhandled_dialog_as_failed_and_stops() -> None:
+    page: Any = _StubPage()
+    page.dialog = {"type": "alert", "message": "Hi"}
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {"press": "Enter"},
+            {"text": {"selector": "h1", "save": "never"}},
+        ],
+    )
+    assert report["ok"] is False
+    assert len(report["steps"]) == 1
+    assert report["steps"][0]["ok"] is False
+    assert "unhandled dialog" in report["steps"][0]["error"]
+    assert "never" not in report["saved"]
+
+    page.dialog = None
+    resumed = pipeline.run_pipeline(
+        page,
+        [
+            {"press": "Enter"},
+            {"text": {"selector": "h1", "save": "after"}},
+        ],
+        stop_on_error=False,
+    )
+    assert resumed["ok"] is True
+    assert resumed["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_records_oserror_as_step_error() -> None:
+    page: Any = _StubPage()
+    page.shot_error = True
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {"shot": {"path": "/unwritable/page.png"}},
+            {"text": {"selector": "h1", "save": "later"}},
+        ],
+    )
+    assert report["ok"] is False
+    assert len(report["steps"]) == 1
+    assert report["steps"][0]["ok"] is False
+    assert "permission denied" in report["steps"][0]["error"]
+    assert "later" not in report["saved"]

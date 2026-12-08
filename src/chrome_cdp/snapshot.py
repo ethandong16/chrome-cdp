@@ -7,7 +7,7 @@ import importlib.resources
 import json
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +108,7 @@ LANDMARK_ROLES: frozenset[str] = frozenset(
 _WHITESPACE_RE = re.compile(r"\s+")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_INDENT_DEPTH = 6
+_MAX_HEADER_URL = 160
 
 
 def _norm_ws(text: str) -> str:
@@ -238,8 +239,8 @@ class SnapshotNode:
             parts.append(" ".join(display_states))
         return " ".join(parts)
 
-    def content_signature(self) -> tuple[str, str, str, tuple[str, ...]]:
-        return (self.role, self.name, self.value, tuple(self.states))
+    def content_signature(self) -> tuple[str, str, str, str, tuple[str, ...]]:
+        return (self.role, self.name, self.value, self.description, tuple(self.states))
 
 
 @dataclass
@@ -367,7 +368,7 @@ def make_scope(
     parts: list[str] = []
     if interactive_only:
         parts.append("interactive")
-    if all_refs:
+    elif all_refs:
         parts.append("all_refs")
     if max_depth is not None:
         parts.append(f"depth={max_depth}")
@@ -415,8 +416,13 @@ def build_snapshot_from_ax_tree(
     include_urls: bool = False,
     vision_regions: list[VisionRegion] | None = None,
     clickable_backend_ids: set[int] | None = None,
+    previous: Snapshot | None = None,
 ) -> Snapshot:
-    """Compress a raw CDP ``Accessibility.getFullAXTree`` node list into a ``Snapshot``."""
+    """Compress a raw CDP ``Accessibility.getFullAXTree`` node list into a ``Snapshot``.
+
+    When ``previous`` is supplied, refs for matching ``backendDOMNodeId`` values are
+    reused so callers can keep targeting the same elements across refreshes.
+    """
     by_id: dict[str, dict[str, Any]] = {}
     referenced_children: set[str] = set()
     for node in raw_nodes:
@@ -436,12 +442,32 @@ def build_snapshot_from_ax_tree(
     result_nodes: list[SnapshotNode] = []
     ref_counter = 0
     visited: set[str] = set()
+    previous_refs: dict[int, list[str]] = {}
+    if previous is not None:
+        for old_node in previous.nodes:
+            if old_node.ref and old_node.backend_node_id is not None:
+                previous_refs.setdefault(old_node.backend_node_id, []).append(old_node.ref)
+            if old_node.ref.startswith("e") and old_node.ref[1:].isdigit():
+                ref_counter = max(ref_counter, int(old_node.ref[1:]))
+    used_refs: set[str] = set()
 
-    def _next_ref() -> str:
+    def _next_ref(backend_id: int | None = None) -> str:
         nonlocal ref_counter
-        ref_counter += 1
-        return f"e{ref_counter}"
+        if backend_id is not None:
+            pending = previous_refs.get(backend_id)
+            while pending:
+                candidate = pending.pop(0)
+                if candidate not in used_refs:
+                    used_refs.add(candidate)
+                    return candidate
+        while True:
+            ref_counter += 1
+            candidate = f"e{ref_counter}"
+            if candidate not in used_refs:
+                used_refs.add(candidate)
+                return candidate
 
+    effective_all_refs = all_refs and not interactive_only
     clickable_set = clickable_backend_ids or set()
 
     def _walk(
@@ -516,10 +542,10 @@ def build_snapshot_from_ax_tree(
             if is_pointer_clickable:
                 result_nodes.append(
                     SnapshotNode(
-                        ref=_next_ref(),
+                        ref=_next_ref(backend_id),
                         role="clickable",
                         name=_truncate(name, max_text * 2),
-                        depth=depth,
+                        depth=0 if interactive_only else depth,
                         backend_node_id=backend_id,
                         interactive=True,
                     )
@@ -527,7 +553,7 @@ def build_snapshot_from_ax_tree(
                 return
             if interactive_only:
                 return
-            ref = _next_ref() if (all_refs and backend_id is not None) else ""
+            ref = _next_ref(backend_id) if (effective_all_refs and backend_id is not None) else ""
             result_nodes.append(
                 SnapshotNode(
                     ref=ref,
@@ -582,8 +608,8 @@ def build_snapshot_from_ax_tree(
             return
 
         normalized_role = "img" if role_lower == "image" else role_lower
-        needs_ref = is_interactive or (all_refs and backend_id is not None)
-        ref = _next_ref() if needs_ref else ""
+        needs_ref = is_interactive or (effective_all_refs and backend_id is not None)
+        ref = _next_ref(backend_id) if needs_ref else ""
 
         result_nodes.append(
             SnapshotNode(
@@ -643,7 +669,8 @@ def format_snapshot(
     lines: list[str] = []
     if include_header:
         title = _truncate(_norm_ws(snap.title), 80) if snap.title else ""
-        header = f"@ {snap.url}" if not title else f"@ {snap.url} | {title}"
+        url = _truncate(_norm_ws(snap.url), _MAX_HEADER_URL) if snap.url else ""
+        header = f"@ {url}" if not title else f"@ {url} | {title}"
         lines.append(header)
 
     if not snap.nodes:
@@ -705,6 +732,8 @@ def _describe_delta(old: SnapshotNode, new: SnapshotNode) -> str:
         changes.append(f"name:{_quote(_truncate(old.name, 40))}")
     if old.value != new.value:
         changes.append(f"val:{_quote(_truncate(old.value, 40))}")
+    if old.description != new.description:
+        changes.append(f"desc:{_quote(_truncate(new.description, 40))}")
     if old.states != new.states:
         removed_s = [s for s in old.states if s not in new.states]
         added_s = [s for s in new.states if s not in old.states]
@@ -747,6 +776,7 @@ def diff_snapshots(
     curr_keys = _node_key_list(curr.nodes)
     prev_map = dict(zip(prev_keys, prev.nodes, strict=True))
     curr_set = set(curr_keys)
+    curr_refs = {node.ref for node in curr.nodes if node.ref}
 
     removed = 0
     added = 0
@@ -755,7 +785,10 @@ def diff_snapshots(
     for key, old_node in zip(prev_keys, prev.nodes, strict=True):
         if key not in curr_set:
             removed += 1
-            lines.append(f"- {old_node.format_line(indent=False, max_text=max_text)}")
+            line_node = old_node
+            if old_node.ref and old_node.ref in curr_refs:
+                line_node = replace(old_node, ref="")
+            lines.append(f"- {line_node.format_line(indent=False, max_text=max_text)}")
 
     for key, new_node in zip(curr_keys, curr.nodes, strict=True):
         old_node_opt = prev_map.get(key)
@@ -784,7 +817,7 @@ def diff_snapshots(
         fallback_to_full
         and len(curr.nodes) > 0
         and len(diff_body) >= int(len(full_text) * 0.92)
-        and (url_changed or (added + removed) > len(curr.nodes))
+        and (url_changed or (added + removed) >= len(curr.nodes))
     ):
         text = f"@ full snapshot (page replaced)\n{full_text}"
         return DiffResult(
@@ -888,5 +921,3 @@ TEXT_MARKDOWN_JS = load_js("text_markdown.js")
 def build_som_inject_js(max_marks: int = 120) -> str:
     """Return JS that paints a temporary high-contrast Set-of-Marks overlay."""
     return f"({load_js('som_inject.js')})({int(max_marks)})"
-
-

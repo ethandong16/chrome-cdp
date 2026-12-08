@@ -143,8 +143,6 @@ def parse_key_chord(spec: str) -> tuple[str, str, int, str, int]:
     if len(main) == 1:
         upper = main.upper()
         if "A" <= upper <= "Z":
-            if main.isupper():
-                modifiers |= 8
             vk = ord(upper)
             code = f"Key{upper}"
         elif "0" <= main <= "9":
@@ -153,7 +151,12 @@ def parse_key_chord(spec: str) -> tuple[str, str, int, str, int]:
         else:
             vk = ord(main)
             code = ""
-        text = "" if (modifiers & (1 | 2 | 4)) else main
+        if modifiers & (1 | 2 | 4):
+            text = ""
+        elif "A" <= upper <= "Z" and modifiers & 8:
+            text = upper
+        else:
+            text = main
         return main, code, vk, text, modifiers
 
     return main, main, 0, "", modifiers
@@ -177,9 +180,14 @@ def auth_url_hint(url: str) -> str | None:
         if token in _AUTH_PATH_TOKENS:
             joined = "/".join(segments[max(0, index - 1) : index + 1])
             return f"auth path /{joined}"
-    query = parsed.query.lower()
+    try:
+        query_keys = {
+            key.lower() for key in urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        }
+    except ValueError:
+        query_keys = set()
     for key in _AUTH_QUERY_KEYS:
-        if f"{key}=" in query:
+        if key in query_keys:
             return f"redirect parameter {key}"
     return None
 
@@ -193,6 +201,44 @@ def _same_url(left: str, right: str) -> bool:
         )
 
     return _normalize(left) == _normalize(right)
+
+
+def _is_benign_redirect(requested: str, final: str) -> bool:
+    """Return True for an http->https upgrade at the same canonical location."""
+    try:
+        old = urllib.parse.urlsplit(requested)
+        new = urllib.parse.urlsplit(final)
+    except ValueError:
+        return False
+    if old.scheme != "http" or new.scheme != "https":
+        return False
+    if old.netloc.lower() != new.netloc.lower():
+        return False
+    old_path = old.path.rstrip("/") or "/"
+    new_path = new.path.rstrip("/") or "/"
+    return old_path == new_path and old.query == new.query
+
+
+def _remove_event_listener(client: Any, method: str, callback: Any) -> None:
+    """Detach a callback, supporting clients with or without an explicit ``off`` API."""
+    off = getattr(client, "off", None)
+    if callable(off):
+        off(method, callback)
+        return
+    remove = getattr(client, "remove_listener", None)
+    if callable(remove):
+        remove(method, callback)
+        return
+    listeners = getattr(client, "_listeners", None)
+    if not isinstance(listeners, dict):
+        return
+    entries = listeners.get(method)
+    if not isinstance(entries, list):
+        return
+    with contextlib.suppress(ValueError):
+        entries.remove(callback)
+    if not entries:
+        listeners.pop(method, None)
 
 
 def format_auth_notice(auth: dict[str, Any] | None) -> str:
@@ -279,6 +325,7 @@ class BrowserPage:
         self._last_dialog: dict[str, Any] | None = None
         self._main_doc_status: int | None = None
         self._main_doc_status_url = ""
+        self._main_frame_id: str | None = None
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
         self.client.on("Network.responseReceived", self._on_network_response)
 
@@ -290,11 +337,26 @@ class BrowserPage:
         params = _as_dict(event.get("params"))
         if params.get("type") != "Document":
             return
+        frame_id = params.get("frameId")
+        if self._main_frame_id and isinstance(frame_id, str) and frame_id != self._main_frame_id:
+            return
         response = _as_dict(params.get("response"))
         status = response.get("status")
         if isinstance(status, int):
             self._main_doc_status = status
             self._main_doc_status_url = str(response.get("url", ""))
+
+    def _refresh_main_frame_id(self) -> None:
+        try:
+            self.enable("Page")
+            tree = self.client.send("Page.getFrameTree")
+        except cdp.CDPError as exc:
+            _debug(f"Page.getFrameTree unavailable: {exc}")
+            return
+        frame = _as_dict(_as_dict(tree.get("frameTree")).get("frame"))
+        frame_id = frame.get("id")
+        if isinstance(frame_id, str) and frame_id:
+            self._main_frame_id = frame_id
 
     @classmethod
     def connect(
@@ -428,7 +490,11 @@ class BrowserPage:
     ) -> dict[str, Any] | None:
         """Decide whether the current page is an authentication gate."""
         hint = auth_url_hint(url)
-        redirected = bool(requested_url) and not _same_url(str(requested_url), url)
+        redirected = (
+            bool(requested_url)
+            and not _same_url(str(requested_url), url)
+            and not _is_benign_redirect(str(requested_url), url)
+        )
         signals = self._probe_auth_form()
         password_fields = int(signals.get("password_fields") or 0)
         otp_fields = int(signals.get("otp_fields") or 0)
@@ -448,9 +514,7 @@ class BrowserPage:
         if status_for_url in (401, 403):
             confidence = "high"
             reason = f"HTTP {status_for_url}"
-        elif password_fields and (
-            hint or redirected or (form_in_viewport and text_length < 5000)
-        ):
+        elif password_fields and (hint or redirected or (form_in_viewport and text_length < 5000)):
             confidence = "high" if (hint or redirected or otp_fields) else "medium"
             reason = "visible password form"
             if hint:
@@ -753,6 +817,7 @@ class BrowserPage:
             include_urls=include_urls,
             vision_regions=regions,
             clickable_backend_ids=pointer_ids,
+            previous=latest,
         )
         curr.scope = scope
         self._preserve_som_marks(curr, latest)
@@ -806,6 +871,7 @@ class BrowserPage:
                 url=url,
                 title=title,
                 clickable_backend_ids=pointer_ids,
+                previous=latest if latest is not None else baseline,
             )
             self._preserve_som_marks(curr, latest if latest is not None else baseline)
             self._save_snapshot(curr)
@@ -882,6 +948,110 @@ class BrowserPage:
         finally:
             self._release_object(object_id)
         raise BrowserError("element has zero size or is not visible on the page")
+
+    def _validate_hit_target(self, backend_id: int) -> None:
+        """Reject targets that are outside the viewport or covered by another element."""
+        try:
+            resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        except cdp.CDPError as exc:
+            _debug(f"DOM.resolveNode while validating target failed: {exc}")
+            return
+        object_id = _as_dict(resolved.get("object")).get("objectId")
+        if not object_id:
+            return
+        try:
+            call = self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  const el = this.nodeType === 3 ? this.parentElement : this;"
+                        "  if (!el || !el.getBoundingClientRect) {"
+                        "    return {ok:false, kind:'invalid',"
+                        "      reason:'target is not a DOM element'};"
+                        "  }"
+                        "  const r = el.getBoundingClientRect();"
+                        "  if (r.width <= 0 || r.height <= 0) {"
+                        "    return {ok:false, kind:'zero-size',"
+                        "      reason:'target has zero size'};"
+                        "  }"
+                        "  const x = r.left + r.width / 2;"
+                        "  const y = r.top + r.height / 2;"
+                        "  const vw = window.innerWidth || 0;"
+                        "  const vh = window.innerHeight || 0;"
+                        "  if (!vw || !vh || x < 0 || y < 0 || x >= vw || y >= vh) {"
+                        "    return {ok:false, kind:'off-viewport', x: x, y: y,"
+                        "      viewport: {width: vw, height: vh},"
+                        "      reason:'target center is outside the viewport'};"
+                        "  }"
+                        "  const deepHit = (root) => {"
+                        "    const hit = root ? root.elementFromPoint(x, y) : null;"
+                        "    if (hit && hit.shadowRoot) {"
+                        "      const inner = deepHit(hit.shadowRoot);"
+                        "      if (inner) return inner;"
+                        "    }"
+                        "    return hit;"
+                        "  };"
+                        "  const hit = deepHit(document);"
+                        "  if (!hit) {"
+                        "    return {ok:false, kind:'not-hit-testable', x: x, y: y,"
+                        "      reason:'no element at the target point'};"
+                        "  }"
+                        "  const within = (node, ancestor) => {"
+                        "    let n = node;"
+                        "    while (n) {"
+                        "      if (n === ancestor) return true;"
+                        "      n = n.parentNode || (n.getRootNode ? n.getRootNode().host : null);"
+                        "    }"
+                        "    return false;"
+                        "  };"
+                        "  if (!within(hit, el) && !within(el, hit)) {"
+                        "    const tag = (hit.tagName || '').toLowerCase();"
+                        "    const id = hit.id ? '#' + hit.id : '';"
+                        "    const clsText = typeof hit.className === 'string'"
+                        "      ? hit.className.trim() : '';"
+                        "    const cls = clsText ? '.' + clsText.replaceAll(' ', '.') : '';"
+                        "    const occluder = tag + id + cls;"
+                        "    return {ok:false, kind:'occluded', x: x, y: y,"
+                        "      occluder: occluder,"
+                        "      reason:'target is covered by ' + occluder};"
+                        "  }"
+                        "  return {ok:true, x: x, y: y};"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+                timeout=5.0,
+            )
+        except cdp.CDPError as exc:
+            _debug(f"hit-test validation skipped for node {backend_id}: {exc}")
+            return
+        finally:
+            self._release_object(object_id)
+
+        outcome = _as_dict(call.get("result")).get("value")
+        if not isinstance(outcome, dict) or outcome.get("ok") is not False:
+            return
+        kind = str(outcome.get("kind") or "")
+        if kind == "off-viewport":
+            viewport = _as_dict(outcome.get("viewport"))
+            vw = float(viewport.get("width") or 0)
+            vh = float(viewport.get("height") or 0)
+            x = float(outcome.get("x") or 0)
+            y = float(outcome.get("y") or 0)
+            raise BrowserError(
+                f"target is outside the viewport (center {x:.0f},{y:.0f}; "
+                f"viewport {vw:.0f}x{vh:.0f}); scroll it into view and retry"
+            )
+        if kind == "occluded":
+            occluder = str(outcome.get("occluder") or "another element")
+            raise BrowserError(
+                f"target is occluded by {occluder}; dismiss the overlay or scroll it into "
+                "view and retry"
+            )
+        if kind == "zero-size":
+            raise BrowserError("target has zero size or is not visible on the page")
 
     def _resolve_target_point(
         self,
@@ -983,6 +1153,10 @@ class BrowserPage:
         snap_after: bool = False,
         interactive: bool = False,
         stats: bool = False,
+        max_text: int = 120,
+        vision_hints: bool = True,
+        on_dialog: str | None = None,
+        dialog_prompt: str | None = None,
     ) -> ActionResult:
         """Navigate to ``url`` and wait according to ``wait`` strategy."""
         target_url = targets.normalize_url(url)
@@ -993,6 +1167,7 @@ class BrowserPage:
         self._main_doc_status = None
         self._main_doc_status_url = ""
         self.client.drain_events()
+        self._refresh_main_frame_id()
 
         inflight: set[str] = set()
         last_net_change = time.monotonic()
@@ -1010,33 +1185,102 @@ class BrowserPage:
                 inflight.discard(req_id)
                 last_net_change = time.monotonic()
 
-        if wait == "networkidle":
+        track_network = wait == "networkidle"
+        if track_network:
             self.client.on("*", _track_net)
 
-        nav = self.client.send("Page.navigate", {"url": target_url}, timeout=timeout)
-        error_text = nav.get("errorText")
-        if error_text:
-            raise BrowserError(f"navigation to {target_url} failed: {error_text}")
-
+        dialog_event: dict[str, Any] | None = None
         timed_out = False
-        is_same_doc = "loaderId" not in nav and target_url != "about:blank"
-        if not is_same_doc and wait != "none":
-            deadline = time.monotonic() + timeout
-            target_event = (
-                "Page.domContentEventFired" if wait == "domcontentloaded" else "Page.loadEventFired"
-            )
+        nav: dict[str, Any] | None = None
+        nav_event: dict[str, Any] | None = None
+        try:
             try:
-                self.client.wait_for_event(
-                    target_event,
-                    timeout=max(0.1, deadline - time.monotonic()),
+                nav, nav_event = self.client.send_or_event(
+                    "Page.navigate",
+                    {"url": target_url},
+                    interrupt_events=set(_DIALOG_EVENTS),
+                    timeout=timeout,
                 )
             except cdp.CDPTimeoutError:
                 timed_out = True
-            if wait == "networkidle" and not timed_out:
+
+            if nav_event is not None:
+                dialog_event = self._maybe_handle_dialog(
+                    _as_dict(nav_event.get("params")),
+                    on_dialog or "accept",
+                    dialog_prompt,
+                )
+            if nav is not None:
+                error_text = nav.get("errorText")
+                if error_text:
+                    raise BrowserError(f"navigation to {target_url} failed: {error_text}")
+
+            is_same_doc = (
+                nav is not None
+                and nav_event is None
+                and "loaderId" not in nav
+                and target_url != "about:blank"
+            )
+            if not is_same_doc and wait != "none" and not timed_out:
+                deadline = time.monotonic() + timeout
+                target_event = (
+                    "Page.domContentEventFired"
+                    if wait == "domcontentloaded"
+                    else "Page.loadEventFired"
+                )
                 while time.monotonic() < deadline:
-                    self.client.poll_events(timeout=0.1)
-                    if not inflight and (time.monotonic() - last_net_change) >= 0.4:
+                    pending = self._last_dialog
+                    if pending is not None:
+                        self._last_dialog = None
+                        handled = self._maybe_handle_dialog(
+                            pending,
+                            on_dialog or "accept",
+                            dialog_prompt,
+                        )
+                        if handled is not None:
+                            dialog_event = handled
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
                         break
+                    try:
+                        self.client.wait_for_event(
+                            target_event,
+                            timeout=min(0.25, remaining),
+                        )
+                        break
+                    except cdp.CDPTimeoutError:
+                        continue
+
+                if wait == "networkidle" and not timed_out:
+                    while time.monotonic() < deadline:
+                        self.client.poll_events(timeout=0.1)
+                        pending = self._last_dialog
+                        if pending is not None:
+                            self._last_dialog = None
+                            handled = self._maybe_handle_dialog(
+                                pending,
+                                on_dialog or "accept",
+                                dialog_prompt,
+                            )
+                            if handled is not None:
+                                dialog_event = handled
+                        if not inflight and (time.monotonic() - last_net_change) >= 0.4:
+                            break
+        finally:
+            if track_network:
+                _remove_event_listener(self.client, "*", _track_net)
+
+        pending = self._last_dialog
+        if pending is not None:
+            self._last_dialog = None
+            handled = self._maybe_handle_dialog(
+                pending,
+                on_dialog or "accept",
+                dialog_prompt,
+            )
+            if handled is not None:
+                dialog_event = handled
 
         final_url, title = self.page_info()
         summary = f"opened {final_url or target_url}"
@@ -1055,15 +1299,38 @@ class BrowserPage:
         data: dict[str, Any] = {"url": final_url, "title": title}
         if auth is not None:
             data["auth"] = auth
+        if dialog_event is not None:
+            data["dialog"] = dialog_event
         if snap_after:
-            snap_obj, snap_text = self.snap(interactive=interactive, stats=stats)
+            snap_obj, snap_text = self.snap(
+                interactive=interactive,
+                stats=stats,
+                max_text=max_text,
+                vision_hints=vision_hints,
+            )
             if not snap_obj.nodes and target_url.startswith(("http://", "https://")):
                 settle_deadline = time.monotonic() + min(1.5, max(0.2, timeout))
                 while time.monotonic() < settle_deadline and not snap_obj.nodes:
                     time.sleep(0.15)
-                    snap_obj, snap_text = self.snap(interactive=interactive, stats=stats)
-            return ActionResult(summary=summary, diff=snap_text, data=data, notices=notices)
-        return ActionResult(summary=summary, data=data, notices=notices)
+                    snap_obj, snap_text = self.snap(
+                        interactive=interactive,
+                        stats=stats,
+                        max_text=max_text,
+                        vision_hints=vision_hints,
+                    )
+            return ActionResult(
+                summary=summary,
+                diff=snap_text,
+                dialog=dialog_event,
+                data=data,
+                notices=notices,
+            )
+        return ActionResult(
+            summary=summary,
+            dialog=dialog_event,
+            data=data,
+            notices=notices,
+        )
 
     def click(
         self,
@@ -1104,6 +1371,9 @@ class BrowserPage:
                 wait_after=wait_after,
                 stats=stats,
             )
+
+        if backend_id is not None:
+            self._validate_hit_target(backend_id)
 
         mask = _BUTTON_MASKS[button]
         self.client.send(
@@ -1193,6 +1463,7 @@ class BrowserPage:
                         "      if (desc && desc.set) desc.set.call(this, '');"
                         "      else this.value = '';"
                         "      this.dispatchEvent(new Event('input', {bubbles:true}));"
+                        "      this.dispatchEvent(new Event('change', {bubbles:true}));"
                         "    }"
                         "  }"
                         "}"
@@ -1260,6 +1531,8 @@ class BrowserPage:
         diff: bool = True,
         full_snap: bool = False,
         stats: bool = False,
+        on_dialog: str | None = None,
+        dialog_prompt: str | None = None,
     ) -> ActionResult:
         """Focus an input (if given), optionally clear it, and insert ``value``.
 
@@ -1277,6 +1550,8 @@ class BrowserPage:
             cx, cy, backend_id, label = self._resolve_target_point(
                 ref=ref, selector=selector, xy=xy
             )
+            if backend_id is not None:
+                self._validate_hit_target(backend_id)
             self.client.send(
                 "Input.dispatchMouseEvent",
                 {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
@@ -1315,8 +1590,8 @@ class BrowserPage:
             )
 
         if not append:
-            self._dispatch_key_chord("Control+a")
-            self._dispatch_key_chord("Meta+a")
+            select_all = "Meta+a" if sys.platform == "darwin" else "Control+a"
+            self._dispatch_key_chord(select_all)
             self._dispatch_key_chord("Backspace")
             if backend_id is not None:
                 self._ensure_input_cleared(backend_id)
@@ -1331,9 +1606,23 @@ class BrowserPage:
                 self.client.send("Input.insertText", {"text": value})
 
         dialog_event = self._dispatch_key_chord("Enter") if submit else None
+        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
         verb = "typed into" if append and not has_target else "filled"
+        summary = f"{verb} {label}"
+        if dialog_event is not None and dialog_event.get("_handled"):
+            res = self._after_action(
+                summary,
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                full_snap=full_snap,
+                wait_after=wait_after,
+                stats=stats,
+            )
+            res.dialog = dialog_event
+            return res
         return self._after_action(
-            f"{verb} {label}",
+            summary,
             baseline=baseline,
             latest=latest,
             diff=diff,
@@ -1351,6 +1640,8 @@ class BrowserPage:
         diff: bool = True,
         full_snap: bool = False,
         stats: bool = False,
+        on_dialog: str | None = None,
+        dialog_prompt: str | None = None,
     ) -> ActionResult:
         """Press a key or chord such as ``Enter``, ``Escape``, ``Control+a``."""
         self.enable("Page")
@@ -1358,8 +1649,22 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         dialog_event = self._dispatch_key_chord(key)
+        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
+        summary = f"pressed {key}"
+        if dialog_event is not None and dialog_event.get("_handled"):
+            res = self._after_action(
+                summary,
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                full_snap=full_snap,
+                wait_after=wait_after,
+                stats=stats,
+            )
+            res.dialog = dialog_event
+            return res
         return self._after_action(
-            f"pressed {key}",
+            summary,
             baseline=baseline,
             latest=latest,
             diff=diff,
@@ -1589,10 +1894,19 @@ class BrowserPage:
                 raise BrowserError(f"element not found for selector: {selector!r}")
             return str(out or "")
         if selector:
+            parts = [part.strip() for part in selector.split(">>>") if part.strip()]
+            if not parts:
+                raise BrowserError(f"empty selector: {selector!r}")
             out = self.eval_js(
-                "((s) => { const el = document.querySelector(s); "
-                "return el ? (el.innerText || el.textContent || '').trim() : null; "
-                f"}})({json.dumps(selector)})",
+                "((parts) => {"
+                "  let root = document, el = null;"
+                "  for (let i = 0; i < parts.length; i++) {"
+                "    el = root ? root.querySelector(parts[i]) : null;"
+                "    if (!el) return null;"
+                "    if (i < parts.length - 1) root = el.shadowRoot || null;"
+                "  }"
+                "  return el ? (el.innerText || el.textContent || '').trim() : null;"
+                f"}})({json.dumps(parts)})",
                 await_promise=False,
             )
             if out is None:
@@ -1701,7 +2015,7 @@ class BrowserPage:
             raise BrowserError("Chrome returned empty screenshot payload")
         raw_bytes = base64.b64decode(encoded)
 
-        if som and marks:
+        if som:
             cached = self._load_latest_snapshot()
             url, title = self.page_info()
             if cached is None or cached.url != url:

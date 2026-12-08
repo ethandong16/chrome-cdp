@@ -309,3 +309,131 @@ def test_pointer_cursor_non_aria_nodes_get_clickable_refs() -> None:
         clickable_backend_ids={501, 503, 505},
     )
     assert any(n.role == "clickable" and n.name == "待办任务" and n.ref for n in inter.nodes)
+
+
+def test_refs_are_stable_for_matching_backend_nodes() -> None:
+    previous = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1", role="button", name="Gone", backend_node_id=10, interactive=True
+            ),
+            snapshot.SnapshotNode(
+                ref="e4", role="button", name="Keep", backend_node_id=20, interactive=True
+            ),
+        ],
+    )
+    raw = [
+        _ax("1", "RootWebArea", "Demo", children=["2", "3"]),
+        _ax("2", "button", "Keep", backend_id=20),
+        _ax("3", "button", "New", backend_id=30),
+    ]
+    curr = snapshot.build_snapshot_from_ax_tree(raw, previous=previous)
+    by_backend = {node.backend_node_id: node.ref for node in curr.nodes if node.ref}
+    assert by_backend == {20: "e4", 30: "e5"}
+
+
+def test_diff_includes_description_and_avoids_colliding_removed_refs() -> None:
+    prev = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="button",
+                name="Go",
+                description="old hint",
+                backend_node_id=10,
+                interactive=True,
+            )
+        ],
+    )
+    curr = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="button",
+                name="Go",
+                description="new hint",
+                backend_node_id=10,
+                interactive=True,
+            )
+        ],
+    )
+    diff = snapshot.diff_snapshots(prev, curr, fallback_to_full=False)
+    assert 'desc:"new hint"' in diff.text
+
+    replaced = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="button",
+                name="New",
+                backend_node_id=20,
+                interactive=True,
+            )
+        ],
+    )
+    replaced_diff = snapshot.diff_snapshots(prev, replaced, fallback_to_full=False)
+    removed_lines = [line for line in replaced_diff.text.splitlines() if line.startswith("- ")]
+    assert removed_lines and "[e1]" not in removed_lines[0]
+
+
+def test_diff_falls_back_when_same_url_replaces_every_node() -> None:
+    prev = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1", role="button", name="Old one", backend_node_id=1, interactive=True
+            ),
+            snapshot.SnapshotNode(
+                ref="e2", role="button", name="Old two", backend_node_id=2, interactive=True
+            ),
+        ],
+    )
+    curr = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e3", role="button", name="Brand new", backend_node_id=3, interactive=True
+            )
+        ],
+    )
+    diff = snapshot.diff_snapshots(prev, curr)
+    assert diff.full_fallback is True
+    assert "@ full snapshot (page replaced)" in diff.text
+
+
+def test_interactive_scope_wins_over_all_refs_and_keeps_flat_indentation() -> None:
+    assert snapshot.make_scope(interactive_only=True, all_refs=True) == "filtered:interactive"
+    raw = [
+        _ax("1", "RootWebArea", "SPA", children=["2", "3"]),
+        _ax("2", "generic", children=["4"]),
+        _ax("3", "StaticText", "Click me", backend_id=501),
+        _ax("4", "button", "Save", backend_id=502),
+    ]
+    snap = snapshot.build_snapshot_from_ax_tree(
+        raw,
+        interactive_only=True,
+        all_refs=True,
+        clickable_backend_ids={501},
+    )
+    clickable = next(node for node in snap.nodes if node.role == "clickable")
+    assert clickable.ref and clickable.depth == 0
+    assert all(node.depth == 0 for node in snap.nodes)
+
+
+def test_format_snapshot_truncates_long_urls() -> None:
+    long_url = "data:text/html," + "a" * 500
+    snap = snapshot.Snapshot(url=long_url, title="", nodes=[])
+    header = snapshot.format_snapshot(snap).splitlines()[0]
+    assert long_url not in header
+    assert header.endswith("…")
+    assert len(header) < 200

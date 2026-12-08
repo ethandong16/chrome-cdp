@@ -269,9 +269,7 @@ def test_auth_detection_ignores_public_page_login_modal(tmp_path: Path) -> None:
         if method == "Runtime.evaluate":
             expr = params.get("expression", "")
             if "location.href" in expr:
-                return {
-                    "result": {"value": {"url": "https://example.com/", "title": "Home"}}
-                }
+                return {"result": {"value": {"url": "https://example.com/", "title": "Home"}}}
             return {
                 "result": {
                     "value": {
@@ -434,3 +432,246 @@ def test_open_snap_settles_empty_csr_page(tmp_path: Path) -> None:
     res = page.open("https://spa.local/", snap_after=True, timeout=2.0)
     assert ax_calls["n"] >= 2
     assert "Hydrated" in res.diff
+
+
+def test_parse_key_chord_does_not_infer_shift_from_uppercase() -> None:
+    assert browser.parse_key_chord("Control+A") == ("A", "KeyA", 65, "", 2)
+    assert browser.parse_key_chord("Shift+a") == ("a", "KeyA", 65, "A", 8)
+    assert browser.parse_key_chord("A") == ("A", "KeyA", 65, "A", 0)
+    assert browser.parse_key_chord("Shift+A") == ("A", "KeyA", 65, "A", 8)
+
+
+def test_auth_query_keys_match_exactly() -> None:
+    assert browser.auth_url_hint("https://example.com/?return_to=%2Fapp") is not None
+    assert browser.auth_url_hint("https://example.com/?notreturn_to=%2Fapp") is None
+    assert browser.auth_url_hint("https://example.com/?redirect_uri=%2Fapp") is not None
+    assert browser.auth_url_hint("https://example.com/?xredirect_uri=%2Fapp") is None
+
+
+def test_open_removes_networkidle_listener(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.navigate":
+            return {"loaderId": "L1"}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.open("https://x.test/", wait="networkidle", timeout=0.2)
+    assert not client._listeners.get("*")
+
+
+def test_open_handles_on_load_dialog(tmp_path: Path) -> None:
+    handled: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "Page.navigate":
+            return (
+                None,
+                {
+                    "method": "Page.javascriptDialogOpening",
+                    "params": {"type": "alert", "message": "Welcome"},
+                },
+            )
+        if method == "Page.handleJavaScriptDialog":
+            handled.append(params)
+            return {}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.open("https://x.test/", wait="none")
+    assert handled == [{"accept": True}]
+    assert res.dialog is not None and res.dialog["_handled"] == "accepted"
+
+
+def test_click_and_fill_reject_occluded_or_off_viewport_targets(tmp_path: Path) -> None:
+    outcome: dict[str, Any] = {
+        "ok": False,
+        "kind": "occluded",
+        "occluder": "div#overlay",
+        "x": 50,
+        "y": 60,
+    }
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "DOM.getContentQuads":
+            return {"quads": [[0, 0, 100, 0, 100, 20, 0, 20]]}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-1"}}
+        if method == "Runtime.callFunctionOn":
+            if "HTMLOptionElement" in str(params.get("functionDeclaration", "")):
+                return {"result": {"value": False}}
+            return {"result": {"value": dict(outcome)}}
+        return {}
+
+    cached = snapshot.Snapshot(
+        url="https://x.test/",
+        title="X",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1", role="button", name="Go", backend_node_id=10, interactive=True
+            )
+        ],
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T1", cached)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="occluded by div#overlay"):
+        page.click(ref="e1", diff=False, wait_after=0.0)
+
+    outcome.update(
+        {
+            "kind": "off-viewport",
+            "viewport": {"width": 800, "height": 600},
+            "x": 1200,
+            "y": 50,
+        }
+    )
+    with pytest.raises(browser.BrowserError, match="outside the viewport"):
+        page.fill("x", ref="e1", diff=False, wait_after=0.0)
+
+
+def test_fill_and_press_handle_dialogs(tmp_path: Path) -> None:
+    handled: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "Input.dispatchKeyEvent" and params.get("key") == "Enter":
+            return (
+                None,
+                {
+                    "method": "Page.javascriptDialogOpening",
+                    "params": {"type": "confirm", "message": "Submit?"},
+                },
+            )
+        if method == "Page.handleJavaScriptDialog":
+            handled.append(params)
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    fill_res = page.fill(
+        "hi",
+        xy=(20.0, 30.0),
+        submit=True,
+        on_dialog="accept",
+        diff=False,
+        wait_after=0.0,
+    )
+    assert fill_res.dialog is not None and fill_res.dialog["_handled"] == "accepted"
+    press_res = page.press(
+        "Enter",
+        on_dialog="dismiss",
+        dialog_prompt="ignored",
+        diff=False,
+        wait_after=0.0,
+    )
+    assert press_res.dialog is not None and press_res.dialog["_handled"] == "dismissed"
+    assert handled[0] == {"accept": True}
+    assert handled[1]["accept"] is False
+    assert handled[1]["promptText"] == "ignored"
+
+
+def test_text_selector_pierces_shadow_dom(tmp_path: Path) -> None:
+    expressions: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expressions.append(str(params.get("expression", "")))
+            return {"result": {"value": "Shadow content"}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    assert page.text(selector="#host >>> #inner") == "Shadow content"
+    assert expressions and "shadowRoot" in expressions[0]
+    assert '"#host"' in expressions[0] and '"#inner"' in expressions[0]
+
+
+def test_shot_without_marks_clears_stale_som_refs(tmp_path: Path) -> None:
+    stale = snapshot.Snapshot(
+        url="https://x.test/",
+        title="X",
+        nodes=[snapshot.SnapshotNode(ref="e1", role="button", name="Go", backend_node_id=1)],
+        som_marks=[
+            snapshot.SomMark(
+                ref="m1", tag="button", role="button", name="Old", x=0, y=0, width=1, height=1
+            )
+        ],
+        scope="som-only",
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T1", stale)
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "drawMark" in expr:
+                return {"result": {"value": []}}
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+            return {"result": {"type": "undefined"}}
+        if method == "Page.captureScreenshot":
+            return {"data": base64.b64encode(b"\x89PNG").decode("ascii")}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.shot(som=True)
+    assert res.som_marks == []
+    latest = snapshot.load_cached_snapshot(tmp_path, "T1")
+    assert latest is not None and latest.som_marks == []
+    assert latest.find_ref("m1") is None
+
+
+def test_network_response_ignores_subframes(tmp_path: Path) -> None:
+    client: Any = _MockCDP(lambda method, params: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page._main_frame_id = "MAIN"
+    page._on_network_response(
+        {
+            "params": {
+                "type": "Document",
+                "frameId": "CHILD",
+                "response": {"status": 500, "url": "https://x.test/frame"},
+            }
+        }
+    )
+    assert page._main_doc_status is None
+    page._on_network_response(
+        {
+            "params": {
+                "type": "Document",
+                "frameId": "MAIN",
+                "response": {"status": 200, "url": "https://x.test/"},
+            }
+        }
+    )
+    assert page._main_doc_status == 200
+
+
+def test_auth_ignores_benign_scheme_upgrade(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://example.com/app/", "title": "App"}}}
+            return {
+                "result": {
+                    "value": {
+                        "password_fields": 0,
+                        "otp_fields": 0,
+                        "form_in_viewport": False,
+                        "text_length": 200,
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    assert page.auth_state(requested_url="http://example.com/app") is None
