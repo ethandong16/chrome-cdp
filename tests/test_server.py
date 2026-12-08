@@ -340,6 +340,15 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
 
     stream = io.StringIO()
     stop_ev = threading.Event()
+
+    def wait_for(needle: str, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if needle in stream.getvalue():
+                return
+            time.sleep(0.01)
+        raise AssertionError(f"timed out waiting for {needle!r} in {stream.getvalue()!r}")
+
     t = threading.Thread(
         target=server.follow_log,
         args=(log, stream),
@@ -350,13 +359,13 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
         time.sleep(0.05)
         with log.open("a", encoding="utf-8") as fh:
             fh.write("before-rotate\n")
-        time.sleep(0.06)
+        wait_for("before-rotate")
         os.replace(log, tmp_path / "chrome.log.1")
         log.write_text("after-rename\n", encoding="utf-8")
-        time.sleep(0.08)
+        wait_for("after-rename")
         os.truncate(log, 0)
         log.write_text("after-trunc\n", encoding="utf-8")
-        time.sleep(0.08)
+        wait_for("after-trunc")
     finally:
         stop_ev.set()
         t.join(timeout=2.0)
