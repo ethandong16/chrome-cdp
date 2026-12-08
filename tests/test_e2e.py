@@ -272,7 +272,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             def log_message(self, *_args: object) -> None:
                 pass
 
-        with socketserver.TCPServer(("127.0.0.1", 0), _OopifHandler) as oopif_httpd:
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OopifHandler) as oopif_httpd:
             oopif_port = oopif_httpd.server_address[1]
             oopif_thread = threading.Thread(target=oopif_httpd.serve_forever, daemon=True)
             oopif_thread.start()
