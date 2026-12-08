@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Added
 - Exit status semantics for readiness checks: `status` returns 1 when the instance is stopped, stale, or unreachable; `url` returns 1 when it is not running; and `doctor` returns 1 when any check fails. `--json` output is still printed before the non-zero exit.
 - `doctor` now checks every state file for `0600` mode and reports the MCP backend state, including whether `CHROME_CDP_MCP_BIN` is executable and whether `npx` is available for `--devtools`.
@@ -11,18 +13,34 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Auth-gate detection: `open` and `snap` append `! auth-required (confidence): reason` for main-document 401/403 responses, login/SSO redirects, and visible password or one-time-code forms.
 - Session-only cookie preservation: `login`, `restart`, and supervisor restarts capture session cookies in memory and restore them after Chrome restarts, so SSO sessions such as CAS survive the headed-to-headless switch. `login --keep-headed` resumes in a headed window.
 - `--attach [URL]` reuses an existing CDP endpoint without launching, supervising, stopping, or reading the profile of the external browser.
+- JSON-RPC 2.0 compliance in the native MCP server: notifications never receive responses, unknown tools and invalid parameters return `-32602`, `initialize` negotiates the supported protocol version, and tool input schemas set `additionalProperties: false` with a concrete `browser_run` step schema.
 
 ### Fixed
 - `start --console --attach` now fails with status 1 and a message explaining that an attached browser owns its own process, instead of attempting to supervise an external Chrome.
 - The stdio MCP server now starts Chrome lazily on the first browser tool call and routes `--supervise`, `--auto-restart`, and `--max-memory` to a detached supervisor, so MCP launches use the same lifecycle guarantees as the CLI.
 - `doctor` no longer passes when state files are readable by group or others, and reports an unusable `CHROME_CDP_MCP_BIN` as a failed check.
 - Updated the OpenCode MCP client example in `docs/integration.md` to the V2 `mcp.servers` config shape, and documented the `opencode mcp add` command and the absolute-path workaround when OpenCode cannot find `chrome-cdp` on its `PATH`.
+- `tabs --json ls` and `tabs --all ls` no longer lose the parent-level flags to subparser defaults.
+- WebSocket reads and writes that time out mid-frame now close the connection instead of leaving a desynchronized stream, and RFC 6455 frame validation rejects reserved bits, masked server frames, oversized payloads, and malformed control frames.
+- `CDPClient` prunes stale pending responses, consumes buffered interrupt events in `send_or_event`, and no longer double-delivers dialog events.
+- Session cookie capture and reinjection wrap connection errors in `SessionCookieError` and retry cookies individually when a batch `Storage.setCookies` call fails.
+- Host classification in URL normalization now uses `urllib.parse` and `ipaddress`, so hostnames such as `localhost.evil.com` are no longer downgraded to `http://`.
+- Process helpers reject `pid <= 1`, `State.load` validates field types and ranges, state directories are created and tightened to `0700` at every level, and `CHROME_CDP_HOME` and `--profile` are resolved to absolute paths.
+- The supervisor probes the CDP endpoint for hung Chrome instances, stops the process group and waits for port release before restarting, and only removes `state.json` under the state lock when the recorded PIDs still match.
+- IPv6 `--bind` literals lose the bracket form before being passed to Chrome, and address families are resolved with `ipaddress` and `getaddrinfo`.
+- Snapshot refs are preserved across actions by matching `backend_node_id`, diffs include `description` changes, and full DOM replacement on the same URL now triggers the full-snapshot fallback.
+- `click` and `fill` validate viewport bounds and occlusion before dispatching input, `fill`, `press`, and `open` can handle page dialogs, and pipeline steps mark unhandled dialogs as failures instead of hanging later steps.
+- `open(networkidle)` removes its temporary network listener, `parse_key_chord` handles uppercase and `Shift` chords correctly, and `text --selector` pierces open Shadow DOM like `snap --selector`.
+- Auth query parameters match exact keys through `parse_qs`, benign `http` to `https` redirects are ignored, and main-document network status is filtered by `frameId`.
+- `vision_detect.js` replaces substring WebGL heuristics with token matching, `text_markdown.js` emits valid table separators and nested list indents, and `auth_probe.js` traverses Shadow DOM and same-origin iframes for password and one-time-code fields.
+- Set-of-Marks overlays respect a total mark budget, deduplicate overlapping boxes, filter passive `[tabindex]` wrappers, and clean up safely.
 
 ### Changed
 - CI now tests Python 3.11, runs `ruff format --check`, pins read-only permissions with cancellation for superseded runs, and gives every job a timeout.
 - The CI and release build checks now derive the expected asset list from `src/chrome_cdp/js/*.js`, verify `py.typed` and every JS file in both the wheel and sdist, assert that runtime dependencies stay empty, and run a clean-venv install smoke test.
+- The E2E job uses the runner's pre-installed Chrome so sandboxing works under Ubuntu 24.04 user-namespace restrictions.
 - Releases verify the tag against `pyproject.toml`, `src/chrome_cdp/__init__.py`, and `CHANGELOG.md`, build distributions once, share them between the GitHub Release and PyPI jobs as artifacts, and publish `SHA256SUMS` plus a build provenance attestation.
-- Added a weekly Dependabot configuration for GitHub Actions and uv dependencies.
+- Added a weekly Dependabot configuration for GitHub Actions and uv dependencies, and updated the workflow actions to `checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`, `attest-build-provenance@v4`, `action-gh-release@v3`, and a pinned `gh-action-pypi-publish@v1.14.3`.
 - `benchmarks/compare.py` checks for a browser before starting, supports `--rounds` and `--warmup`, and reports median round values. `benchmarks/real_sites.py` checks that the benchmark instance is running, clears the snapshot cache between rounds, and supports `--json` stdout output. `scripts/smoke_test.py` accepts `--url`, `--endpoint`, and `--out` and prints an actionable error when it cannot connect.
 
 ## [0.4.0] - 2026-12-07
