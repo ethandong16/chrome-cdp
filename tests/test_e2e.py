@@ -83,10 +83,28 @@ _PAGE2 = """<!doctype html>
 </html>
 """
 
+_LOGIN_PAGE = """<!doctype html>
+<html><head><title>Sign in</title></head>
+<body>
+  <main>
+    <h1>Sign in</h1>
+    <form action="/login" method="post">
+      <label for="user">Username</label>
+      <input id="user" name="user" type="text" autocomplete="username" />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" />
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+</body>
+</html>
+"""
+
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = _PAGE2 if self.path == "/page2" else _HTML
+        pages = {"/page2": _PAGE2, "/login": _LOGIN_PAGE}
+        body = pages.get(self.path, _HTML)
         raw = body.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -151,6 +169,17 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         run_cli("restart")
         st2 = json.loads(run_cli("status", "--json").stdout)
         assert st2["port"] == st["port"] and st2["viewport"] == "1280x800"
+
+        # 1b. Attach to the same endpoint under a second name; stop must not kill it.
+        run_cli("start", "external", "--attach", f"http://127.0.0.1:{st['port']}")
+        ext_status = json.loads(run_cli("status", "external", "--json").stdout)
+        assert ext_status["attached"] is True
+        run_cli("open", local_site, "--name", "external", "--snap")
+        run_cli("stop", "external")
+        still = json.loads(run_cli("status", "--json").stdout)
+        assert still["running"] is True
+        assert still["pid"] == st2["pid"]
+        run_cli("rm", "external")
 
         # 2. Open + full snap, then interactive snap must NOT corrupt full diff baseline.
         r_open = run_cli("open", local_site, "--snap", "--stats")
@@ -276,7 +305,19 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         slim_reply = json.loads(run_cli("mcp", "--slim", stdin_text=slim_in).stdout.strip())
         assert len(slim_reply["result"]["tools"]) == 4
 
-        # 10. Multi-instance supervisor crash recovery.
+        # 10. Auth-gate detection on a login form.
+        r_login = run_cli("open", f"{local_site}/login")
+        assert "! auth-required (high)" in r_login.stdout
+
+        # 11. Session-only cookies survive restart through in-memory reinjection.
+        run_cli("open", local_site)
+        run_cli("eval", "document.cookie = 'e2esid=abc123; path=/'; document.cookie")
+        run_cli("restart")
+        run_cli("open", local_site)
+        cookie_jar = run_cli("eval", "document.cookie").stdout
+        assert "e2esid=abc123" in cookie_jar
+
+        # 12. Multi-instance supervisor crash recovery.
         run_cli("start", "worker1", "--port", "0", "--auto-restart")
         w_st = json.loads(run_cli("status", "worker1", "--json").stdout)
         old_pid = w_st["pid"]

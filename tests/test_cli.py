@@ -450,7 +450,193 @@ def test_login_headed_takeover_and_resume_headless(
     assert launches == [(False, "https://github.com/login"), (True, "about:blank")]
     out = capsys.readouterr().out
     assert "resumed headless" in out
-    assert "session-only cookies" in out
+    assert "Session-only cookies created during login are captured" in out
+    assert "no session-only cookies found" in out
+
+
+def test_login_restores_session_only_cookies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    prev = _make_state(home, pid=1001, port=9222, headless=True)
+    prev.save(home / "state.json")
+
+    alive_set = {1001}
+    headed_probes = {"count": 0}
+
+    def fake_alive(pid: int) -> bool:
+        if pid == 2002:
+            headed_probes["count"] += 1
+            return headed_probes["count"] == 1
+        return pid in alive_set
+
+    monkeypatch.setattr(server, "alive", fake_alive)
+    monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
+    monkeypatch.setattr(server, "stop", lambda pid: alive_set.discard(pid))
+    monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda _p, bind="127.0.0.1", **_kw: {
+            "Browser": "Chrome/131",
+            "webSocketDebuggerUrl": prev.endpoint,
+        },
+    )
+
+    def fake_launch(
+        settings: cli.RunSettings,
+        directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        new_pid = 3003 if settings.headless else 2002
+        if settings.headless:
+            alive_set.add(new_pid)
+        st = _make_state(directory, pid=new_pid, port=settings.port, headless=settings.headless)
+        st.save(state_path)
+        return st, {"Browser": "Chrome/131", "webSocketDebuggerUrl": st.endpoint}
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+
+    cookie = {
+        "name": "JSESSIONID",
+        "value": "abc123",
+        "domain": "sso.test",
+        "path": "/",
+        "secure": True,
+        "httpOnly": True,
+        "sameSite": "Lax",
+        "session": True,
+        "expires": -1,
+    }
+    monkeypatch.setattr(
+        lifecycle.session,
+        "connect_browser",
+        lambda *_a, **_k: _LoginCookieClient(cookie),
+    )
+    restored: list[dict[str, Any]] = []
+
+    def fake_reinject(
+        cookies: list[dict[str, Any]],
+        _port: int,
+        _bind: str = "127.0.0.1",
+    ) -> int:
+        restored.extend(cookies)
+        return len(cookies)
+
+    monkeypatch.setattr(lifecycle.session, "reinject_session_cookies", fake_reinject)
+    verified: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        lifecycle,
+        "_verify_login",
+        lambda _record, url, keep_headed: verified.append((url, keep_headed)),
+    )
+
+    assert cli.main(["login", "https://sso.test/app"]) == 0
+    out = capsys.readouterr().out
+    assert "detected 1 new or changed session-only cookie(s)" in out
+    assert "restored 1 session-only cookie(s)" in out
+    assert [item["name"] for item in restored] == ["JSESSIONID"]
+    assert verified == [("https://sso.test/app", False)]
+
+
+def test_attach_url_normalization() -> None:
+    assert common.normalize_attach_url("", 9333) == "http://127.0.0.1:9333"
+    assert (
+        common.normalize_attach_url("ws://127.0.0.1:9222/devtools/browser/abc", 9222)
+        == "http://127.0.0.1:9222"
+    )
+    assert common.normalize_attach_url("example.test:9222", 9222) == "http://example.test:9222"
+    assert common.attach_endpoint("http://example.test:9555") == ("example.test", 9555)
+
+    with pytest.raises(server.ServerError, match="unsupported --attach scheme"):
+        common.normalize_attach_url("https://example.test:9222", 9222)
+    with pytest.raises(server.ServerError, match="invalid --attach port"):
+        common.attach_endpoint("http://127.0.0.1:0")
+
+
+def test_attach_records_and_detaches_external_browser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    endpoint = "ws://127.0.0.1:9555/devtools/browser/external"
+
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda port, bind="127.0.0.1", **_kw: (
+            {"Browser": "Chrome/131", "webSocketDebuggerUrl": endpoint}
+            if port == 9555 and bind == "127.0.0.1"
+            else None
+        ),
+    )
+    stopped: list[int] = []
+    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+
+    assert cli.main(["start", "--attach", "http://127.0.0.1:9555"]) == 0
+    record = state.State.load(home / "state.json")
+    assert record is not None
+    assert record.attached is True
+    assert record.pid == 0
+    assert record.port == 9555
+    assert record.bind == "127.0.0.1"
+    assert record.attach_url == "http://127.0.0.1:9555"
+    capsys.readouterr()
+
+    assert cli.main(["ls", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[0]["mode"] == "attached"
+    assert rows[0]["attached"] is True
+    assert rows[0]["rss_mb"] is None
+
+    assert cli.main(["stop"]) == 0
+    assert stopped == []
+    assert not (home / "state.json").exists()
+    assert "detached" in capsys.readouterr().out
+
+
+def test_attach_rejects_supervisor_login_and_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+
+    assert cli.main(["start", "--attach", "--auto-restart"]) == 1
+    assert "--attach cannot be combined" in capsys.readouterr().err
+
+    record = _make_state(
+        home,
+        pid=0,
+        attached=True,
+        attach_url="http://127.0.0.1:9555",
+    )
+    record.save(home / "state.json")
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda *a, **_kw: {"Browser": "Chrome/131", "webSocketDebuggerUrl": record.endpoint},
+    )
+
+    assert cli.main(["login", "https://example.com"]) == 1
+    assert "attach mode" in capsys.readouterr().err
+
+    assert (
+        cli.main(["login", "https://example.com", "--attach", "http://127.0.0.1:9555"])
+        == 1
+    )
+    assert "attach mode" in capsys.readouterr().err
+
+    assert cli.main(["restart"]) == 1
+    assert "cannot restart an attached instance" in capsys.readouterr().err
 
 
 def test_supervisor_argv_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
