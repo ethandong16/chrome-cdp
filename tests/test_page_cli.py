@@ -1,0 +1,327 @@
+"""Unit tests for the page interaction CLI handlers."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from chrome_cdp import browser, cli, snapshot
+from chrome_cdp.cli import page
+
+
+class _FakePage:
+    """Minimal BrowserPage stand-in that records handler calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.snap_result = snapshot.Snapshot(url="https://example.test", title="Example", nodes=[])
+        self.snap_text = "snapshot text"
+        self.auth: dict[str, Any] | None = None
+        self.eval_result: Any = {"ok": True}
+        self.text_result = "page text"
+        self.wait_result = browser.ActionResult(summary="wait condition satisfied")
+
+    def __enter__(self) -> _FakePage:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((name, args, kwargs))
+
+    def open(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("open", *args, **kwargs)
+        return browser.ActionResult(summary=f"opened {args[0]}")
+
+    def snap(self, *args: Any, **kwargs: Any) -> tuple[snapshot.Snapshot, str]:
+        self._record("snap", *args, **kwargs)
+        return self.snap_result, self.snap_text
+
+    def auth_state(self, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+        self._record("auth_state", *args, **kwargs)
+        return self.auth
+
+    def click(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("click", *args, **kwargs)
+        return browser.ActionResult(summary="clicked")
+
+    def fill(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("fill", *args, **kwargs)
+        return browser.ActionResult(summary="filled")
+
+    def press(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("press", *args, **kwargs)
+        return browser.ActionResult(summary="pressed")
+
+    def select(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("select", *args, **kwargs)
+        return browser.ActionResult(summary="selected")
+
+    def scroll(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("scroll", *args, **kwargs)
+        return browser.ActionResult(summary="scrolled")
+
+    def wait(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("wait", *args, **kwargs)
+        return self.wait_result
+
+    def eval_js(self, *args: Any, **kwargs: Any) -> Any:
+        self._record("eval_js", *args, **kwargs)
+        return self.eval_result
+
+    def text(self, *args: Any, **kwargs: Any) -> str:
+        self._record("text", *args, **kwargs)
+        return self.text_result
+
+
+@pytest.fixture
+def fake_page(monkeypatch: pytest.MonkeyPatch) -> _FakePage:
+    fake = _FakePage()
+    monkeypatch.setattr(page, "_open_page", lambda *_args, **_kwargs: fake)
+    return fake
+
+
+def _parse(argv: list[str]) -> Any:
+    return cli.build_parser().parse_args(argv)
+
+
+def _last_call(fake: _FakePage) -> tuple[str, tuple[Any, ...], dict[str, Any]]:
+    return fake.calls[-1]
+
+
+def test_cmd_open_without_snap(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(["open", "https://example.test"])
+    assert page.cmd_open(args) == 0
+
+    name, argv, kwargs = fake_page.calls[0]
+    assert name == "open"
+    assert argv == ("https://example.test",)
+    assert kwargs["snap_after"] is False
+    assert capsys.readouterr().out.strip() == "opened https://example.test"
+
+
+def test_cmd_open_with_snap_json(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(["open", "https://example.test", "--snap", "--json"])
+    assert page.cmd_open(args) == 0
+
+    _name, _argv, kwargs = fake_page.calls[0]
+    assert kwargs["snap_after"] is True
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["summary"] == "opened https://example.test"
+
+
+def test_cmd_snap_prints_text(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(["snap"])
+    assert page.cmd_snap(args) == 0
+
+    assert [call[0] for call in fake_page.calls] == ["snap", "auth_state"]
+    assert capsys.readouterr().out.strip() == "snapshot text"
+
+
+def test_cmd_snap_json_with_auth(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    fake_page.auth = {"required": True, "confidence": "high", "reason": "login form"}
+    args = _parse(["snap", "--json"])
+    assert page.cmd_snap(args) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["url"] == "https://example.test"
+    assert payload["auth"]["reason"] == "login form"
+
+
+def test_cmd_click_ref_and_selector_with_dialog(fake_page: _FakePage) -> None:
+    assert page.cmd_click(_parse(["click", "e1"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["ref"] == "e1"
+    assert kwargs["selector"] is None
+    assert kwargs["on_dialog"] is None
+
+    args = _parse(["click", "--selector", "#go", "--on-dialog", "accept", "--dialog-prompt", "yes"])
+    assert page.cmd_click(args) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["ref"] is None
+    assert kwargs["selector"] == "#go"
+    assert kwargs["on_dialog"] == "accept"
+    assert kwargs["dialog_prompt"] == "yes"
+
+
+def test_cmd_fill_value_and_submit(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert page.cmd_fill(_parse(["fill", "e1", "hello"])) == 0
+    _name, args, kwargs = _last_call(fake_page)
+    assert args == ("hello",)
+    assert kwargs["ref"] == "e1"
+    assert kwargs["submit"] is False
+    assert capsys.readouterr().out.strip() == "filled"
+
+    assert page.cmd_fill(_parse(["fill", "e1", "hello", "--submit"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["submit"] is True
+
+
+def test_cmd_fill_missing_value_errors(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert page.cmd_fill(_parse(["fill", "e1"])) == 1
+    assert fake_page.calls == []
+    assert "usage: chrome-cdp fill" in capsys.readouterr().err
+
+
+def test_cmd_press(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    assert page.cmd_press(_parse(["press", "Enter"])) == 0
+    _name, args, _kwargs = _last_call(fake_page)
+    assert args == ("Enter",)
+    assert capsys.readouterr().out.strip() == "pressed"
+
+
+def test_cmd_select_value_label_and_index(fake_page: _FakePage) -> None:
+    assert page.cmd_select(_parse(["select", "e1", "--value", "b"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["value"] == "b"
+    assert kwargs["label"] is None
+    assert kwargs["index"] is None
+
+    assert page.cmd_select(_parse(["select", "e1", "--label", "Beta"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["value"] is None
+    assert kwargs["label"] == "Beta"
+
+    assert page.cmd_select(_parse(["select", "e1", "--index", "2"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["index"] == 2
+
+
+def test_cmd_scroll(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(["scroll", "down", "300", "--ref", "e1"])
+    assert page.cmd_scroll(args) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["direction"] == "down"
+    assert kwargs["amount"] == 300
+    assert kwargs["ref"] == "e1"
+    assert capsys.readouterr().out.strip() == "scrolled"
+
+
+def test_cmd_wait_text_gone_and_selector(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert page.cmd_wait(_parse(["wait", "--text", "Ready"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["text"] == "Ready"
+    assert kwargs["gone"] is False
+
+    assert page.cmd_wait(_parse(["wait", "--selector", "#done", "--gone"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["selector"] == "#done"
+    assert kwargs["gone"] is True
+
+    assert page.cmd_wait(_parse(["wait", "--selector", "#done"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["selector"] == "#done"
+    assert kwargs["gone"] is False
+    assert capsys.readouterr().out.splitlines()[-1] == "wait condition satisfied"
+
+
+def test_cmd_eval_json(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    fake_page.eval_result = {"answer": 42}
+    args = _parse(["eval", "({answer: 42})"])
+    assert page.cmd_eval(args) == 0
+    _name, args_called, kwargs = _last_call(fake_page)
+    assert args_called == ("({answer: 42})",)
+    assert kwargs["await_promise"] is True
+    assert json.loads(capsys.readouterr().out) == {"answer": 42}
+
+
+def test_cmd_text_markdown_and_selector(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert page.cmd_text(_parse(["text", "--markdown"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["markdown"] is True
+    assert kwargs["selector"] is None
+    capsys.readouterr()
+
+    assert page.cmd_text(_parse(["text", "--selector", "#main"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["markdown"] is False
+    assert kwargs["selector"] == "#main"
+    assert capsys.readouterr().out.strip() == "page text"
+
+
+def test_cmd_run_from_file(
+    tmp_path: Path,
+    fake_page: _FakePage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    steps = [{"action": "text"}]
+    source = tmp_path / "steps.json"
+    source.write_text(json.dumps(steps), encoding="utf-8")
+
+    captured: list[list[dict[str, Any]]] = []
+
+    def fake_run_pipeline(
+        _page: Any, parsed_steps: list[dict[str, Any]], **_kwargs: Any
+    ) -> dict[str, Any]:
+        captured.append(parsed_steps)
+        return {"ok": True, "url": "https://example.test", "title": "Example", "steps": []}
+
+    monkeypatch.setattr(page.pipeline, "run_pipeline", fake_run_pipeline)
+    assert page.cmd_run(_parse(["run", str(source)])) == 0
+    assert captured == [steps]
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_cmd_run_from_stdin(
+    fake_page: _FakePage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(page.sys, "stdin", io.StringIO('[{"action": "text"}]'))
+    captured: list[list[dict[str, Any]]] = []
+
+    def fake_run_pipeline(
+        _page: Any, parsed_steps: list[dict[str, Any]], **_kwargs: Any
+    ) -> dict[str, Any]:
+        captured.append(parsed_steps)
+        return {"ok": True, "url": "", "title": "", "steps": []}
+
+    monkeypatch.setattr(page.pipeline, "run_pipeline", fake_run_pipeline)
+    assert page.cmd_run(_parse(["run", "-"])) == 0
+    assert captured == [[{"action": "text"}]]
+    capsys.readouterr()
+
+
+def test_cmd_run_invalid_json(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    assert page.cmd_run(_parse(["run", "not json"])) == 1
+    assert fake_page.calls == []
+    assert "invalid JSON pipeline" in capsys.readouterr().err
+
+
+def test_cmd_run_unreadable_file_raises_oserror(
+    fake_page: _FakePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny_read(_self: Path, encoding: str | None = None) -> str:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "is_file", lambda _self: True)
+    monkeypatch.setattr(Path, "read_text", deny_read)
+    with pytest.raises(OSError, match="permission denied"):
+        page.cmd_run(_parse(["run", "unreadable.json"]))
+    assert fake_page.calls == []
+
+
+def test_run_guarded_maps_errors_to_exit_code_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert page._run_guarded(lambda: 0) == 0
+
+    def fail() -> int:
+        raise browser.BrowserError("boom")
+
+    assert page._run_guarded(fail) == 1
+    assert capsys.readouterr().err.strip() == "error: boom"
