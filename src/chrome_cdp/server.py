@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
 import re
@@ -162,9 +163,21 @@ def format_http_url(host: str, port: int) -> str:
 
 
 def _address_family(bind: str) -> int:
+    """Return the socket family for a ``--bind`` literal or hostname."""
     clean = bind.strip().strip("[]")
-    if ":" in clean:
-        return socket.AF_INET6
+    if not clean:
+        return socket.AF_INET
+    try:
+        return socket.AF_INET6 if ipaddress.ip_address(clean).version == 6 else socket.AF_INET
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(clean, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return socket.AF_INET
+    for family, _type, _proto, _canon, _sockaddr in infos:
+        if family in (socket.AF_INET, socket.AF_INET6):
+            return int(family)
     return socket.AF_INET
 
 
@@ -241,10 +254,13 @@ def compose_flags(
     # Chrome only understands ``--switch=value``. The space-separated form
     # leaves the value as a positional argument, which headless mode rejects
     # with "Multiple targets are not supported in headless mode".
+    # ``--bind`` may arrive as a bracketed IPv6 literal; Chrome expects the
+    # bare address.
+    clean_bind = bind.strip().strip("[]")
     flags = [
         chrome,
         f"--remote-debugging-port={port}",
-        f"--remote-debugging-address={bind}",
+        f"--remote-debugging-address={clean_bind}",
         f"--user-data-dir={user_data_dir}",
         "--no-first-run",
         "--no-default-browser-check",
@@ -385,8 +401,15 @@ def follow_log(
                 if tail:
                     stream.write(tail)
                     stream.flush()
+                try:
+                    new_handle = log_path.open("r", encoding="utf-8", errors="replace")
+                except FileNotFoundError:
+                    # Rotation unlinked the old file before the new one
+                    # appeared; keep the previous handle until it exists.
+                    time.sleep(poll_interval)
+                    continue
                 handle.close()
-                handle = log_path.open("r", encoding="utf-8", errors="replace")
+                handle = new_handle
                 new_stat = os.fstat(handle.fileno())
                 current_inode = (new_stat.st_dev, new_stat.st_ino)
                 continue
@@ -406,6 +429,7 @@ def launch(
 ) -> int:
     """Start Chrome in its own session/process group, logging to ``log_path``."""
     log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(log_path.parent, 0o700)
     rotate_log(log_path, max_bytes=max_log_bytes)
     fd = os.open(log_path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
     try:
@@ -657,7 +681,13 @@ def _process_cmdline(process_id: int) -> str | None:
 
 
 def alive(process_id: int) -> bool:
-    """Return whether ``process_id`` exists and is not a zombie."""
+    """Return whether ``process_id`` exists and is not a zombie.
+
+    ``pid <= 1`` is never a managed Chrome process; checking it could probe
+    the caller's own process group or init.
+    """
+    if process_id <= 1:
+        return False
     try:
         os.kill(process_id, 0)
     except ProcessLookupError:
@@ -832,12 +862,16 @@ def _group_alive(process_id: int) -> bool:
 
 def kill_group(process_id: int, sig: int) -> None:
     """Signal the whole process group Chrome was started in."""
+    if process_id <= 1:
+        return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process_id, sig)
 
 
 def stop(process_id: int, timeout: float = 10.0) -> None:
     """Stop a detached Chrome by pid: SIGTERM, then SIGKILL, the process group."""
+    if process_id <= 1:
+        return
     if not _group_alive(process_id):
         return
     kill_group(process_id, signal.SIGTERM)

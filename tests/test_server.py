@@ -475,3 +475,157 @@ def test_stop_waits_for_lingering_group_members(monkeypatch: pytest.MonkeyPatch)
     server.stop(12345, timeout=1.0)
     assert signals_sent == [signal.SIGTERM]
     assert checks["n"] >= 3
+
+
+@pytest.mark.parametrize("process_id", [-1, 0, 1])
+def test_pid_guards_never_signal_init_or_own_group(
+    process_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kill_calls: list[tuple[object, ...]] = []
+    killpg_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(server.os, "kill", lambda *args: kill_calls.append(args))
+    monkeypatch.setattr(server.os, "killpg", lambda *args: killpg_calls.append(args))
+
+    assert server.alive(process_id) is False
+    server.kill_group(process_id, signal.SIGTERM)
+    server.stop(process_id, timeout=0.01)
+
+    assert kill_calls == []
+    assert killpg_calls == []
+
+
+def test_compose_flags_strips_ipv6_brackets(tmp_path: Path) -> None:
+    flags = server.compose_flags(
+        chrome="chrome",
+        port=9222,
+        bind="[::1]",
+        user_data_dir=tmp_path / "p",
+    )
+    assert "--remote-debugging-address=::1" in flags
+    assert not any("[::1]" in item for item in flags)
+
+
+@pytest.mark.parametrize(
+    ("bind", "expected_family"),
+    [
+        ("127.0.0.1", socket.AF_INET),
+        ("0.0.0.0", socket.AF_INET),
+        ("::1", socket.AF_INET6),
+        ("[::1]", socket.AF_INET6),
+        ("::", socket.AF_INET6),
+        ("", socket.AF_INET),
+    ],
+)
+def test_address_family(bind: str, expected_family: int) -> None:
+    assert server._address_family(bind) == expected_family
+
+
+def test_address_family_resolves_hostnames() -> None:
+    assert server._address_family("localhost") in (socket.AF_INET, socket.AF_INET6)
+
+
+def test_launch_tightens_existing_log_parent(tmp_path: Path) -> None:
+    parent = tmp_path / "state"
+    parent.mkdir(mode=0o755)
+    parent.chmod(0o755)
+    log_path = parent / "chrome.log"
+
+    pid = server.launch([sys.executable, "-c", "pass"], log_path)
+    os.waitpid(pid, 0)
+
+    assert (parent.stat().st_mode & 0o777) == 0o700
+    assert (log_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_follow_log_survives_missing_file_during_rotation(tmp_path: Path) -> None:
+    import io
+
+    log_path = tmp_path / "chrome.log"
+    log_path.write_text("before\n", encoding="utf-8")
+    stream = io.StringIO()
+    stop_event = threading.Event()
+    thread = threading.Thread(
+        target=server.follow_log,
+        args=(log_path, stream),
+        kwargs={"poll_interval": 0.01, "stop_event": stop_event},
+    )
+    thread.start()
+    try:
+        time.sleep(0.03)
+        os.replace(log_path, tmp_path / "chrome.log.1")
+        # The path is missing briefly, mimicking copytruncate/rename rotation.
+        time.sleep(0.05)
+        log_path.write_text("recreated\n", encoding="utf-8")
+        time.sleep(0.05)
+    finally:
+        stop_event.set()
+        thread.join(timeout=2.0)
+
+    assert "recreated" in stream.getvalue()
+
+
+def _force_no_proc(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = Path.is_dir
+
+    def fake_is_dir(self: Path) -> bool:
+        if str(self) == "/proc":
+            return False
+        return original(self)
+
+    monkeypatch.setattr(Path, "is_dir", fake_is_dir)
+
+
+def test_process_group_rss_kb_linux_current_group() -> None:
+    if not Path("/proc").is_dir():
+        pytest.skip("requires /proc")
+    assert (server.process_group_rss_kb(os.getpgrp()) or 0) > 0
+
+
+def test_process_group_rss_kb_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    _force_no_proc(monkeypatch)
+    stdout = "100 500 1024\n101 500 2048\n200 600 4096\n"
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(args=["ps"], returncode=0, stdout=stdout),
+    ):
+        assert server.process_group_rss_kb(500) == 3072
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(args=["ps"], returncode=1, stdout=""),
+    ):
+        assert server.process_group_rss_kb(500) is None
+
+
+def test_other_group_members_alive_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    _force_no_proc(monkeypatch)
+    monkeypatch.setattr(server.os, "killpg", lambda *_args: None)
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(
+            args=["ps"], returncode=0, stdout="500 S\n600 Z\n"
+        ),
+    ):
+        assert server._other_group_members_alive(500) is True
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(
+            args=["ps"], returncode=0, stdout="500 Z\n"
+        ),
+    ):
+        assert server._other_group_members_alive(500) is False
+
+
+def test_other_group_members_alive_missing_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(*_args: object) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(server.os, "killpg", missing)
+    assert server._other_group_members_alive(54321) is False

@@ -37,7 +37,7 @@ def base_state_dir() -> Path:
     """Return the root state directory (``$CHROME_CDP_HOME`` or XDG default)."""
     override = os.environ.get("CHROME_CDP_HOME")
     if override:
-        return Path(override).expanduser()
+        return Path(override).expanduser().resolve()
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "chrome-cdp"
 
@@ -74,11 +74,46 @@ def list_instance_dirs() -> list[tuple[str, Path]]:
 
 
 def ensure_state_dir(directory: Path) -> Path:
-    """Create ``directory`` with owner-only permissions (0700)."""
+    """Create ``directory`` and any parent under the state root with mode 0700."""
     directory.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-    with contextlib.suppress(OSError):
-        os.chmod(directory, DIR_MODE)
+    root = base_state_dir()
+    targets = [directory]
+    if directory != root:
+        for parent in directory.parents:
+            if parent == root:
+                targets.append(parent)
+                break
+            try:
+                parent.relative_to(root)
+            except ValueError:
+                break
+            targets.append(parent)
+    for target in targets:
+        os.chmod(target, DIR_MODE)
     return directory
+
+
+def tighten_permissions(directory: Path) -> None:
+    """Tighten state files left world-readable by older versions."""
+    for name in (
+        "state.json",
+        "chrome.log",
+        "chrome.log.1",
+        "supervisor.log",
+        "supervisor.log.1",
+        "lock",
+        "active_target",
+    ):
+        path = directory / name
+        if not path.exists():
+            continue
+        with contextlib.suppress(OSError):
+            os.chmod(path, FILE_MODE)
+    cache_dir = directory / "cache"
+    if cache_dir.is_dir():
+        for path in cache_dir.glob("*.json"):
+            with contextlib.suppress(OSError):
+                os.chmod(path, FILE_MODE)
 
 
 def write_private_text(path: Path, content: str) -> None:
@@ -100,23 +135,6 @@ def write_private_text(path: Path, content: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
-
-
-def tighten_permissions(directory: Path) -> None:
-    """Tighten state files left world-readable by older versions."""
-    for name in (
-        "state.json",
-        "chrome.log",
-        "chrome.log.1",
-        "supervisor.log",
-        "lock",
-        "active_target",
-    ):
-        path = directory / name
-        if not path.exists():
-            continue
-        with contextlib.suppress(OSError):
-            os.chmod(path, FILE_MODE)
 
 
 def get_active_target(directory: Path) -> str | None:
@@ -184,6 +202,31 @@ class State:
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return None
         if not isinstance(raw, dict):
+            return None
+        pid = raw.get("pid")
+        if "pid" in raw:
+            if not isinstance(pid, int) or isinstance(pid, bool):
+                return None
+            # Attached state legitimately records pid 0; managed state must
+            # point at a real process so it can never signal init or our group.
+            if pid <= 1 and raw.get("attached") is not True:
+                return None
+        port = raw.get("port")
+        if "port" in raw and (
+            not isinstance(port, int) or isinstance(port, bool) or port < 0
+        ):
+            return None
+        started_at = raw.get("started_at")
+        if "started_at" in raw and started_at is not None and (
+            isinstance(started_at, bool) or not isinstance(started_at, (int, float))
+        ):
+            return None
+        supervisor_pid = raw.get("supervisor_pid")
+        if "supervisor_pid" in raw and supervisor_pid is not None and (
+            not isinstance(supervisor_pid, int)
+            or isinstance(supervisor_pid, bool)
+            or supervisor_pid <= 1
+        ):
             return None
         allowed = {item.name for item in fields(cls)}
         filtered = {key: value for key, value in raw.items() if key in allowed}

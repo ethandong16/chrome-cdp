@@ -171,3 +171,116 @@ def test_multi_instance_dirs_and_validation(
     assert state.get_active_target(tmp_path) == "TAB-1"
     state.set_active_target(tmp_path, None)
     assert state.get_active_target(tmp_path) is None
+
+
+def test_base_state_dir_resolves_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CHROME_CDP_HOME", "relative-home")
+    assert state.base_state_dir() == (tmp_path / "relative-home").resolve()
+
+    link = tmp_path / "link-home"
+    real = tmp_path / "real-home"
+    real.mkdir()
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("CHROME_CDP_HOME", str(link))
+    assert state.base_state_dir() == real.resolve()
+
+
+def test_ensure_state_dir_tightens_all_parents_under_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    instances = home / "instances"
+    home.mkdir(mode=0o755)
+    instances.mkdir(mode=0o755)
+    home.chmod(0o755)
+    instances.chmod(0o755)
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+
+    work = state.ensure_state_dir(state.state_dir("work"))
+
+    assert work == home / "instances" / "work"
+    for directory in (home, instances, work):
+        assert (directory.stat().st_mode & 0o777) == 0o700
+
+
+def test_ensure_state_dir_reports_chmod_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny(_path: object, _mode: int) -> None:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(state.os, "chmod", deny)
+    with pytest.raises(OSError, match="permission denied"):
+        state.ensure_state_dir(tmp_path / "state")
+
+
+def _state_payload() -> dict[str, object]:
+    return {
+        "pid": 1234,
+        "port": 9222,
+        "bind": "127.0.0.1",
+        "endpoint": "ws://127.0.0.1:9222/devtools/browser/1",
+        "user_data_dir": "/tmp/p",
+        "log_path": "/tmp/chrome.log",
+        "chrome": "/usr/bin/chrome",
+        "started_at": 123.5,
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pid": 0},
+        {"pid": 1},
+        {"pid": -3},
+        {"pid": "1234"},
+        {"pid": True},
+        {"port": -1},
+        {"port": "9222"},
+        {"port": True},
+        {"started_at": "yesterday"},
+        {"started_at": True},
+        {"supervisor_pid": 1},
+        {"supervisor_pid": "1234"},
+        {"supervisor_pid": True},
+    ],
+)
+def test_state_load_rejects_invalid_fields(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    payload = _state_payload()
+    payload.update(overrides)
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert state.State.load(path) is None
+
+
+def test_state_load_allows_attached_pid_zero(tmp_path: Path) -> None:
+    payload = _state_payload()
+    payload.update({"pid": 0, "attached": True})
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = state.State.load(path)
+    assert loaded is not None
+    assert loaded.pid == 0
+    assert loaded.attached is True
+
+
+def test_tighten_permissions_includes_rotated_log_and_cache(tmp_path: Path) -> None:
+    directory = tmp_path / "legacy"
+    directory.mkdir(mode=0o755)
+    cache = directory / "cache"
+    cache.mkdir()
+    rotated = directory / "supervisor.log.1"
+    cached = cache / "snapshot.json"
+    for path in (rotated, cached):
+        path.write_text("x", encoding="utf-8")
+        path.chmod(0o644)
+
+    state.tighten_permissions(directory)
+
+    assert (rotated.stat().st_mode & 0o777) == 0o600
+    assert (cached.stat().st_mode & 0o777) == 0o600

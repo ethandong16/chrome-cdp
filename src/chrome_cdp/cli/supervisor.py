@@ -16,6 +16,7 @@ from . import common
 _LOG_ROTATE_INTERVAL_S = 30.0
 _MEMORY_CHECK_INTERVAL_S = 5.0
 _COOKIE_SNAPSHOT_INTERVAL_S = 30.0
+_ENDPOINT_CHECK_INTERVAL_S = 5.0
 _STABLE_UPTIME_RESET_S = 60.0
 _BACKOFF_INITIAL_S = 0.5
 _BACKOFF_MAX_S = 30.0
@@ -186,6 +187,7 @@ def supervise_loop(
             last_rotate = launched_mono
             last_mem_check = launched_mono
             last_cookie_check = launched_mono
+            last_endpoint_check = launched_mono
             mem_breaches = 0
             restart_reason: str | None = None
 
@@ -197,6 +199,14 @@ def supervise_loop(
 
                 if now - launched_mono >= _STABLE_UPTIME_RESET_S:
                     backoff_s = _BACKOFF_INITIAL_S
+
+                if now - last_endpoint_check >= _ENDPOINT_CHECK_INTERVAL_S:
+                    last_endpoint_check = now
+                    if record.port > 0 and server.endpoint_alive(
+                        record.port, bind=record.bind
+                    ) is None:
+                        restart_reason = "CDP endpoint became unresponsive"
+                        break
 
                 if now - last_rotate >= _LOG_ROTATE_INTERVAL_S:
                     server.rotate_log_inplace(log_path, max_bytes=max_log_bytes)
@@ -231,7 +241,6 @@ def supervise_loop(
                                 )
                             except session.SessionCookieError as exc:
                                 _log(f"[supervisor] session cookie capture failed: {exc}")
-                            server.stop(record.pid)
                             break
                     else:
                         mem_breaches = 0
@@ -244,6 +253,11 @@ def supervise_loop(
             if restart_reason and (
                 active_settings.auto_restart or restart_reason.startswith("RSS ")
             ):
+                # Reap the old process group and wait for the port to be free so
+                # helper processes cannot survive into the next launch.
+                server.stop(record.pid)
+                if record.port > 0:
+                    server.wait_port_available(record.port, record.bind, timeout=5.0)
                 restart_count += 1
                 _log(
                     f"[supervisor] Chrome (pid {record.pid}) {restart_reason}; "
@@ -259,9 +273,19 @@ def supervise_loop(
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
         if record is not None:
-            if server.alive(record.pid) and server.owns_process(record.pid, record.user_data_dir):
-                server.stop(record.pid)
-            state_path.unlink(missing_ok=True)
+            with state.locked(directory) as acquired:
+                if acquired:
+                    if server.alive(record.pid) and server.owns_process(
+                        record.pid, record.user_data_dir
+                    ):
+                        server.stop(record.pid)
+                    current = state.State.load(state_path)
+                    if (
+                        current is not None
+                        and current.pid == record.pid
+                        and current.supervisor_pid == record.supervisor_pid
+                    ):
+                        state_path.unlink(missing_ok=True)
 
 
 def _sleep_interruptible(seconds: float, should_stop: Any) -> None:

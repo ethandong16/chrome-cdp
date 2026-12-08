@@ -163,7 +163,7 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
 
     arg_profile = getattr(args, "profile", None)
     raw_profile = arg_profile or env.get("CHROME_CDP_PROFILE")
-    profile = Path(raw_profile).expanduser() if raw_profile else None
+    profile = Path(raw_profile).expanduser().resolve() if raw_profile else None
 
     arg_chrome = getattr(args, "chrome", None)
     chrome = arg_chrome or env.get("CHROME_CDP_CHROME")
@@ -247,7 +247,9 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
         explicit_bind=arg_bind,
         explicit_headed=headed,
         explicit_headless=explicit_headless,
-        explicit_profile=Path(arg_profile).expanduser() if arg_profile else None,
+        explicit_profile=(
+            Path(arg_profile).expanduser().resolve() if arg_profile else None
+        ),
         explicit_chrome=arg_chrome,
         explicit_gpu=arg_gpu,
         explicit_extensions=bool(arg_exts),
@@ -439,6 +441,12 @@ def launch_and_record(
             bind=settings.bind,
             user_data_dir=profile,
         )
+        if not server.alive(pid):
+            # The CDP port may have been answered by a foreign process after
+            # our Chrome died; never persist state for a process we do not own.
+            raise server.ServerError(
+                f"Chrome (pid {pid}) exited after reporting CDP readiness; see {log_path}"
+            )
     except BaseException:
         server.stop(pid)
         raise
