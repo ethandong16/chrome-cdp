@@ -4,6 +4,9 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Fixed
+- Updated the OpenCode MCP client example in `docs/integration.md` to the V2 `mcp.servers` config shape, and documented the `opencode mcp add` command and the absolute-path workaround when OpenCode cannot find `chrome-cdp` on its `PATH`.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

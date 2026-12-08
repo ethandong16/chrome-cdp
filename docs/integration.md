@@ -113,17 +113,29 @@ Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) 
 
 ### OpenCode
 
+Add the server to the global config:
+
+```bash
+opencode mcp add chrome-cdp --global -- chrome-cdp mcp --slim
+opencode mcp list
+```
+
+Or configure it by hand (`~/.config/opencode/opencode.json`):
+
 ```json
 {
   "mcp": {
-    "chrome-cdp": {
-      "type": "local",
-      "command": ["chrome-cdp", "mcp", "--slim"],
-      "enabled": true
+    "servers": {
+      "chrome-cdp": {
+        "type": "local",
+        "command": ["chrome-cdp", "mcp", "--slim"]
+      }
     }
   }
 }
 ```
+
+Use `--native` instead of `--slim` for the full 9-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
 
 ### Codex (`~/.codex/config.toml`)
 
