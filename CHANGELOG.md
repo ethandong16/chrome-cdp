@@ -4,8 +4,14 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-09
+
 ### Fixed
 - Snapshots now stitch accessibility trees from out-of-process (cross-origin) iframes by attaching to iframe targets, fetching their AX trees through flattened sessions, and placing child nodes under the owning `<iframe>` node. Attached sessions are detached on every path.
+- The cross-origin E2E fixture uses a threaded HTTP server, so an idle Chrome preconnect socket can no longer deadlock test teardown.
+
+### Changed
+- The test suite is now type-checked by `mypy` alongside `src/chrome_cdp`. All 44 pre-existing errors were fixed with typed mocks, boundary casts, and real-module patching; no `# type: ignore` comments or config relaxations were added.
 
 ## [0.6.0] - 2026-12-09
 
