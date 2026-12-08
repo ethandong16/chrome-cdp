@@ -37,6 +37,16 @@ def add_run_flags(parser: argparse.ArgumentParser) -> None:
         help="load unpacked Chrome extension directory (repeatable)",
     )
     parser.add_argument("--proxy", help="proxy server URL (e.g. http://127.0.0.1:7890)")
+    parser.add_argument(
+        "--attach",
+        nargs="?",
+        const="",
+        metavar="URL",
+        help=(
+            "attach to an existing CDP endpoint instead of launching Chrome "
+            "(default: http://127.0.0.1:<port>)"
+        ),
+    )
     parser.add_argument("--viewport", help="window size WIDTHxHEIGHT (e.g. 1280x800)")
     parser.add_argument("--user-agent", help="override User-Agent string")
     parser.add_argument(
@@ -108,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-resume",
         action="store_true",
         help="leave the instance stopped after the login window closes",
+    )
+    login_p.add_argument(
+        "--keep-headed",
+        action="store_true",
+        help="resume in a headed window (for sites that reject headless sessions)",
     )
     login_p.set_defaults(func=lifecycle.cmd_login)
 

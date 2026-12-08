@@ -93,8 +93,10 @@ def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
             "rss_mb": None,
             "tabs": None,
             "uptime_s": None,
+            "attached": False,
         }
     live, _ = common.is_live(current)
+    mode = "attached" if current.attached else ("headless" if current.headless else "headed")
     if not live:
         return {
             "name": inst_name,
@@ -102,12 +104,13 @@ def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
             "running": False,
             "pid": current.pid,
             "url": None,
-            "mode": "headless" if current.headless else "headed",
+            "mode": mode,
             "rss_mb": None,
             "tabs": None,
             "uptime_s": None,
+            "attached": current.attached,
         }
-    rss_kb = server.process_group_rss_kb(current.pid)
+    rss_kb = server.process_group_rss_kb(current.pid) if current.pid > 0 else None
     rss_mb = round(rss_kb / 1024.0, 1) if rss_kb is not None else None
     tab_count: int | None = None
     with contextlib.suppress(server.ServerError):
@@ -120,10 +123,11 @@ def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
         "running": True,
         "pid": current.pid,
         "url": current.endpoint_url,
-        "mode": "headless" if current.headless else "headed",
+        "mode": mode,
         "rss_mb": rss_mb,
         "tabs": tab_count,
         "uptime_s": round(uptime_s, 1) if uptime_s is not None else None,
+        "attached": current.attached,
     }
 
 
@@ -195,6 +199,13 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     directory, state_path, log_path = common.state_paths(settings.name)
     previous = state.State.load(state_path)
+    if settings.attach_url is not None or (previous is not None and previous.attached):
+        print(
+            "error: cannot open a login window in attach mode; "
+            "log in through the external browser instead",
+            file=sys.stderr,
+        )
+        return 1
     was_running, _ = common.is_live(previous)
     if previous is not None:
         settings = common.merge_previous_state(previous, settings)
@@ -297,8 +308,25 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
     directory, state_path, log_path = common.state_paths(settings.name)
     previous = state.State.load(state_path)
+    if previous is not None and previous.attached and getattr(args, "attach", None) is None:
+        print(
+            "error: cannot restart an attached instance; use `chrome-cdp stop` "
+            "to clear the state, then restart the external browser",
+            file=sys.stderr,
+        )
+        return 1
     if previous is not None:
         settings = common.merge_previous_state(previous, settings)
+
+    if settings.attach_url is not None:
+        try:
+            common.stop_instance(settings.name)
+            record, info, _ = common.ensure_detached(settings)
+        except server.ServerError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        common.print_running_summary(record, info)
+        return 0
 
     try:
         common.stop_instance(settings.name)
@@ -341,6 +369,25 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     live, info = common.is_live(current)
     if not live or info is None:
+        if current.attached:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "running": False,
+                            "state": "unreachable",
+                            "attached": True,
+                            "attach_url": current.attach_url,
+                            "state_path": str(state_path),
+                        }
+                    )
+                )
+            else:
+                print(
+                    f"attached endpoint unreachable ({current.attach_url}); "
+                    "start the external browser or re-run `chrome-cdp start --attach`"
+                )
+            return 1
         if as_json:
             print(
                 json.dumps(
@@ -379,22 +426,27 @@ def cmd_status(args: argparse.Namespace) -> int:
                     "chrome": current.chrome,
                     "supervisor_pid": current.supervisor_pid,
                     "restart_count": current.restart_count,
+                    "attached": current.attached,
+                    "attach_url": current.attach_url,
                 }
             )
         )
         return 0
 
-    mode = "headless" if current.headless else "headed"
+    mode = "attached" if current.attached else ("headless" if current.headless else "headed")
     rows = [
         ("status", f"running ({mode})"),
         ("instance", current.name),
-        ("pid", str(current.pid)),
+        ("pid", str(current.pid) if not current.attached else "-"),
         ("url", current.endpoint_url),
         ("ws_url", ws_url),
         ("browser", info.get("Browser", "unknown")),
-        ("profile", current.user_data_dir),
-        ("log", current.log_path),
     ]
+    if current.attached:
+        rows.append(("attach", current.attach_url or current.endpoint_url))
+    else:
+        rows.append(("profile", current.user_data_dir))
+        rows.append(("log", current.log_path))
     for key, val in rows:
         print(f"{key:<12} {val}")
     return 0
@@ -468,18 +520,27 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     chrome_path: str | None = None
     chrome_version: str | None = None
     chrome_error: str | None = None
-    try:
-        chrome_path = server.find_chrome(settings.chrome)
-        chrome_version = probe_chrome_version(chrome_path)
-    except server.ServerError as exc:
-        chrome_ok = False
-        chrome_error = str(exc)
+    if settings.attach_url is None:
+        try:
+            chrome_path = server.find_chrome(settings.chrome)
+            chrome_version = probe_chrome_version(chrome_path)
+        except server.ServerError as exc:
+            chrome_ok = False
+            chrome_error = str(exc)
 
     current = state.State.load(state_path)
     live, info = common.is_live(current)
-    port_ok = (
-        True if live or settings.port == 0 else server.port_available(settings.port, settings.bind)
-    )
+    if settings.attach_url is not None:
+        attach_host, attach_port = common.attach_endpoint(settings.attach_url)
+        port_ok = server.endpoint_alive(attach_port, bind=attach_host) is not None
+        port_bind, port_number = attach_host, attach_port
+    else:
+        port_ok = (
+            True
+            if live or settings.port == 0
+            else server.port_available(settings.port, settings.bind)
+        )
+        port_bind, port_number = settings.bind, settings.port
 
     dir_mode_ok = True
     dir_mode: str | None = None
@@ -516,9 +577,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "port": {
             "ok": port_ok,
-            "bind": settings.bind,
-            "port": settings.port,
+            "bind": port_bind,
+            "port": port_number,
         },
+        "attach": (
+            {"url": settings.attach_url, "ok": port_ok}
+            if settings.attach_url is not None
+            else None
+        ),
         "state_dir": {
             "path": str(directory),
             "exists": directory.exists(),
@@ -540,15 +606,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         return 0 if overall_ok else 1
 
     print(f"chrome-cdp   {__version__} (Python {platform.python_version()})")
-    if chrome_ok:
+    if settings.attach_url is not None:
+        print("chrome       external (attach mode)")
+    elif chrome_ok:
         print(f"chrome       ok ({chrome_version or chrome_path})")
     else:
         print(f"chrome       FAIL ({chrome_error})")
     if live and current:
-        print(f"server       running (pid {current.pid}, {current.endpoint_url})")
+        pid_label = "-" if current.attached else str(current.pid)
+        print(f"server       running (pid {pid_label}, {current.endpoint_url})")
     else:
         print("server       stopped")
-    print(f"port         {'ok' if port_ok else 'IN USE'} ({settings.bind}:{settings.port})")
+    if settings.attach_url is not None:
+        print(f"attach       {'ok' if port_ok else 'FAIL'} ({settings.attach_url})")
+    print(f"port         {'ok' if port_ok else 'IN USE'} ({port_bind}:{port_number})")
     perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
     if not dir_mode_ok:
         perm_label = f"WARN ({dir_mode}, expected 0o700)"

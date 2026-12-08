@@ -166,6 +166,8 @@ class State:
     user_agent: str | None = None
     auto_restart: bool = False
     max_memory_mb: int | None = None
+    attached: bool = False
+    attach_url: str | None = None
 
     @property
     def probe_host(self) -> str:
@@ -195,6 +197,10 @@ class State:
         write_private_text(path, payload)
 
     def alive(self) -> bool:
+        # Attached browsers are external processes; liveness comes from the CDP
+        # endpoint probe in ``common.is_live`` rather than a managed PID.
+        if self.attached:
+            return True
         return server.alive(self.pid)
 
     def supervisor_alive(self) -> bool:

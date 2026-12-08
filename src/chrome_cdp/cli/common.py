@@ -7,6 +7,7 @@ import os
 import shlex
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
@@ -49,10 +50,55 @@ class RunSettings:
     explicit_auto_restart: bool = False
     explicit_max_memory_mb: int | None = None
     explicit_extra: bool = False
+    attach_url: str | None = None
 
     @property
     def needs_supervisor(self) -> bool:
         return bool(self.supervise or self.auto_restart or self.max_memory_mb is not None)
+
+
+def normalize_attach_url(raw: str, port: int = DEFAULT_PORT) -> str:
+    """Return the HTTP CDP base URL for ``--attach``.
+
+    Accepts ``http://host:port`` or ``ws://host:port/...``; an empty value uses
+    the configured port on loopback. TLS is intentionally unsupported because
+    CDP endpoints are normally plain HTTP behind a local tunnel.
+    """
+    cleaned = raw.strip()
+    if not cleaned:
+        return f"http://{DEFAULT_BIND}:{port}"
+    if "://" not in cleaned:
+        cleaned = f"http://{cleaned}"
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError as exc:
+        raise server.ServerError(f"invalid --attach URL {raw!r}: {exc}") from exc
+    scheme = parsed.scheme.lower()
+    if scheme == "ws":
+        scheme = "http"
+    elif scheme != "http":
+        raise server.ServerError(
+            f"unsupported --attach scheme {parsed.scheme!r}: use http:// or ws:// "
+            "(terminate TLS in a local tunnel)"
+        )
+    if not parsed.netloc:
+        raise server.ServerError(f"invalid --attach URL {raw!r}: missing host")
+    return urllib.parse.urlunsplit((scheme, parsed.netloc, "", "", ""))
+
+
+def attach_endpoint(attach_url: str) -> tuple[str, int]:
+    """Return ``(host, port)`` for an attach base URL."""
+    parsed = urllib.parse.urlsplit(attach_url)
+    host = parsed.hostname
+    if not host:
+        raise server.ServerError(f"invalid --attach URL {attach_url!r}: missing host")
+    port = parsed.port if parsed.port is not None else 80
+    if not (1 <= port <= 65535):
+        raise server.ServerError(
+            f"invalid --attach port {port}: expected 1..65535 "
+            "(do not attach with --port 0)"
+        )
+    return host, port
 
 
 def _parse_bool_env(name: str) -> bool | None:
@@ -154,6 +200,9 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
     arg_ua = getattr(args, "user_agent", None)
     user_agent = arg_ua or env.get("CHROME_CDP_USER_AGENT") or None
 
+    raw_attach = getattr(args, "attach", None)
+    attach_url = normalize_attach_url(raw_attach, port) if raw_attach is not None else None
+
     arg_auto_restart = bool(getattr(args, "auto_restart", False))
     env_auto_restart = bool(_parse_bool_env("CHROME_CDP_AUTO_RESTART"))
     auto_restart = arg_auto_restart or env_auto_restart
@@ -171,6 +220,12 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
     if max_memory_mb is not None and max_memory_mb <= 0:
         raise server.ServerError(f"--max-memory must be positive: {max_memory_mb}")
 
+    supervise = bool(getattr(args, "supervise", False))
+    if attach_url and (supervise or auto_restart or max_memory_mb is not None):
+        raise server.ServerError(
+            "--attach cannot be combined with --supervise, --auto-restart, or --max-memory"
+        )
+
     return RunSettings(
         port=port,
         bind=bind,
@@ -186,7 +241,8 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
         user_agent=user_agent,
         auto_restart=auto_restart,
         max_memory_mb=max_memory_mb,
-        supervise=bool(getattr(args, "supervise", False)),
+        supervise=supervise,
+        attach_url=attach_url,
         explicit_port=int(arg_port) if arg_port is not None else None,
         explicit_bind=arg_bind,
         explicit_headed=headed,
@@ -253,6 +309,9 @@ def merge_previous_state(previous: state.State, settings: RunSettings) -> RunSet
             else previous.max_memory_mb
         ),
         supervise=settings.supervise or (previous.supervisor_pid is not None),
+        attach_url=(
+            settings.attach_url if settings.attach_url is not None else previous.attach_url
+        ),
         explicit_port=settings.explicit_port,
         explicit_bind=settings.explicit_bind,
         explicit_headed=settings.explicit_headed,
@@ -301,6 +360,8 @@ def warn_if_mismatched(current: state.State, settings: RunSettings) -> None:
         diffs.append(
             f"--viewport {settings.explicit_viewport} (running: {current.viewport or 'default'})"
         )
+    if settings.attach_url is not None and settings.attach_url != current.attach_url:
+        diffs.append(f"--attach {settings.attach_url} (running: {current.attach_url or 'managed'})")
     if diffs:
         joined = ", ".join(diffs)
         print(
@@ -322,6 +383,8 @@ def is_live(current: state.State | None) -> tuple[bool, dict[str, str] | None]:
 
 def cleanup_dead_or_hung(current: state.State) -> None:
     """Stop a hung Chrome process we still own before replacing it."""
+    if current.attached:
+        return
     if current.alive() and server.owns_process(current.pid, current.user_data_dir):
         server.stop(current.pid)
         if current.port > 0:
@@ -411,8 +474,55 @@ def launch_and_record(
     return record, info
 
 
+def ensure_attached(settings: RunSettings) -> tuple[state.State, dict[str, str], bool]:
+    """Attach to an already running external Chrome instead of launching one."""
+    attach_url = settings.attach_url or ""
+    host, port = attach_endpoint(attach_url)
+    info = server.endpoint_alive(port, bind=host)
+    if not info:
+        raise server.ServerError(
+            f"no live CDP endpoint at {attach_url}; start Chrome with "
+            f"--remote-debugging-port={port} or check the URL"
+        )
+    directory, state_path, _ = state_paths(settings.name)
+    with state.locked(directory) as acquired:
+        if not acquired:
+            raise server.ServerError("timed out waiting for chrome-cdp instance lock")
+        current = state.State.load(state_path)
+        live, current_info = is_live(current)
+        if live and current is not None and current_info is not None:
+            if not current.attached:
+                raise server.ServerError(
+                    f"instance {settings.name!r} is already managed by chrome-cdp; "
+                    "stop it before attaching to an external browser"
+                )
+            warn_if_mismatched(current, settings)
+            return current, current_info, True
+        if current is not None:
+            cleanup_dead_or_hung(current)
+        state_path.unlink(missing_ok=True)
+        record = state.State(
+            pid=0,
+            port=port,
+            bind=host,
+            endpoint=str(info.get("webSocketDebuggerUrl", "")),
+            user_data_dir="",
+            log_path="",
+            chrome=str(info.get("Browser", "")),
+            headless=False,
+            name=settings.name,
+            started_at=time.time(),
+            attached=True,
+            attach_url=attach_url,
+        )
+        record.save(state_path)
+        return record, info, False
+
+
 def ensure_detached(settings: RunSettings) -> tuple[state.State, dict[str, str], bool]:
     """Ensure the named instance is running; returns ``(state, info, reused)``."""
+    if settings.attach_url:
+        return ensure_attached(settings)
     directory, state_path, log_path = state_paths(settings.name)
     with state.locked(directory) as acquired:
         if not acquired:
@@ -444,6 +554,11 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
         if not current:
             state_path.unlink(missing_ok=True)
             return "not_running", None
+
+        if current.attached:
+            state_path.unlink(missing_ok=True)
+            state.set_active_target(directory, None)
+            return "detached", current
 
         killed_any = False
         if (
@@ -477,6 +592,8 @@ def format_stop_message(outcome: str, prev: state.State | None) -> str:
     pid = prev.pid if prev else 0
     if outcome == "stopped":
         return "stopped"
+    if outcome == "detached":
+        return "detached (external browser left running)"
     if outcome == "stale_dead":
         return f"cleaned stale state (pid {pid} already exited)"
     if outcome == "stale_reused":
@@ -502,7 +619,10 @@ def print_running_summary(
     *,
     reused: bool = False,
 ) -> None:
-    label = "running (reused)" if reused else "listening"
+    if record.attached:
+        label = "attached (reused)" if reused else "attached"
+    else:
+        label = "running (reused)" if reused else "listening"
     print(f"{label:<16} {record.endpoint_url}")
     browser_ver = info.get("Browser")
     if browser_ver:
