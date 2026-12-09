@@ -1,7 +1,7 @@
 Starting fixture server on http://127.0.0.1:8765
 Starting headless Chrome in an isolated profile
 
-listening        http://127.0.0.1:43285
+listening        http://127.0.0.1:39121
 browser          Chrome/158.0.8127.107
 
 $ chrome-cdp open http://127.0.0.1:8765/dashboard.html --snap --stats
@@ -54,7 +54,7 @@ $ chrome-cdp eval fetch('/api/v1/services/1001/restart', {method: 'POST'}).then(
 
 $ chrome-cdp net --failed
 METHOD  STATUS  DURATION  TYPE   URL
-POST    501     2ms       fetch  http://127.0.0.1:8765/api/v1/services/1001/restart [failed]
+POST    501     1ms       fetch  http://127.0.0.1:8765/api/v1/services/1001/restart [failed]
 
 $ chrome-cdp text --markdown --selector main
 ## Cluster status
