@@ -1,0 +1,77 @@
+Starting fixture server on http://127.0.0.1:8765
+Starting headless Chrome in an isolated profile
+
+listening        http://127.0.0.1:43285
+browser          Chrome/158.0.8127.107
+
+$ chrome-cdp open http://127.0.0.1:8765/dashboard.html --snap --stats
+opened http://127.0.0.1:8765/dashboard.html | Operations Console
+@ http://127.0.0.1:8765/dashboard.html | Operations Console
+h1 "Operations Console"
+navigation "Primary"
+  [e1] link "Overview"
+  [e2] link "Services"
+  [e3] link "Filters"
+region "Cluster status"
+  h2 "Cluster status"
+  "Region us-east-1. 48 services registered."
+  "Last action: none"
+region "Services"
+  h2 "Services"
+  columnheader "ID"
+  columnheader "SERVICE"
+  columnheader "STATUS"
+  columnheader "REPLICAS"
+  columnheader "ACTION"
+  cell "#1001"
+  cell "payments-api-1001"
+...
+# 360 lines (63 refs) from 1078 raw AX nodes (-67%)
+
+$ chrome-cdp snap -i --stats
+@ http://127.0.0.1:8765/dashboard.html | Operations Console
+[e1] link "Overview"
+[e2] link "Services"
+[e3] link "Filters"
+[e4] button "Restart #1001"
+[e5] button "Restart #1002"
+[e6] button "Restart #1003"
+[e7] button "Restart #1004"
+[e8] button "Restart #1005"
+[e9] button "Restart #1006"
+...
+# 63 lines (63 refs) from 1078 raw AX nodes (-94%)
+
+$ chrome-cdp click e4 --stats
+clicked [e4] button "Restart #1001"
+- "Last action: none"
++ "Last action: restarted 1001"
+~ [e4] button "Restart #1001" focused  (was: +focused)
+# diff +1 -1 ~1 (108 vs 7770 chars, -99%)
+
+$ chrome-cdp eval fetch('/api/v1/services/1001/restart', {method: 'POST'}).then((r) => r.status)
+501
+
+$ chrome-cdp net --failed
+METHOD  STATUS  DURATION  TYPE   URL
+POST    501     2ms       fetch  http://127.0.0.1:8765/api/v1/services/1001/restart [failed]
+
+$ chrome-cdp text --markdown --selector main
+## Cluster status
+
+Region us-east-1. 48 services registered.
+
+Last action: restarted 1001
+
+## Services
+
+| ID | SERVICE | STATUS | REPLICAS | ACTION |
+| --- | --- | --- | --- | --- |
+| #1001 | payments-api-1001 deployment | degraded | 6 pods | Restart #1001 |
+| #1002 | payments-api-1002 deployment | idle | 7 pods | Restart #1002 |
+| #1003 | payments-api-1003 deployment | running | 8 pods | Restart #1003 |
+| #1004 | payments-api-1004 deployment | running | 9 pods | Restart #1004 |
+| #1005 | payments-api-1005 deployment | degraded | 10 pods | Restart #1005 |
+| #1006 | payments-api-1006 deployment | idle | 11 pods | Restart #1006 |
+...
+
