@@ -79,7 +79,7 @@ source = ["chrome_cdp"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 70
+fail_under = 75
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

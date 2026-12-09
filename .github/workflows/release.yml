@@ -10,6 +10,11 @@ on:
         description: "Tag to publish (for example v0.6.1)"
         required: true
         type: string
+      dry_run:
+        description: "Verify and build only; do not create a GitHub Release or publish to PyPI"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -118,7 +123,7 @@ jobs:
           if-no-files-found: error
 
   github-release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && !inputs.dry_run
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -151,7 +156,7 @@ jobs:
           generate_release_notes: true
 
   pypi:
-    if: vars.PYPI_PUBLISH == 'true'
+    if: vars.PYPI_PUBLISH == 'true' && !inputs.dry_run
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10

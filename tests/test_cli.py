@@ -556,6 +556,21 @@ def test_attach_url_normalization() -> None:
         common.attach_endpoint("http://127.0.0.1:0")
 
 
+def test_attach_warns_for_non_loopback_endpoints(capsys: pytest.CaptureFixture[str]) -> None:
+    common.warn_if_remote_attach("http://127.0.0.1:9222")
+    common.warn_if_remote_attach("http://localhost:9222")
+    common.warn_if_remote_attach("http://[::1]:9222")
+    assert capsys.readouterr().err == ""
+
+    common.warn_if_remote_attach("http://10.1.2.3:9222")
+    err = capsys.readouterr().err
+    assert "not a loopback address" in err
+    assert "no authentication" in err
+
+    common.warn_if_remote_attach("http://chrome.internal:9222")
+    assert "not a loopback address" in capsys.readouterr().err
+
+
 def test_attach_records_and_detaches_external_browser(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

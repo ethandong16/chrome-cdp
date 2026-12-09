@@ -11,6 +11,55 @@ from typing import Any, TextIO
 from . import __version__, browser, cdp, pipeline, server, state, targets
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
+# Structured tool output (``outputSchema`` plus ``structuredContent``) was added in
+# MCP 2025-06-18. Only emit it for clients that negotiated that revision or later so
+# older clients keep receiving the plain text content they expect.
+STRUCTURED_OUTPUT_VERSION = "2025-06-18"
+
+# Output schemas keyed by tool name. Tools without an entry keep text-only results.
+_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "browser_console": {
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "level": {"type": "string"},
+                        "text": {"type": "string"},
+                        "source": {"type": "string"},
+                        "line": {"type": "integer"},
+                        "timestamp": {"type": "number"},
+                    },
+                },
+            },
+            "count": {"type": "integer"},
+        },
+        "required": ["entries", "count"],
+    },
+    "browser_net": {
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "method": {"type": "string"},
+                        "status": {"type": "integer"},
+                        "duration_ms": {"type": "number"},
+                        "type": {"type": "string"},
+                        "failed": {"type": "boolean"},
+                        "url": {"type": "string"},
+                    },
+                },
+            },
+            "count": {"type": "integer"},
+        },
+        "required": ["entries", "count"],
+    },
+}
 
 EnsureBrowserFn = Callable[[], tuple[state.State, Path]]
 
@@ -592,16 +641,50 @@ def _slim_tool(tool: dict[str, Any]) -> dict[str, Any]:
 
 def tool_definitions(*, slim: bool = False) -> list[dict[str, Any]]:
     """Return MCP tool definitions (11 in native mode, 4 in slim mode)."""
-    if slim:
-        return [_slim_tool(tool) for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
-    return list(_ALL_TOOLS)
+    tools = (
+        [_slim_tool(tool) for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
+        if slim
+        else list(_ALL_TOOLS)
+    )
+    for tool in tools:
+        schema = _OUTPUT_SCHEMAS.get(str(tool["name"]))
+        if schema is not None:
+            tool["outputSchema"] = schema
+    return tools
 
 
-def _diagnostic_json(entries: list[dict[str, Any]], args: dict[str, Any]) -> str:
+def _parse_version(raw: str) -> tuple[int, ...]:
+    """Parse a ``YYYY-MM-DD`` protocol version into a comparable tuple."""
+    parts = raw.strip().split("-")
+    if len(parts) != 3:
+        raise ValueError(f"invalid protocol version: {raw!r}")
+    return tuple(int(part) for part in parts)
+
+
+def _diagnostic_entries(
+    entries: list[dict[str, Any]], args: dict[str, Any]
+) -> list[dict[str, Any]]:
     limit = max(0, int(args.get("limit", 50)))
     if limit:
         entries = entries[-limit:]
-    return json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+    return entries
+
+
+def _diagnostic_json(entries: list[dict[str, Any]], args: dict[str, Any]) -> str:
+    return json.dumps(_diagnostic_entries(entries, args), ensure_ascii=False, separators=(",", ":"))
+
+
+def _structured_result(
+    tool_name: str,
+    entries: list[dict[str, Any]],
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    """Return a text result plus ``structuredContent`` for the diagnostic tools."""
+    limited = _diagnostic_entries(entries, args)
+    text = json.dumps(limited, ensure_ascii=False, separators=(",", ":"))
+    out = _text_result(text)
+    out["structuredContent"] = {"entries": limited, "count": len(limited)}
+    return out
 
 
 def _text_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
@@ -633,6 +716,8 @@ class NativeMCPServer:
         self._slim = slim
         self._tools = tool_definitions(slim=slim)
         self._tool_names = {tool["name"] for tool in self._tools}
+        # Set from the client's requested protocolVersion during initialize.
+        self._client_protocol: str | None = None
 
     def _connect(
         self,
@@ -848,17 +933,10 @@ class NativeMCPServer:
             return _text_result(res.format_text())
 
         if name == "browser_console":
-            with self._connect(args) as page:
-                entries = page.console_logs(wait_ms=int(args.get("wait_ms", 500)))
-            return _text_result(_diagnostic_json(entries, args))
+            return _text_result(_diagnostic_json(self._call_diagnostic(name, args), args))
 
         if name == "browser_net":
-            with self._connect(args) as page:
-                entries = page.net_logs(
-                    wait_ms=int(args.get("wait_ms", 500)),
-                    failed_only=bool(args.get("failed", False)),
-                )
-            return _text_result(_diagnostic_json(entries, args))
+            return _text_result(_diagnostic_json(self._call_diagnostic(name, args), args))
 
         if name == "browser_text":
             with self._connect(args) as page:
@@ -1010,7 +1088,14 @@ class NativeMCPServer:
             return _error_response(msg_id, -32602, f"Invalid params: {invalid}")
 
         try:
-            result = self._call_tool(tool_name, arguments)
+            if tool_name in _OUTPUT_SCHEMAS:
+                # Diagnostic tools expose structured data so clients can parse entries.
+                entries = self._call_diagnostic(tool_name, arguments)
+                result = _structured_result(tool_name, entries, arguments)
+                if not self._structured_output_enabled():
+                    result.pop("structuredContent", None)
+            else:
+                result = self._call_tool(tool_name, arguments)
         except (
             browser.BrowserError,
             targets.TargetError,
@@ -1022,6 +1107,29 @@ class NativeMCPServer:
         ) as exc:
             result = _text_result(str(exc), is_error=True)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+    def _call_diagnostic(self, tool_name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
+        """Collect raw diagnostic entries for tools that declare an output schema."""
+        if tool_name == "browser_console":
+            with self._connect(args) as page:
+                return page.console_logs(wait_ms=int(args.get("wait_ms", 500)))
+        if tool_name == "browser_net":
+            with self._connect(args) as page:
+                return page.net_logs(
+                    wait_ms=int(args.get("wait_ms", 500)),
+                    failed_only=bool(args.get("failed", False)),
+                )
+        raise browser.BrowserError(f"no diagnostic collector for {tool_name!r}")
+
+    def _structured_output_enabled(self) -> bool:
+        """Return True when the client negotiated MCP 2025-06-18 or later."""
+        version = self._client_protocol
+        if not version:
+            return False
+        try:
+            return _parse_version(version) >= _parse_version(STRUCTURED_OUTPUT_VERSION)
+        except ValueError:
+            return False
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request or notification."""
@@ -1054,6 +1162,9 @@ class NativeMCPServer:
                 else _error_response(msg_id, -32601, f"Method not found: {method}")
             )
         elif method == "initialize":
+            requested = params.get("protocolVersion")
+            if isinstance(requested, str) and requested.strip():
+                self._client_protocol = requested.strip()
             reply = {
                 "jsonrpc": "2.0",
                 "id": msg_id,

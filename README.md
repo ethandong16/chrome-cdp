@@ -286,7 +286,9 @@ Known boundaries:
 
 - `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
 - Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
-- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`).
+- Closed shadow roots are not pierced. `snap`, `text`, and `>>>` selectors traverse open shadow roots only; components that attach a `closed` shadow root stay opaque to the accessibility tree.
+- Child frames are stitched up to 24 frames and 4 levels of nesting. Out-of-process (cross-origin) iframes are attached as separate targets, so very deeply nested or heavily framed pages may drop the deepest subtrees from a snapshot.
+- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`). Windows is not supported.
 
 ## State files and security
 

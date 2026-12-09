@@ -27,7 +27,7 @@ Defaults that limit exposure:
 
 - Do not bind the CDP port to a public interface (`--bind 0.0.0.0`) on untrusted networks. Forward the loopback port over SSH (`ssh -N -L 9222:127.0.0.1:9222 user@host`) for remote access.
 - Do not point `--profile` at your daily personal browser profile when AI agents or scripts drive Chrome. To reuse an already running browser, pass its explicit CDP endpoint with `--attach` and keep that port on loopback or behind an SSH tunnel.
-- `--attach` trusts the remote CDP endpoint completely. Only attach to a browser and endpoint you started yourself; never expose the attached port to an untrusted network.
+- `--attach` trusts the remote CDP endpoint completely. Only attach to a browser and endpoint you started yourself; never expose the attached port to an untrusted network. Plain HTTP is the only supported transport, so an attach across a network sends every CDP command in clear text. `chrome-cdp` prints a warning on stderr when `--attach` resolves to a non-loopback host.
 - Treat page content returned by `snap`, `text`, or `eval` as untrusted input when passing it to an LLM (prompt injection).
 - Use `--extra-arg=--no-sandbox` only inside isolated containers that lack kernel user namespaces.
 
