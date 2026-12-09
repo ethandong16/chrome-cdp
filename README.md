@@ -1,15 +1,90 @@
 # chrome-cdp
 
-`chrome-cdp` runs and supervises local Chrome instances over the Chrome DevTools Protocol (CDP), and provides a pure-Python browser CLI and stdio MCP server.
+[![CI](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml/badge.svg)](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
+[![Python versions](https://img.shields.io/pypi/pyversions/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-It uses only the Python 3.10+ standard library at runtime. Node.js, Playwright, and Pillow are not required.
+`chrome-cdp` runs and supervises local Chrome instances over the Chrome DevTools Protocol (CDP), and exposes them as a browser CLI and a stdio MCP server for agents and scripts.
+
+It is pure Python: the WebSocket client, CDP client, and MCP server are all built on the Python 3.10+ standard library, so a run needs no Node.js, Playwright, or extra packages.
+
+**Why it is different**
+
+- **No runtime dependencies.** The RFC 6455 WebSocket client, CDP client, and stdio MCP server ship in the package and use only the standard library.
+- **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.6% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 3,335 characters. All three numbers come from scripts in `benchmarks/`.
+- **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes.
+- **Built for long-running agents.** Named instances, crash auto-restart with backoff, an RSS watchdog, and loopback-only defaults keep a browser available across many tool calls.
+
+![chrome-cdp demo](docs/demo.gif)
+
+## Quick start
+
+Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux or macOS.
 
 ```bash
-chrome-cdp start                     # Launch Chrome on 127.0.0.1:9222
-chrome-cdp open https://example.com --snap
-chrome-cdp click e1                  # Dispatch CDP mouse input and print AX diff
-chrome-cdp ls                        # Show PID, endpoint, mode, RSS memory, tabs, uptime
+uv tool install chrome-cdp
 ```
+
+`pipx install chrome-cdp` works as an alternative. Then drive a browser:
+
+```bash
+chrome-cdp start
+chrome-cdp open https://example.com --snap
+chrome-cdp click e1 --stats
+chrome-cdp text --markdown
+```
+
+`open --snap` prints a compressed accessibility (AX) tree with `[eN]` refs instead of raw HTML:
+
+```text
+@ http://127.0.0.1:37265/ | Playground
+h1 "Playground Title"
+[e1] textbox "Name" val="old-value"
+[e2] combobox "Role" val="Developer" collapsed
+  [e3] option "Developer" selected
+  [e4] option "Operator"
+[e5] checkbox "Accept terms"
+[e6] button "Save Profile"
+"idle"
+! vision: [c1] <canvas> 322x182 @(8,195) center=(169,286) "Game Canvas"
+```
+
+### Other install methods
+
+From source:
+
+```bash
+git clone https://github.com/ethandong16/chrome-cdp.git
+cd chrome-cdp
+uv tool install --editable .
+```
+
+## How it compares
+
+| Capability | chrome-cdp | chrome-devtools-mcp | Playwright MCP | Puppeteer |
+| --- | --- | --- | --- | --- |
+| Runtime dependencies | none (stdlib) | Node.js | Node.js, Playwright browsers | Node.js, Chrome download |
+| MCP tool schema size | 3,335 chars (4 tools), 15,005 chars (11 tools) | not measured here | not measured here | no MCP server |
+| Compressed AX snapshot with diffs | yes, compressed tree plus incremental diffs | partial, snapshot without diffs | partial, aria snapshot without diffs | no |
+| Headed SSO login takeover | yes, `login` resumes headless | no | partial, headed browser with persistent profile | no |
+| Multi-instance with crash supervisor | yes, named instances, auto-restart, RSS watchdog | no | no | no |
+| Network and console diagnostics | yes, `net` and `console` commands | yes, full DevTools access | partial, request list and console messages | partial, through page events in code |
+| Cross-browser support | no, Chromium only | no, Chrome | yes, Chromium, Firefox, WebKit | yes, Chrome and Firefox |
+| Request interception and mocking | no | no | yes, route handlers | yes, `setRequestInterception` |
+
+Schema sizes for `chrome-cdp` come from `benchmarks/compare.py`. Cells for other tools describe their documented feature sets at the time of writing; check their own docs before relying on a cell.
+
+A Playwright or Puppeteer script can still drive the same browser through `connect_over_cdp` (Playwright) or `connect` (Puppeteer) while `chrome-cdp` supervises it.
+
+### Known boundaries
+
+- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
+- Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
+- Closed shadow roots are not pierced. `snap`, `text`, and `>>>` selectors traverse open shadow roots only; components that attach a `closed` shadow root stay opaque to the accessibility tree.
+- Child frames are stitched up to 24 frames and 4 levels of nesting. Out-of-process (cross-origin) iframes are attached as separate targets, so very deeply nested or heavily framed pages may drop the deepest subtrees from a snapshot.
+- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`). Windows is not supported.
+- Closed Shadow DOM is not pierced. Selectors support `host >>> inner` for open shadow roots only.
 
 ## How snapshots and diffs work
 
@@ -45,25 +120,9 @@ Snapshots stitch both same-origin and out-of-process child iframe AX subtrees un
 
 - Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
 - Keep authenticated sessions isolated per instance. Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Session-only cookies created during login are captured in memory and restored after the restart; `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
-- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode with 4 tools.
+- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 3,335 characters and the 11-tool native schema is 15,005 characters.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
 - Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files, serialize state changes with blocking `flock`, bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
-
-## Installation
-
-Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux or macOS.
-
-```bash
-uv tool install chrome-cdp
-```
-
-From source:
-
-```bash
-git clone https://github.com/ethandong16/chrome-cdp.git
-cd chrome-cdp
-uv tool install --editable .
-```
 
 ## CLI reference
 
@@ -205,7 +264,9 @@ Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwrig
 
 ## Benchmarks
 
-### Synthetic dashboard (`benchmarks/compare.py`)
+Every number in this section comes from one of the three scripts below, and each subsection states the command that produces its table. Numbers are medians from a single Linux machine, so treat them as relative size and latency comparisons rather than universal figures. Reproduce them on your hardware before quoting them.
+
+### Synthetic dashboard (`benchmarks/compare.py`, 30 rows)
 
 Run `uv run python benchmarks/compare.py`. It checks for a Chrome, Chromium, Brave, or Edge binary first and prints an actionable error if none is found. `--rounds` (default 1) and `--warmup` control repetition and report the median of measured rounds.
 
@@ -228,7 +289,7 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 
-### Deterministic local fixtures (`benchmarks/local_fixtures.py`)
+### Local fixtures (`benchmarks/local_fixtures.py`, larger pages)
 
 The fixture pages under `benchmarks/fixtures/` are self-contained HTML with inline CSS and JavaScript and no external requests. The script serves them over loopback, starts an isolated Chrome instance in a temporary `CHROME_CDP_HOME`, and measures payload sizes per fixture. It clears the ref cache before every fixture so ref ids and output sizes do not depend on earlier navigations.
 
@@ -273,22 +334,6 @@ Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) 
 | Excalidraw Canvas + MDN Shadow | 3/3 | 92,359 | 61,604 | 1,902 (-97.9%) | 1,307 | 467 | 9 ms |
 
 `benchmarks/real_sites.py` also includes a 7th scenario checking canvas and `shot --som` detection inside the ECharts editor's blank-`src` iframe.
-
-## Comparison and limitations
-
-| Tool | Best for | Trade-offs vs `chrome-cdp` |
-| --- | --- | --- |
-| Playwright | Cross-browser E2E suites, network mocking, tracing, assertions | Heavier install; connects cleanly to `chrome-cdp` via `connect_over_cdp` |
-| `chrome-devtools-mcp` | Full DevTools inspection (network, console, Lighthouse, performance traces) | Requires Node.js and exposes a larger tool schema; bridged via `chrome-cdp mcp --devtools` |
-| `chrome-cdp` | Supervised local Chrome, compact snapshots/diffs, zero-Node MCP | Chromium-only; no built-in network interception, closed Shadow DOM piercing, or Firefox/WebKit support |
-
-Known boundaries:
-
-- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
-- Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
-- Closed shadow roots are not pierced. `snap`, `text`, and `>>>` selectors traverse open shadow roots only; components that attach a `closed` shadow root stay opaque to the accessibility tree.
-- Child frames are stitched up to 24 frames and 4 levels of nesting. Out-of-process (cross-origin) iframes are attached as separate targets, so very deeply nested or heavily framed pages may drop the deepest subtrees from a snapshot.
-- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`). Windows is not supported.
 
 ## State files and security
 
