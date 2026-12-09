@@ -13,9 +13,23 @@ set -eu
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURES="$ROOT/benchmarks/fixtures"
-CDP="${CHROME_CDP:-chrome-cdp}"
 PORT=8765
 INSTANCE="demo"
+
+# Resolve a usable chrome-cdp entry point. CI runs from a checkout where the
+# console script lives in .venv, not on PATH, so fall back to it before giving
+# up. CHROME_CDP overrides everything.
+CDP="${CHROME_CDP:-}"
+if [ -z "$CDP" ]; then
+    if command -v chrome-cdp >/dev/null 2>&1; then
+        CDP="$(command -v chrome-cdp)"
+    elif [ -x "$ROOT/.venv/bin/chrome-cdp" ]; then
+        CDP="$ROOT/.venv/bin/chrome-cdp"
+    else
+        printf 'error: chrome-cdp not found; install it or set CHROME_CDP\n' >&2
+        exit 1
+    fi
+fi
 
 CHROME_CDP_HOME="$(mktemp -d)"
 export CHROME_CDP_HOME
@@ -36,11 +50,18 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# echo_cmd COMMAND... prints the command with the resolved binary shown as
+# "chrome-cdp", so a transcript from a checkout using .venv matches one using
+# a globally installed binary.
+echo_cmd() {
+    printf '$ chrome-cdp'
+    printf ' %s' "${@:2}"
+    printf '\n'
+}
+
 # run COMMAND... echoes the command as typed, then runs it.
 run() {
-    printf '$'
-    printf ' %s' "$@"
-    printf '\n'
+    echo_cmd "$@"
     "$@"
     printf '\n'
 }
@@ -52,9 +73,7 @@ run_sliced() {
     first=$1
     last=$2
     shift 2
-    printf '$'
-    printf ' %s' "$@"
-    printf '\n'
+    echo_cmd "$@"
     tmp="$(mktemp)"
     if "$@" >"$tmp" 2>&1; then
         status=0
