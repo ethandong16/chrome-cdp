@@ -1,6 +1,6 @@
 [project]
 name = "chrome-cdp"
-version = "0.6.1"
+version = "0.6.2"
 description = "Supervised local Chrome manager, low-token browser CLI, and zero-Node MCP server over CDP"
 readme = "README.md"
 license = "MIT"

@@ -4,19 +4,25 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-10
+
 ### Added
 - MCP clients that negotiate protocol version 2025-06-18 or later receive `outputSchema` on `browser_console` and `browser_net` plus a `structuredContent` payload alongside the text content. Older clients keep the text-only result, and the negotiated version is recorded during `initialize`.
 - The release workflow accepts a `dry_run` input that runs verification and the build without creating a GitHub Release or publishing to PyPI.
+- `scripts/demo.sh` runs a reproducible walkthrough against the local fixtures with an isolated profile, and `scripts/render_demo_gif.py` turns its transcript into the animated `docs/demo.gif` used by the README.
 
 ### Fixed
 - `run` pipelines now reject unknown step options instead of silently ignoring them, so a typo such as `selctor` fails with the step index, action, and offending name.
 - `--attach` now prints a warning on stderr when the endpoint host is not loopback, because CDP has no authentication and plain HTTP sends every command in clear text.
 - The E2E suite reports the failing stage name and command, so a failure points at one phase of the workflow instead of a single monolithic assertion.
+- The tabs pruning E2E case creates several blank tabs and prunes with `--blank-only`, so it no longer depends on which tab Chrome left active.
 
 ### Changed
 - The `--slim` MCP server now uses a compact `browser_run` step schema and omits per-parameter descriptions. The slim tool list drops from 10,758 to 3,335 characters while keeping action-key, value-shape, and unknown-option validation; `--native` is unchanged.
 - `README.md` and `SECURITY.md` now state the closed shadow root, 24-frame/4-level iframe stitching, and Windows limitations, and describe the `--attach` warning and its trust boundary.
 - The coverage floor rises from 70 to 75 percent. Supervisor coverage goes from 57 to 86 percent and `browser.py` from 66 to 72 percent through new unit tests for restart, cookie restore, hover, fill, press, select, scroll, wait, and text paths.
+- The README opens with CI, PyPI, Python, and license badges, a quick start, and a capability matrix, and every quoted payload number names the benchmark script that produces it. The demo script is smoke-tested in CI so the GIF cannot drift silently.
+- PyPI metadata names agent-oriented keywords (`mcp-server`, `ai-agents`, `browser-automation`, `agent-tools`, `llm`), points Homepage at PyPI, and adds a Documentation URL. The deprecated MIT license classifier is omitted because `license = "MIT"` already emits `License-Expression: MIT`.
 
 ## [0.6.1] - 2026-12-09
 
