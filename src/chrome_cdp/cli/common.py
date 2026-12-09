@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import shlex
 import sys
@@ -84,6 +85,36 @@ def normalize_attach_url(raw: str, port: int = DEFAULT_PORT) -> str:
     if not parsed.netloc:
         raise server.ServerError(f"invalid --attach URL {raw!r}: missing host")
     return urllib.parse.urlunsplit((scheme, parsed.netloc, "", "", ""))
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return True for loopback IP literals and the ``localhost`` family."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def warn_if_remote_attach(attach_url: str) -> None:
+    """Warn on stderr when ``--attach`` targets a non-loopback CDP endpoint.
+
+    CDP has no authentication, so an attached endpoint grants full control of that
+    browser and its profile, and plain HTTP sends every command in clear text.
+    """
+    host, _port = attach_endpoint(attach_url)
+    if _is_loopback_host(host):
+        return
+    print(
+        f"warning: --attach {attach_url} is not a loopback address; CDP has no "
+        "authentication, so any network peer that can reach it can drive that "
+        "browser, read its cookies, and evaluate JavaScript. Tunnel remote CDP "
+        "over SSH instead of attaching across an untrusted network.",
+        file=sys.stderr,
+    )
 
 
 def attach_endpoint(attach_url: str) -> tuple[str, int]:
@@ -482,6 +513,7 @@ def launch_and_record(
 def ensure_attached(settings: RunSettings) -> tuple[state.State, dict[str, str], bool]:
     """Attach to an already running external Chrome instead of launching one."""
     attach_url = settings.attach_url or ""
+    warn_if_remote_attach(attach_url)
     host, port = attach_endpoint(attach_url)
     info = server.endpoint_alive(port, bind=host)
     if not info:

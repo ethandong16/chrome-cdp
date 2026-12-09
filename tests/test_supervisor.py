@@ -238,3 +238,326 @@ def test_supervise_loop_keeps_state_when_it_no_longer_matches(
     loaded = state.State.load(state_path)
     assert loaded is not None
     assert loaded.pid == 9999
+
+
+def test_supervise_loop_reuses_running_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings()
+    _directory, state_path, log_path = common.state_paths(settings.name)
+    existing = _record(0, log_path, pid=5000)
+    existing.save(state_path)
+
+    monkeypatch.setattr(common, "is_live", lambda _state: (True, {"Browser": "Chrome/Test"}))
+    monkeypatch.setattr(common, "warn_if_mismatched", lambda *_a, **_k: None)
+    monkeypatch.setattr(common, "print_running_summary", lambda *_a, **_k: None)
+    launched: list[int] = []
+
+    def unexpected_launch(*_args: Any, **_kwargs: Any) -> tuple[state.State, dict[str, str]]:
+        launched.append(1)
+        return existing, {}
+
+    monkeypatch.setattr(common, "launch_and_record", unexpected_launch)
+
+    assert supervisor.supervise_loop(settings) == 0
+    assert launched == []
+    assert state_path.exists()
+
+
+def test_supervise_loop_exits_when_launch_fails_without_auto_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=False)
+
+    def fail_launch(*_args: Any, **_kwargs: Any) -> tuple[state.State, dict[str, str]]:
+        raise server.ServerError("port already in use")
+
+    monkeypatch.setattr(common, "launch_and_record", fail_launch)
+    monkeypatch.setattr(common, "is_live", lambda _state: (False, None))
+    monkeypatch.setattr(common, "tail_to_stream", lambda *_a, **_k: None)
+
+    assert supervisor.supervise_loop(settings) == 1
+
+
+def test_supervise_loop_retries_launch_after_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relaunch failure after a crash is retried; the first launch failure is not."""
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    attempts: list[int] = []
+
+    def flaky_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        attempts.append(1)
+        if len(attempts) == 2:
+            # The second attempt follows a crash, so the loop must retry it.
+            raise server.ServerError("port not ready")
+        record = _record(len(attempts), log_path, pid=8000 + len(attempts))
+        record.save(state_path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def stop_after_retry(_seconds: float, _should_stop: Any) -> None:
+        if len(attempts) >= 3:
+            raise _StopLoop
+
+    monkeypatch.setattr(common, "launch_and_record", flaky_launch)
+    monkeypatch.setattr(common, "is_live", lambda _state: (False, None))
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_retry)
+
+    with pytest.raises(_StopLoop):
+        supervisor.supervise_loop(settings)
+
+    assert len(attempts) == 3
+
+
+def test_supervise_loop_does_not_retry_first_launch_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    attempts: list[int] = []
+
+    def fail_launch(*_args: Any, **_kwargs: Any) -> tuple[state.State, dict[str, str]]:
+        attempts.append(1)
+        raise server.ServerError("port not ready")
+
+    monkeypatch.setattr(common, "launch_and_record", fail_launch)
+    monkeypatch.setattr(common, "is_live", lambda _state: (False, None))
+    monkeypatch.setattr(common, "tail_to_stream", lambda *_a, **_k: None)
+
+    assert supervisor.supervise_loop(settings) == 1
+    assert len(attempts) == 1
+
+
+def test_supervise_loop_restores_cookies_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    launches: list[state.State] = []
+    restored: list[list[dict[str, Any]]] = []
+
+    def fake_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        record = _record(len(launches), log_path, pid=6000 + len(launches))
+        launches.append(record)
+        record.save(state_path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def fake_reinject(cookies: list[dict[str, Any]], *_a: Any, **_k: Any) -> int:
+        restored.append(cookies)
+        return len(cookies)
+
+    # The first browser stays alive for a few monitor ticks so the loop captures
+    # cookies, then reports dead so it restarts and reinjects them.
+    alive_calls: list[int] = []
+
+    def alive(pid: int) -> bool:
+        if pid != 6000:
+            return False
+        alive_calls.append(1)
+        return len(alive_calls) <= 3
+
+    def stop_after_restart(_seconds: float, _should_stop: Any) -> None:
+        if len(launches) >= 2:
+            raise _StopLoop
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    monkeypatch.setattr(server, "alive", alive)
+    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        session, "capture_session_cookies", lambda *_a, **_k: [{"name": "JSESSIONID"}]
+    )
+    monkeypatch.setattr(session, "reinject_session_cookies", fake_reinject)
+    monkeypatch.setattr(supervisor, "_COOKIE_SNAPSHOT_INTERVAL_S", 0.0)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_restart)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(_StopLoop):
+        supervisor.supervise_loop(settings)
+
+    assert len(launches) == 2
+    assert restored and restored[0][0]["name"] == "JSESSIONID"
+
+
+def test_supervise_loop_survives_cookie_restore_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    launches: list[state.State] = []
+
+    def fake_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        record = _record(len(launches), log_path, pid=7000 + len(launches))
+        launches.append(record)
+        record.save(state_path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def fail_reinject(*_args: Any, **_kwargs: Any) -> int:
+        raise session.SessionCookieError("connection closed")
+
+    alive_calls: list[int] = []
+
+    def alive(pid: int) -> bool:
+        if pid != 7000:
+            return False
+        alive_calls.append(1)
+        return len(alive_calls) <= 3
+
+    def stop_after_restart(_seconds: float, _should_stop: Any) -> None:
+        if len(launches) >= 2:
+            raise _StopLoop
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    monkeypatch.setattr(server, "alive", alive)
+    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        session, "capture_session_cookies", lambda *_a, **_k: [{"name": "JSESSIONID"}]
+    )
+    monkeypatch.setattr(session, "reinject_session_cookies", fail_reinject)
+    monkeypatch.setattr(supervisor, "_COOKIE_SNAPSHOT_INTERVAL_S", 0.0)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_restart)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(_StopLoop):
+        supervisor.supervise_loop(settings)
+
+    assert len(launches) == 2
+    assert "session cookie restore failed" in capsys.readouterr().err
+
+
+def test_cmd_supervise_internal_rejects_attach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    args = type(
+        "Args",
+        (),
+        {
+            "name": state.DEFAULT_INSTANCE,
+            "port": 9222,
+            "bind": "127.0.0.1",
+            "headed": False,
+            "headless": None,
+            "profile": None,
+            "chrome": None,
+            "gpu": None,
+            "extension": None,
+            "proxy": None,
+            "viewport": None,
+            "user_agent": None,
+            "extra_arg": None,
+            "supervise": False,
+            "auto_restart": False,
+            "max_memory": None,
+            "attach": "http://127.0.0.1:9222",
+        },
+    )()
+    assert supervisor.cmd_supervise_internal(args) == 1
+    assert "cannot supervise an attached browser" in capsys.readouterr().err
+
+
+def test_settings_to_supervisor_argv_round_trips_options(tmp_path: Path) -> None:
+    settings = _settings(
+        name="worker",
+        port=9333,
+        profile=tmp_path / "profile",
+        chrome="/bin/chrome",
+        gpu=False,
+        extensions=["/ext/a"],
+        proxy="socks5://127.0.0.1:1080",
+        viewport="1280x800",
+        user_agent="UA/1.0",
+        auto_restart=True,
+        max_memory_mb=512,
+        extra=["--foo=bar"],
+    )
+    argv = supervisor.settings_to_supervisor_argv(settings)
+    assert argv[:3] == [__import__("sys").executable, "-m", "chrome_cdp.cli"]
+    assert "_supervise" in argv and "--name" in argv and "worker" in argv
+    assert "--no-gpu" in argv and "--auto-restart" in argv
+    assert "--max-memory" in argv and "512" in argv
+    assert "--extra-arg" in argv and "--foo=bar" in argv
+    assert "--viewport" in argv and "1280x800" in argv
+
+
+def test_launch_detached_supervisor_returns_when_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(name="detached")
+    _directory, state_path, log_path = common.state_paths(settings.name)
+    ready = _record(0, log_path, pid=9000)
+    ready.supervisor_pid = 4242
+    ready.save(state_path)
+
+    monkeypatch.setattr(server, "launch", lambda *_a, **_k: 4242)
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(common, "is_live", lambda _state: (True, {"Browser": "Chrome/Test"}))
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    record, info = supervisor.launch_detached_supervisor(settings, timeout=1.0)
+    assert record.pid == 9000
+    assert info["Browser"] == "Chrome/Test"
+
+
+def test_launch_detached_supervisor_reports_early_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(name="detached")
+
+    monkeypatch.setattr(server, "launch", lambda *_a, **_k: 4343)
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+
+    with pytest.raises(server.ServerError, match="exited during startup"):
+        supervisor.launch_detached_supervisor(settings, timeout=1.0)
+
+
+def test_launch_detached_supervisor_times_out_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(name="detached")
+    stops: list[int] = []
+
+    monkeypatch.setattr(server, "launch", lambda *_a, **_k: 4444)
+    monkeypatch.setattr(server, "alive", lambda _pid: True)
+    monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    clock = {"now": 0.0}
+
+    def fake_monotonic() -> float:
+        clock["now"] += 0.5
+        return clock["now"]
+
+    monkeypatch.setattr(time, "monotonic", fake_monotonic)
+
+    with pytest.raises(server.ServerError, match="did not become ready"):
+        supervisor.launch_detached_supervisor(settings, timeout=0.2)
+    assert stops == [4444]

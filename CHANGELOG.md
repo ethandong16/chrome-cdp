@@ -4,11 +4,19 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- MCP clients that negotiate protocol version 2025-06-18 or later receive `outputSchema` on `browser_console` and `browser_net` plus a `structuredContent` payload alongside the text content. Older clients keep the text-only result, and the negotiated version is recorded during `initialize`.
+- The release workflow accepts a `dry_run` input that runs verification and the build without creating a GitHub Release or publishing to PyPI.
+
 ### Fixed
 - `run` pipelines now reject unknown step options instead of silently ignoring them, so a typo such as `selctor` fails with the step index, action, and offending name.
+- `--attach` now prints a warning on stderr when the endpoint host is not loopback, because CDP has no authentication and plain HTTP sends every command in clear text.
+- The E2E suite reports the failing stage name and command, so a failure points at one phase of the workflow instead of a single monolithic assertion.
 
 ### Changed
 - The `--slim` MCP server now uses a compact `browser_run` step schema and omits per-parameter descriptions. The slim tool list drops from 10,758 to 3,335 characters while keeping action-key, value-shape, and unknown-option validation; `--native` is unchanged.
+- `README.md` and `SECURITY.md` now state the closed shadow root, 24-frame/4-level iframe stitching, and Windows limitations, and describe the `--attach` warning and its trust boundary.
+- The coverage floor rises from 70 to 75 percent. Supervisor coverage goes from 57 to 86 percent and `browser.py` from 66 to 72 percent through new unit tests for restart, cookie restore, hover, fill, press, select, scroll, wait, and text paths.
 
 ## [0.6.1] - 2026-12-09
 

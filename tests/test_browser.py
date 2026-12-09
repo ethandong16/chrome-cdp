@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -1145,3 +1146,196 @@ def test_net_logs_merges_sources_and_filters_failures(tmp_path: Path) -> None:
         "https://x.test/api/bad",
     }
     assert not client2._listeners.get("Network.requestWillBeSent")
+
+
+def _action_handler(
+    *,
+    extra: dict[str, Any] | None = None,
+    heading: str = "After",
+) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+    """Build a CDP handler that supports a full snap plus click/fill/press paths."""
+    state = {"heading": "Before"}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+            if expr.strip().startswith("("):
+                return {"result": {"value": {"visible": True, "occluded": False}}}
+            return {"result": {"value": []}}
+        if method == "Accessibility.getFullAXTree":
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "X"},
+                        "childIds": ["2", "3"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": state["heading"]},
+                        "backendDOMNodeId": 10,
+                    },
+                    {
+                        "nodeId": "3",
+                        "role": {"value": "textbox"},
+                        "name": {"value": "Name"},
+                        "backendDOMNodeId": 11,
+                    },
+                ]
+            }
+        if method == "DOM.getContentQuads":
+            return {"quads": [[10, 20, 30, 20, 30, 40, 10, 40]]}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-1"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": {"ok": True, "value": "ops", "label": "Operator"}}}
+        if method in ("Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText"):
+            return {}
+        if extra and method in extra:
+            return cast(dict[str, Any], extra[method])
+        return {}
+
+    return handler
+
+
+def test_press_dispatches_key_chord_and_reports_diff(tmp_path: Path) -> None:
+    keys: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Input.dispatchKeyEvent":
+            keys.append(dict(params))
+            return {}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.snap(vision_hints=False)
+
+    res = page.press("Enter", wait_after=0.0, diff=True)
+    assert res.summary == "pressed Enter"
+    assert any(k.get("type") == "keyDown" for k in keys)
+    assert any(k.get("key") == "Enter" for k in keys)
+
+
+def test_fill_writes_value_and_reports_summary(tmp_path: Path) -> None:
+    inserted: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Input.insertText":
+            inserted.append(dict(params))
+            return {}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.snap(vision_hints=False)
+
+    res = page.fill(ref="e2", value="Alice", wait_after=0.0, diff=True)
+    assert "filled" in res.summary
+    assert inserted and inserted[-1]["text"] == "Alice"
+
+
+def test_fill_without_target_or_append_raises(tmp_path: Path) -> None:
+    client: Any = _MockCDP(_action_handler())
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="fill requires a ref"):
+        page.fill("", wait_after=0.0)
+
+
+def test_select_requires_a_strategy(tmp_path: Path) -> None:
+    client: Any = _MockCDP(_action_handler())
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="requires --value"):
+        page.select(ref="e2")
+
+
+def test_select_by_value_calls_page_function(tmp_path: Path) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.callFunctionOn":
+            calls.append(dict(params))
+            return {"result": {"value": {"ok": True, "value": "ops"}}}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.snap(vision_hints=False)
+
+    res = page.select(ref="e2", value="ops", wait_after=0.0, diff=False)
+    assert "ops" in res.summary or "selected" in res.summary
+    assert calls and calls[0]["arguments"][0]["value"] == "ops"
+
+
+def test_scroll_sends_wheel_and_supports_into_view(tmp_path: Path) -> None:
+    wheels: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseWheel":
+            wheels.append(dict(params))
+            return {}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    page.snap(vision_hints=False)
+
+    res = page.scroll("down", 400, xy=(10.0, 10.0), diff=False)
+    assert "scrolled" in res.summary
+    assert wheels and wheels[-1]["deltaY"] == 400
+
+    page.scroll("into-view", ref="e1", diff=False)
+    assert any(c[0] == "DOM.scrollIntoViewIfNeeded" for c in client.calls)
+
+
+def test_scroll_rejects_unknown_direction(tmp_path: Path) -> None:
+    client: Any = _MockCDP(_action_handler())
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="invalid scroll direction"):
+        page.scroll("sideways", 100, diff=False)
+
+
+def test_wait_matches_text_and_timeout(tmp_path: Path) -> None:
+    texts = {"body": "Loading"}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "hasText" in expr:
+                # The probe appends the requested text as a JSON literal.
+                return {"result": {"value": '"Loading"' in expr}}
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+            if "innerText" in expr:
+                return {"result": {"value": texts["body"]}}
+            return {"result": {"value": []}}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.wait(text="Loading", timeout=0.5)
+    assert res.summary
+    with pytest.raises(browser.BrowserError, match="timed out"):
+        page.wait(text="Never", timeout=0.3)
+
+
+def test_text_extracts_plain_and_markdown(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "innerText" in expr:
+                return {"result": {"value": "Plain body"}}
+            if "markdown" in expr.lower() or "convert" in expr.lower():
+                return {"result": {"value": "# Title"}}
+            return {"result": {"value": "Plain body"}}
+        return _action_handler()(method, params)
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    assert "Plain body" in page.text()
+    assert page.text(markdown=True) is not None

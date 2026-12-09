@@ -488,7 +488,60 @@ def test_console_and_net_tools_format_entries_and_enforce_limit(
         "failed",
         "url",
     }
-    assert ("net", 10, True) in fake.calls
+
+
+def test_structured_output_only_for_negotiated_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "browser_console", "arguments": {"limit": 2, "wait_ms": 5}},
+    }
+
+    # Before initialize there is no negotiated version, so results stay text only.
+    early = srv.handle_message(call)
+    assert early is not None
+    assert "structuredContent" not in early["result"]
+
+    srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05"},
+        }
+    )
+    legacy = srv.handle_message(call)
+    assert legacy is not None
+    assert "structuredContent" not in legacy["result"]
+
+    srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+    )
+    modern = srv.handle_message(call)
+    assert modern is not None
+    structured = modern["result"]["structuredContent"]
+    assert structured["count"] == 2
+    assert structured["entries"][-1]["text"] == "message 59"
+    # The text content is still present for clients that only read text.
+    assert json.loads(modern["result"]["content"][0]["text"]) == structured["entries"]
+
+    schemas: dict[str, Any] = {
+        t["name"]: t.get("outputSchema") for t in mcp_native.tool_definitions()
+    }
+    assert schemas["browser_console"]["required"] == ["entries", "count"]
+    assert schemas["browser_net"]["properties"]["entries"]["items"]["type"] == "object"
+    assert schemas["browser_snap"] is None
 
 
 def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

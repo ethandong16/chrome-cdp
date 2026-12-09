@@ -156,13 +156,21 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         )
         if check and proc.returncode != 0:
             raise AssertionError(
-                f"command failed {args} (rc={proc.returncode})\n"
+                f"[{stage[0]}] command failed {args} (rc={proc.returncode})\n"
                 f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
             )
         return proc
 
+    # Each block below is a numbered stage. ``step()`` names the stage so a failure
+    # reports which phase broke instead of pointing at one monolithic test body.
+    stage: list[str] = ["setup"]
+
+    def step(name: str) -> None:
+        stage[0] = name
+
     try:
         # 1. Start with ephemeral port 0 + viewport and verify restart preserves options.
+        step("1 start/restart preserves options")
         run_cli("start", "--port", "0", "--viewport", "1280x800")
         st = json.loads(run_cli("status", "--json").stdout)
         assert st["running"] is True and st["port"] > 0 and st["viewport"] == "1280x800"
@@ -170,6 +178,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         st2 = json.loads(run_cli("status", "--json").stdout)
         assert st2["port"] == st["port"] and st2["viewport"] == "1280x800"
 
+        step("1b attach mode")
         # 1b. Attach to the same endpoint under a second name; stop must not kill it.
         run_cli("start", "external", "--attach", f"http://127.0.0.1:{st['port']}")
         ext_status = json.loads(run_cli("status", "external", "--json").stdout)
@@ -181,6 +190,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert still["pid"] == st2["pid"]
         run_cli("rm", "external")
 
+        step("2 snap baseline")
         # 2. Open + full snap, then interactive snap must NOT corrupt full diff baseline.
         r_open = run_cli("open", local_site, "--snap", "--stats")
         assert "! vision: [c1] <canvas>" in r_open.stdout
@@ -213,15 +223,18 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         r_clk = run_cli("click", save_ref)
         assert "Hello Alice中文 (ops, agree=true)" in r_clk.stdout
 
+        step("3 dialog")
         # 3. Dialog handled inline with --on-dialog accept.
         r_dlg = run_cli("click", confirm_ref, "--on-dialog", "accept")
         assert "[accepted]" in r_dlg.stdout
         assert "confirm=true" in r_dlg.stdout
 
+        step("4 shadow dom")
         # 4. Shadow DOM pierce click.
         r_sh = run_cli("click", "--selector", "#shadow-host >>> #sbtn")
         assert "shadow-clicked" in r_sh.stdout
 
+        step("5 som/canvas")
         # 5. Set-of-Marks screenshot, overlay cleanup, and canvas click.
         som_png = tmp_path / "som.png"
         r_som = run_cli("shot", str(som_png), "--som")
@@ -234,10 +247,12 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         r_canvas = run_cli("click", "c1")
         assert "canvas-clicked-1" in r_canvas.stdout
 
+        step("6 markdown")
         # 6. Markdown extraction.
         md = run_cli("text", "--markdown").stdout
         assert "# Playground Title" in md and "[Go to Page 2]" in md
 
+        step("7 run pipeline")
         # 7. Sequential JSON run pipeline.
         steps = json.dumps(
             [
@@ -252,6 +267,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert pipe_out["ok"] is True
         assert pipe_out["saved"] == {"heading": "Second Page", "path": "/page2"}
 
+        step("7b oopif")
         # 7b. Cross-origin (different port) OOPIF child content is stitched into snapshots.
         oopif_main = (
             "<!doctype html><html><head><title>OOPIF Host</title></head><body>"
@@ -283,6 +299,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
                 oopif_httpd.shutdown()
                 oopif_thread.join(timeout=2.0)
 
+        step("8 tabs")
         # 8. Tabs pruning.
         run_cli("tabs", "new", "about:blank")
         run_cli("tabs", "new", local_site)
@@ -292,6 +309,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         after_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
         assert len(after_tabs) < len(before_tabs)
 
+        step("9 mcp")
         # 9. Native (11 tools) & slim (4 tools) zero-Node MCP stdio server.
         run_cli("open", local_site)
         mcp_in = (
@@ -334,10 +352,12 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         slim_reply = json.loads(run_cli("mcp", "--slim", stdin_text=slim_in).stdout.strip())
         assert len(slim_reply["result"]["tools"]) == 4
 
+        step("10 auth gate")
         # 10. Auth-gate detection on a login form.
         r_login = run_cli("open", f"{local_site}/login")
         assert "! auth-required (high)" in r_login.stdout
 
+        step("11 session cookies")
         # 11. Session-only cookies survive restart through in-memory reinjection.
         run_cli("open", local_site)
         run_cli("eval", "document.cookie = 'e2esid=abc123; path=/'; document.cookie")
@@ -346,6 +366,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         cookie_jar = run_cli("eval", "document.cookie").stdout
         assert "e2esid=abc123" in cookie_jar
 
+        step("12 supervisor restart")
         # 12. Multi-instance supervisor crash recovery.
         run_cli("start", "worker1", "--port", "0", "--auto-restart")
         w_st = json.loads(run_cli("status", "worker1", "--json").stdout)
