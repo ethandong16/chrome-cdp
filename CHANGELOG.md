@@ -4,6 +4,12 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Fixed
+- `run` pipelines now reject unknown step options instead of silently ignoring them, so a typo such as `selctor` fails with the step index, action, and offending name.
+
+### Changed
+- The `--slim` MCP server now uses a compact `browser_run` step schema and omits per-parameter descriptions. The slim tool list drops from 10,758 to 3,335 characters while keeping action-key, value-shape, and unknown-option validation; `--native` is unchanged.
+
 ## [0.6.1] - 2026-12-09
 
 ### Fixed

@@ -141,6 +141,30 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
     act_schema = next(t for t in native_tools if t["name"] == "browser_act")
     assert "hover" in act_schema["inputSchema"]["properties"]["action"]["enum"]
     assert len(json.dumps(slim_tools)) < len(json.dumps(native_tools))
+    assert "description" in json.dumps(act_schema["inputSchema"])
+
+    slim_json = json.dumps(slim_tools)
+    assert len(slim_json) < 4000, f"slim tool list grew to {len(slim_json)} chars"
+    slim_run = next(t for t in slim_tools if t["name"] == "browser_run")
+    step_schema = slim_run["inputSchema"]["properties"]["steps"]["items"]
+    assert step_schema["additionalProperties"] is False
+    assert {
+        "open",
+        "snap",
+        "click",
+        "hover",
+        "fill",
+        "press",
+        "select",
+        "scroll",
+        "wait",
+        "eval",
+        "text",
+        "shot",
+        "save",
+    } <= set(step_schema["properties"])
+    assert "description" not in json.dumps(slim_run["inputSchema"])
+    assert all(tool.get("description") for tool in slim_tools)
 
     monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _name: None)

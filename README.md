@@ -194,7 +194,7 @@ Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` 
 `chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
 
 - `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`).
-- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`).
+- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It uses a compact `browser_run` step schema and omits per-parameter descriptions, so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
@@ -224,7 +224,7 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 
 - Cold start (`--port 0`): `177.5 ms`; warm `open`: `92.0 ms`
 - 4 sequential CLI calls vs single `run` pipeline: `566.8 ms` vs `366.4 ms`
-- MCP schema size: `--native` 11 tools (`15,005` chars), `--slim` 4 tools (`10,758` chars)
+- MCP schema size: `--native` 11 tools (`15,005` chars), `--slim` 4 tools (`3,335` chars)
 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 

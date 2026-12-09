@@ -538,11 +538,62 @@ _ALL_TOOLS: list[dict[str, Any]] = [
 
 _SLIM_NAMES = frozenset({"browser_open", "browser_snap", "browser_act", "browser_run"})
 
+# Slim mode trades per-parameter JSON Schema detail for a much smaller tool list.
+# Action keys and value shapes stay validated; the server rejects unknown options
+# through pipeline._STEP_KEYS so typos still fail with an actionable error.
+_SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "open": {"type": ["string", "object"]},
+        "snap": {"type": ["boolean", "object"]},
+        "click": {"type": ["string", "object"]},
+        "hover": {"type": ["string", "object"]},
+        "fill": {"type": "object"},
+        "press": {"type": ["string", "object"]},
+        "select": {"type": "object"},
+        "scroll": {"type": ["string", "object"]},
+        "wait": {"type": ["number", "object"]},
+        "eval": {"type": ["string", "object"]},
+        "text": {"type": ["boolean", "string", "object"]},
+        "shot": {"type": ["string", "object"]},
+        "save": {"type": "string"},
+    },
+    "additionalProperties": False,
+    "minProperties": 1,
+}
+
+
+def _strip_descriptions(value: Any) -> Any:
+    """Return a copy with every ``description`` key removed."""
+    if isinstance(value, dict):
+        return {
+            key: _strip_descriptions(item) for key, item in value.items() if key != "description"
+        }
+    if isinstance(value, list):
+        return [_strip_descriptions(item) for item in value]
+    return value
+
+
+def _slim_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    """Compact a tool definition for slim mode without touching the original."""
+    slim = dict(tool)
+    schema = slim.get("inputSchema")
+    if not isinstance(schema, dict):
+        return slim
+    stripped = _strip_descriptions(schema)
+    props = stripped.get("properties")
+    if isinstance(props, dict):
+        steps = props.get("steps")
+        if isinstance(steps, dict) and isinstance(steps.get("items"), dict):
+            steps["items"] = _strip_descriptions(_SLIM_RUN_STEP_SCHEMA)
+    slim["inputSchema"] = stripped
+    return slim
+
 
 def tool_definitions(*, slim: bool = False) -> list[dict[str, Any]]:
     """Return MCP tool definitions (11 in native mode, 4 in slim mode)."""
     if slim:
-        return [tool for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
+        return [_slim_tool(tool) for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
     return list(_ALL_TOOLS)
 
 
