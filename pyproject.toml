@@ -16,9 +16,14 @@ keywords = [
     "cdp",
     "devtools",
     "headless",
+    "mcp",
+    "mcp-server",
+    "ai-agents",
+    "browser-automation",
+    "agent-tools",
+    "llm",
     "playwright",
     "puppeteer",
-    "mcp",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -32,15 +37,17 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Software Development :: Testing",
     "Typing :: Typed",
 ]
 
 [project.urls]
-Homepage = "https://github.com/ethandong16/chrome-cdp"
+Homepage = "https://pypi.org/project/chrome-cdp/"
 Repository = "https://github.com/ethandong16/chrome-cdp"
 Issues = "https://github.com/ethandong16/chrome-cdp/issues"
 Changelog = "https://github.com/ethandong16/chrome-cdp/blob/master/CHANGELOG.md"
+Documentation = "https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md"
 
 [project.scripts]
 chrome-cdp = "chrome_cdp.cli:main"
