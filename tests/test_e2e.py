@@ -300,12 +300,14 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
                 oopif_thread.join(timeout=2.0)
 
         step("8 tabs")
-        # 8. Tabs pruning.
+        # 8. Tabs pruning. Create several blank tabs so the count drops even when
+        # one of them is still the active target, which prune always keeps.
+        run_cli("tabs", "new", local_site)
         run_cli("tabs", "new", "about:blank")
-        run_cli("tabs", "new", local_site)
-        run_cli("tabs", "new", local_site)
+        run_cli("tabs", "new", "about:blank")
+        run_cli("tabs", "new", "about:blank")
         before_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
-        run_cli("tabs", "prune")
+        run_cli("tabs", "prune", "--blank-only")
         after_tabs = json.loads(run_cli("tabs", "ls", "--json").stdout)
         assert len(after_tabs) < len(before_tabs)
 
