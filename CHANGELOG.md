@@ -4,6 +4,9 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- Native MCP server now negotiates protocol version `2025-06-18` when requested (falling back to `2025-03-26`) and returns `outputSchema` and `structuredContent` alongside `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`.
+
 ### Fixed
 - `run` pipelines now reject unknown step options instead of silently ignoring them, so a typo such as `selctor` fails with the step index, action, and offending name.
 

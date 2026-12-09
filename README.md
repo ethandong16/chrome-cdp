@@ -199,7 +199,7 @@ Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` 
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 
-When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser.
+When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser. The native server negotiates MCP protocol `2025-06-18` when requested (falling back to `2025-03-26`) and exposes `outputSchema` plus `structuredContent` alongside text `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`.
 
 Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [docs/integration.md](docs/integration.md).
 

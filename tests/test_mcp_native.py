@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import browser, cli, mcp_native, server, snapshot, state, targets
+from chrome_cdp import browser, cli, mcp_native, pipeline, server, snapshot, state, targets
 from chrome_cdp.cli import mcp_cmd
 
 
@@ -549,3 +549,101 @@ def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.Monk
 
     with pytest.raises(browser.BrowserError, match="unknown browser_tabs action"):
         srv._handle_tabs({"action": "bogus"})
+
+
+def test_mcp_2025_06_18_protocol_negotiation_and_structured_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+
+    init_new = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+    )
+    assert init_new is not None
+    assert init_new["result"]["protocolVersion"] == "2025-06-18"
+
+    init_old = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        }
+    )
+    assert init_old is not None
+    assert init_old["result"]["protocolVersion"] == "2025-03-26"
+
+    tools_reply = srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+    assert tools_reply is not None
+    by_name = {tool["name"]: tool for tool in tools_reply["result"]["tools"]}
+    structured_tools = {
+        "browser_snap",
+        "browser_tabs",
+        "browser_run",
+        "browser_console",
+        "browser_net",
+    }
+    for name in structured_tools:
+        assert "outputSchema" in by_name[name]
+        assert by_name[name]["outputSchema"]["type"] == "object"
+
+    def _assert_matches_output_schema(name: str, payload: dict[str, Any]) -> None:
+        schema = by_name[name]["outputSchema"]
+        for req in schema.get("required", []):
+            assert req in payload
+        props = schema["properties"]
+        type_map: dict[str, type | tuple[type, ...]] = {
+            "string": str,
+            "integer": int,
+            "boolean": bool,
+            "array": list,
+            "object": dict,
+        }
+        for key, value in payload.items():
+            if not schema.get("additionalProperties", True):
+                assert key in props
+            if key in props:
+                expected_type = type_map[props[key]["type"]]
+                assert isinstance(value, expected_type)
+
+    fake = _FakePage()
+    monkeypatch.setattr(fake, "auth_state", lambda: None, raising=False)
+    monkeypatch.setattr(browser.BrowserPage, "connect", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(
+        targets,
+        "page_targets",
+        lambda *_a, **_kw: [
+            {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"}
+        ],
+    )
+    monkeypatch.setattr(state, "get_active_target", lambda _dir: "AAA11111")
+
+    snap_res = srv._call_tool("browser_snap", {})
+    assert snap_res["content"][0]["type"] == "text"
+    _assert_matches_output_schema("browser_snap", snap_res["structuredContent"])
+
+    tabs_res = srv._call_tool("browser_tabs", {"action": "list"})
+    assert tabs_res["content"][0]["type"] == "text"
+    _assert_matches_output_schema("browser_tabs", tabs_res["structuredContent"])
+
+    console_res = srv._call_tool("browser_console", {"limit": 2})
+    assert console_res["content"][0]["type"] == "text"
+    _assert_matches_output_schema("browser_console", console_res["structuredContent"])
+
+    net_res = srv._call_tool("browser_net", {"limit": 2})
+    assert net_res["content"][0]["type"] == "text"
+    _assert_matches_output_schema("browser_net", net_res["structuredContent"])
+
+    monkeypatch.setattr(
+        pipeline,
+        "run_pipeline",
+        lambda *_a, **_kw: {"ok": True, "results": [{"step": 0}]},
+    )
+    run_res = srv._call_tool("browser_run", {"steps": [{"open": "https://example.com"}]})
+    assert run_res["content"][0]["type"] == "text"
+    _assert_matches_output_schema("browser_run", run_res["structuredContent"])
