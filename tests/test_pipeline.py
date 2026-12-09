@@ -101,6 +101,19 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["saved"] == {"after": "Hello World"}
 
 
+def test_pipeline_rejects_unknown_step_options() -> None:
+    page: Any = _StubPage()
+    rejected = pipeline.run_pipeline(page, [{"click": {"selctor": "#go"}}])
+    assert rejected["ok"] is False
+    assert "unknown option" in rejected["steps"][0]["error"]
+    assert "'selctor'" in rejected["steps"][0]["error"]
+    assert page.seen == []
+
+    saved = pipeline.run_pipeline(page, [{"text": {"selector": "h1", "save": "k"}}])
+    assert saved["ok"] is True
+    assert saved["saved"] == {"k": "Hello World"}
+
+
 def test_pipeline_forwards_render_options_and_dialog_options() -> None:
     page: Any = _StubPage()
     report = pipeline.run_pipeline(

@@ -25,6 +25,71 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
     }
 )
 
+_STEP_KEYS: dict[str, frozenset[str]] = {
+    "open": frozenset(
+        {
+            "url",
+            "wait",
+            "timeout",
+            "snap",
+            "interactive",
+            "stats",
+            "max_text",
+            "vision_hints",
+            "on_dialog",
+            "dialog_prompt",
+        }
+    ),
+    "snap": frozenset(
+        {
+            "interactive",
+            "all_refs",
+            "diff",
+            "selector",
+            "max_depth",
+            "max_text",
+            "urls",
+            "vision_hints",
+            "stats",
+        }
+    ),
+    "click": frozenset(
+        {
+            "ref",
+            "selector",
+            "xy",
+            "button",
+            "double",
+            "wait_after",
+            "diff",
+            "on_dialog",
+            "dialog_prompt",
+        }
+    ),
+    "hover": frozenset({"ref", "selector", "xy", "diff"}),
+    "fill": frozenset(
+        {
+            "value",
+            "ref",
+            "selector",
+            "xy",
+            "append",
+            "delay_ms",
+            "submit",
+            "diff",
+            "on_dialog",
+            "dialog_prompt",
+        }
+    ),
+    "press": frozenset({"key", "diff", "on_dialog", "dialog_prompt"}),
+    "select": frozenset({"ref", "selector", "value", "label", "index", "diff"}),
+    "scroll": frozenset({"direction", "amount", "ref", "selector", "xy", "diff"}),
+    "wait": frozenset({"text", "selector", "url", "js", "ms", "gone", "timeout"}),
+    "eval": frozenset({"expr", "expression", "await"}),
+    "text": frozenset({"selector", "markdown"}),
+    "shot": frozenset({"path", "full_page", "format", "quality", "som", "selector"}),
+}
+
 
 def _xy_from_spec(raw: Any) -> tuple[float, float] | None:
     if raw is None:
@@ -47,6 +112,12 @@ def _parse_step(step: Any, index: int) -> tuple[str, Any, str | None]:
         )
     action = action_keys[0]
     payload = step[action]
+    allowed = _STEP_KEYS.get(action)
+    if allowed is not None and isinstance(payload, dict):
+        unknown = sorted(set(payload) - allowed - {"save"})
+        if unknown:
+            names = ", ".join(repr(name) for name in unknown)
+            raise browser.BrowserError(f"step {index} ({action}): unknown option(s) {names}")
     if "save" in step and step["save"] is not None:
         save_key = str(step["save"])
     elif isinstance(payload, dict) and payload.get("save") is not None:
