@@ -3,7 +3,7 @@
 [![CI](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml/badge.svg)](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![Python versions](https://img.shields.io/pypi/pyversions/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)
 
 `chrome-cdp` runs and supervises local Chrome instances over the Chrome DevTools Protocol (CDP), and exposes them as a browser CLI and a stdio MCP server for agents and scripts.
 
@@ -16,7 +16,7 @@ It is pure Python: the WebSocket client, CDP client, and MCP server are all buil
 - **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes.
 - **Built for long-running agents.** Named instances, crash auto-restart with backoff, an RSS watchdog, and loopback-only defaults keep a browser available across many tool calls.
 
-![chrome-cdp demo](docs/demo.gif)
+![chrome-cdp demo](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
 
 ## Quick start
 
@@ -260,7 +260,7 @@ With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN`
 
 When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser.
 
-Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [docs/integration.md](docs/integration.md).
+Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [docs/integration.md](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md).
 
 ## Benchmarks
 
@@ -349,7 +349,7 @@ Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); name
 
 Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts live only in process memory; `chrome-cdp` never writes cookie values to disk. `login` and `restart` capture immediately before shutdown; a supervised process refreshes its snapshot every 30 seconds, so a hard crash can lose session changes made in the last interval. An attached instance (`--attach`) records the external endpoint in `state.json` and never signals or stops the external browser.
 
-CDP itself has no authentication. Any local process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH when accessing a remote host. See [SECURITY.md](SECURITY.md) for details.
+CDP itself has no authentication. Any local process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH when accessing a remote host. See [SECURITY.md](https://github.com/ethandong16/chrome-cdp/blob/master/SECURITY.md) for details.
 
 ## Development
 
@@ -365,4 +365,4 @@ uv build
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)

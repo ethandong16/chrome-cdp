@@ -4,6 +4,11 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-10
+
+### Fixed
+- README badges, the demo image, and the LICENSE, SECURITY.md, and docs/integration.md links now use absolute GitHub URLs, so the PyPI long description renders the demo GIF and resolves those links instead of pointing at paths under pypi.org.
+
 ## [0.6.2] - 2026-12-10
 
 ### Added
