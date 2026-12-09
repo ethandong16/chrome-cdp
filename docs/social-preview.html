@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>chrome-cdp social preview</title>
+<style>
+  @page { size: 1280px 640px; margin: 0; }
+  html, body { margin: 0; padding: 0; width: 1280px; height: 640px; }
+  body {
+    background: #0b1020;
+    background-image:
+      radial-gradient(circle at 12% 18%, rgba(56, 132, 255, 0.22), transparent 42%),
+      radial-gradient(circle at 88% 82%, rgba(0, 208, 156, 0.16), transparent 46%);
+    color: #e8ecf5;
+    font-family: "DejaVu Sans Mono", "JetBrains Mono", ui-monospace, monospace;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    box-sizing: border-box;
+    padding: 56px 64px 48px;
+  }
+  .head { display: flex; align-items: baseline; gap: 22px; }
+  h1 {
+    font-size: 76px;
+    line-height: 1;
+    margin: 0;
+    letter-spacing: -2px;
+    font-family: "DejaVu Sans", system-ui, sans-serif;
+    font-weight: 700;
+  }
+  .tag {
+    font-size: 25px;
+    color: #8fa4c8;
+    font-family: "DejaVu Sans", system-ui, sans-serif;
+    letter-spacing: 0.2px;
+  }
+  .sub {
+    margin: 22px 0 0;
+    font-size: 25px;
+    line-height: 1.45;
+    color: #b9c8e0;
+    font-family: "DejaVu Sans", system-ui, sans-serif;
+    max-width: 1040px;
+  }
+  .terminal {
+    background: rgba(4, 8, 18, 0.78);
+    border: 1px solid rgba(120, 160, 220, 0.28);
+    border-radius: 14px;
+    padding: 26px 30px;
+    font-size: 22px;
+    line-height: 1.62;
+    white-space: pre;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  }
+  .prompt { color: #5fd3a5; }
+  .dim { color: #7d8dab; }
+  .diff { color: #7fb4ff; }
+  .hl { color: #ffd479; }
+  .row { display: flex; justify-content: space-between; align-items: flex-end; }
+  .badges {
+    font-size: 21px;
+    color: #8fa4c8;
+    font-family: "DejaVu Sans", system-ui, sans-serif;
+  }
+  .badges b { color: #e8ecf5; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div>
+    <div class="head">
+      <h1>chrome-cdp</h1>
+      <div class="tag">zero-dependency Chrome automation</div>
+    </div>
+    <p class="sub">
+      A supervised Chrome CLI and stdio MCP server for AI agents. Pure Python standard library,
+      no Node.js, no Playwright, no browser driver.
+    </p>
+  </div>
+
+  <div class="terminal"><span class="prompt">$</span> chrome-cdp open https://example.com --snap
+<span class="dim">@ https://example.com/ | Example Domain</span>
+h1 "Example Domain"
+[e1] link "More information..."
+
+<span class="prompt">$</span> chrome-cdp click e1 --stats
+<span class="dim">clicked [e1] link "More information..."</span>
+<span class="diff"># diff +0 -0 ~1 (77 vs 489 chars, -84%)</span></div>
+
+  <div class="row">
+    <div class="badges"><b>snapshot 14.6%</b> of raw HTML &nbsp;|&nbsp; <b>diff 1.4%</b> of full snap</div>
+    <div class="badges">PyPI &nbsp;·&nbsp; Python 3.10+ &nbsp;·&nbsp; MIT</div>
+  </div>
+</body>
+</html>
