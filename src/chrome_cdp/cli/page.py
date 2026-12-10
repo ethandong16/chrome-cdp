@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .. import browser, cdp, pipeline, server, targets
+from .. import browser, cdp, mock, pipeline, server, targets
 from . import common
 
 
@@ -427,13 +427,19 @@ def _load_steps(source: str) -> list[dict[str, Any]]:
 def cmd_run(args: argparse.Namespace) -> int:
     def _do() -> int:
         steps = _load_steps(args.source)
+        mock_path = getattr(args, "mock", None)
+        try:
+            mock_rules = mock.load_mock_rules(mock_path) if mock_path else None
+        except mock.MockError as exc:
+            raise browser.BrowserError(str(exc)) from exc
         with _open_page(args, auto_start=True) as page:
-            report = pipeline.run_pipeline(
-                page,
-                steps,
-                stop_on_error=not bool(args.continue_on_error),
-                default_diff=bool(args.diff),
-            )
+            kwargs: dict[str, Any] = {
+                "stop_on_error": not bool(args.continue_on_error),
+                "default_diff": bool(args.diff),
+            }
+            if mock_rules is not None:
+                kwargs["mock_rules"] = mock_rules
+            report = pipeline.run_pipeline(page, steps, **kwargs)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
 
@@ -618,4 +624,9 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     run_p.add_argument("source", help="inline JSON, .json file path, or '-' for stdin")
     run_p.add_argument("--continue-on-error", action="store_true")
     run_p.add_argument("--diff", action="store_true", help="enable AX diffs on each action step")
+    run_p.add_argument(
+        "--mock",
+        metavar="PATH",
+        help="JSON file mapping URL patterns to mocked responses, headers, or failures",
+    )
     run_p.set_defaults(func=cmd_run)

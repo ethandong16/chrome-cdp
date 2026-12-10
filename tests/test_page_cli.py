@@ -330,6 +330,36 @@ def test_cmd_run_unreadable_file_raises_oserror(
     assert fake_page.calls == []
 
 
+def test_cmd_run_with_mock_file_wires_rules_and_validates_errors(
+    tmp_path: Path,
+    fake_page: _FakePage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_file = tmp_path / "mock.json"
+    mock_file.write_text(
+        json.dumps([{"url": "https://example.test/api/*", "status": 200, "body": "mocked"}]),
+        encoding="utf-8",
+    )
+    captured_rules: list[Any] = []
+
+    def fake_run_pipeline(
+        _page: Any, _steps: list[dict[str, Any]], **kwargs: Any
+    ) -> dict[str, Any]:
+        captured_rules.append(kwargs.get("mock_rules"))
+        return {"ok": True, "url": "https://example.test", "title": "Example", "steps": []}
+
+    monkeypatch.setattr(pipeline, "run_pipeline", fake_run_pipeline)
+    assert page.cmd_run(_parse(["run", '[{"text": "h1"}]', "--mock", str(mock_file)])) == 0
+    assert len(captured_rules) == 1 and len(captured_rules[0]) == 1
+    assert captured_rules[0][0].url == "https://example.test/api/*"
+    capsys.readouterr()
+
+    missing_args = _parse(["run", '[{"text": "h1"}]', "--mock", str(tmp_path / "nope.json")])
+    assert page.cmd_run(missing_args) == 1
+    assert "mock rules file not found" in capsys.readouterr().err
+
+
 def test_run_guarded_maps_errors_to_exit_code_one(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

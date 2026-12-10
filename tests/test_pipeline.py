@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from chrome_cdp import browser, pipeline
+from chrome_cdp import browser, mock, pipeline
 
 
 class _StubPage:
@@ -55,6 +57,11 @@ class _StubPage:
         if self.shot_error:
             raise OSError("permission denied writing screenshot")
         return browser.ShotResult(data=b"png", fmt="png", path=path)
+
+    @contextlib.contextmanager
+    def mock_requests(self, rules: list[mock.MockRule]) -> Iterator[mock.MockStats]:
+        self.seen.append(("mock_requests", len(rules)))
+        yield mock.MockStats(rules=len(rules), matched=1, fulfilled=1)
 
 
 def test_pipeline_runs_sequentially_and_saves_outputs() -> None:
@@ -234,3 +241,24 @@ def test_pipeline_records_oserror_as_step_error() -> None:
     assert report["steps"][0]["ok"] is False
     assert "permission denied" in report["steps"][0]["error"]
     assert "later" not in report["saved"]
+
+
+def test_pipeline_runs_with_mock_rules_and_reports_stats() -> None:
+    page: Any = _StubPage()
+    rules = mock.parse_mock_rules([{"url": "https://example.com/api/*", "body_json": {"ok": True}}])
+    report = pipeline.run_pipeline(
+        page,
+        [{"open": "https://example.com"}],
+        mock_rules=rules,
+    )
+    assert report["ok"] is True
+    assert ("mock_requests", 1) in page.seen
+    assert report["mock"] == {
+        "rules": 1,
+        "matched": 1,
+        "fulfilled": 1,
+        "continued_request": 0,
+        "continued_response": 0,
+        "failed": 0,
+        "passthrough": 0,
+    }

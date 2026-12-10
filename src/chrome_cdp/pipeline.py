@@ -6,7 +6,7 @@ import contextlib
 from pathlib import Path
 from typing import Any
 
-from . import browser, cdp
+from . import browser, cdp, mock
 
 SUPPORTED_ACTIONS: frozenset[str] = frozenset(
     {
@@ -316,69 +316,77 @@ def run_pipeline(
     *,
     stop_on_error: bool = True,
     default_diff: bool = False,
+    mock_rules: list[mock.MockRule] | None = None,
 ) -> dict[str, Any]:
     """Execute a sequential list of step objects against ``page``."""
     saved: dict[str, Any] = {}
     log: list[dict[str, Any]] = []
     ok = True
 
-    for idx, raw_step in enumerate(steps):
-        action = "?"
-        try:
-            action, payload, save_key = _parse_step(raw_step, idx)
-            summary, out_val, dialog = _exec_action(
-                page, action, payload, default_diff=default_diff
-            )
-            if dialog is not None and not dialog.get("_handled"):
-                ok = False
-                dtype = dialog.get("type", "dialog")
-                dmsg = dialog.get("message", "")
-                log.append(
-                    {
-                        "step": idx,
-                        "action": action,
-                        "ok": False,
-                        "summary": summary,
-                        "dialog": dialog,
-                        "error": f"unhandled dialog ({dtype}): {dmsg!r}",
-                    }
+    mock_ctx = (
+        page.mock_requests(mock_rules) if mock_rules is not None else contextlib.nullcontext(None)
+    )
+    with mock_ctx as mock_stats:
+        for idx, raw_step in enumerate(steps):
+            action = "?"
+            try:
+                action, payload, save_key = _parse_step(raw_step, idx)
+                summary, out_val, dialog = _exec_action(
+                    page, action, payload, default_diff=default_diff
                 )
+                if dialog is not None and not dialog.get("_handled"):
+                    ok = False
+                    dtype = dialog.get("type", "dialog")
+                    dmsg = dialog.get("message", "")
+                    log.append(
+                        {
+                            "step": idx,
+                            "action": action,
+                            "ok": False,
+                            "summary": summary,
+                            "dialog": dialog,
+                            "error": f"unhandled dialog ({dtype}): {dmsg!r}",
+                        }
+                    )
+                    if stop_on_error:
+                        break
+                    continue
+                if save_key is not None:
+                    saved[save_key] = out_val
+                entry: dict[str, Any] = {
+                    "step": idx,
+                    "action": action,
+                    "ok": True,
+                    "summary": summary,
+                }
+                if dialog is not None:
+                    entry["dialog"] = dialog
+                if action in ("eval", "snap", "text") and save_key is None:
+                    entry["output"] = out_val
+                log.append(entry)
+            except (
+                browser.BrowserError,
+                cdp.CDPError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OSError,
+            ) as exc:
+                ok = False
+                log.append({"step": idx, "action": action, "ok": False, "error": str(exc)})
                 if stop_on_error:
                     break
-                continue
-            if save_key is not None:
-                saved[save_key] = out_val
-            entry: dict[str, Any] = {
-                "step": idx,
-                "action": action,
-                "ok": True,
-                "summary": summary,
-            }
-            if dialog is not None:
-                entry["dialog"] = dialog
-            if action in ("eval", "snap", "text") and save_key is None:
-                entry["output"] = out_val
-            log.append(entry)
-        except (
-            browser.BrowserError,
-            cdp.CDPError,
-            KeyError,
-            TypeError,
-            ValueError,
-            OSError,
-        ) as exc:
-            ok = False
-            log.append({"step": idx, "action": action, "ok": False, "error": str(exc)})
-            if stop_on_error:
-                break
 
     url, title = "", ""
     with contextlib.suppress(browser.BrowserError, cdp.CDPError):
         url, title = page.page_info()
-    return {
+    report: dict[str, Any] = {
         "ok": ok,
         "url": url,
         "title": title,
         "steps": log,
         "saved": saved,
     }
+    if mock_stats is not None:
+        report["mock"] = mock_stats.to_dict()
+    return report

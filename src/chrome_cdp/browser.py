@@ -10,11 +10,12 @@ import re
 import sys
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import cdp, server, snapshot, state, targets
+from . import cdp, mock, server, snapshot, state, targets
 
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
 _BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
@@ -514,6 +515,7 @@ class BrowserPage:
         self._main_doc_status_url = ""
         self._main_frame_id: str | None = None
         self._hooks_installed = False
+        self._fetch_interception_active = False
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
         self.client.on("Network.responseReceived", self._on_network_response)
 
@@ -596,6 +598,33 @@ class BrowserPage:
         if domain not in self._enabled_domains:
             self.client.send(f"{domain}.enable")
             self._enabled_domains.add(domain)
+
+    def _pause_or_poll(self, seconds: float) -> None:
+        delay = max(0.0, seconds)
+        if self._fetch_interception_active:
+            self.client.poll_events(timeout=delay)
+        else:
+            time.sleep(delay)
+
+    @contextlib.contextmanager
+    def mock_requests(self, rules: list[mock.MockRule]) -> Iterator[mock.MockStats]:
+        """Enable CDP Fetch interception for ``rules`` on the page session."""
+        stats = mock.MockStats(rules=len(rules))
+        if not rules:
+            yield stats
+            return
+        interceptor = mock.FetchInterceptor(self.client, rules)
+        self.client.on("Fetch.requestPaused", interceptor.handle_paused)
+        prev_active = self._fetch_interception_active
+        self._fetch_interception_active = True
+        try:
+            self.client.send("Fetch.enable", {"patterns": mock.fetch_patterns(rules)})
+            yield interceptor.stats
+        finally:
+            self._fetch_interception_active = prev_active
+            _remove_event_listener(self.client, "Fetch.requestPaused", interceptor.handle_paused)
+            with contextlib.suppress(cdp.CDPError, OSError):
+                self.client.send("Fetch.disable")
 
     def _ensure_page_hooks(self) -> None:
         """Install console/network ring buffers on future and current documents."""
@@ -1620,7 +1649,7 @@ class BrowserPage:
             if not snap_obj.nodes and target_url.startswith(("http://", "https://")):
                 settle_deadline = time.monotonic() + min(1.5, max(0.2, timeout))
                 while time.monotonic() < settle_deadline and not snap_obj.nodes:
-                    time.sleep(0.15)
+                    self._pause_or_poll(0.15)
                     snap_obj, snap_text = self.snap(
                         interactive=interactive,
                         stats=stats,
@@ -2407,7 +2436,7 @@ class BrowserPage:
     ) -> ActionResult:
         """Wait for visible text, CSS selector, URL regex, JS predicate, or fixed ms."""
         if ms is not None and text is None and selector is None and url is None and js is None:
-            time.sleep(max(0.0, ms / 1000.0))
+            self._pause_or_poll(ms / 1000.0)
             return ActionResult(summary=f"waited {ms}ms")
 
         if text is None and selector is None and url is None and js is None:
@@ -2468,7 +2497,7 @@ class BrowserPage:
                 return ActionResult(summary="wait condition satisfied")
             if time.monotonic() >= deadline:
                 raise BrowserError(f"wait timed out after {timeout:.1f}s")
-            time.sleep(0.12)
+            self._pause_or_poll(0.12)
 
     def text(self, *, selector: str | None = None, markdown: bool = False) -> str:
         """Extract clean visible text or lightweight structured Markdown."""

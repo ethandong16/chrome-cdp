@@ -100,10 +100,35 @@ _LOGIN_PAGE = """<!doctype html>
 </html>
 """
 
+_MOCK_PAGE = """<!doctype html>
+<html><head><title>Mock Fixture</title></head>
+<body>
+  <div id="mock-out">pending</div>
+  <script>
+    fetch('/api/mock-check')
+      .then((res) => res.text().then((body) => {
+        document.getElementById('mock-out').textContent = res.status + ':' + body;
+      }))
+      .catch((err) => {
+        document.getElementById('mock-out').textContent = 'error:' + err;
+      });
+  </script>
+</body>
+</html>
+"""
+
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        pages = {"/page2": _PAGE2, "/login": _LOGIN_PAGE}
+        if self.path == "/api/mock-check":
+            raw = b'{"source":"real-server"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        pages = {"/page2": _PAGE2, "/login": _LOGIN_PAGE, "/mock-page": _MOCK_PAGE}
         body = pages.get(self.path, _HTML)
         raw = body.encode("utf-8")
         self.send_response(200)
@@ -298,6 +323,46 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             finally:
                 oopif_httpd.shutdown()
                 oopif_thread.join(timeout=2.0)
+
+        step("7c mock")
+        # 7c. CDP Fetch request mocking inside `run --mock` overrides the fixture API body,
+        # and disables interception cleanly afterward.
+        mock_file = tmp_path / "mock-rules.json"
+        mock_file.write_text(
+            json.dumps(
+                [
+                    {
+                        "url": f"{local_site}/api/mock-check",
+                        "status": 200,
+                        "body_json": {"source": "mocked", "ok": True},
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        mock_steps = json.dumps(
+            [
+                {"open": f"{local_site}/mock-page"},
+                {"wait": {"text": '"mocked"'}},
+                {"text": {"selector": "#mock-out", "save": "mocked_text"}},
+            ]
+        )
+        mock_out = json.loads(run_cli("run", mock_steps, "--mock", str(mock_file)).stdout)
+        assert mock_out["ok"] is True
+        assert '"mocked"' in mock_out["saved"]["mocked_text"]
+        assert '"real-server"' not in mock_out["saved"]["mocked_text"]
+        assert mock_out["mock"]["fulfilled"] >= 1
+
+        unmocked_steps = json.dumps(
+            [
+                {"open": f"{local_site}/mock-page"},
+                {"wait": {"text": '"real-server"'}},
+                {"text": {"selector": "#mock-out", "save": "real_text"}},
+            ]
+        )
+        unmocked_out = json.loads(run_cli("run", unmocked_steps).stdout)
+        assert unmocked_out["ok"] is True
+        assert '"real-server"' in unmocked_out["saved"]["real_text"]
 
         step("8 tabs")
         # 8. Tabs pruning. Create several blank tabs so the count drops even when

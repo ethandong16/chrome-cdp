@@ -71,7 +71,7 @@ uv tool install --editable .
 | Multi-instance with crash supervisor | yes, named instances, auto-restart, RSS watchdog | no | no | no |
 | Network and console diagnostics | yes, `net` and `console` commands | yes, full DevTools access | partial, request list and console messages | partial, through page events in code |
 | Cross-browser support | no, Chromium only | no, Chrome | yes, Chromium, Firefox, WebKit | yes, Chrome and Firefox |
-| Request interception and mocking | no | no | yes, route handlers | yes, `setRequestInterception` |
+| Request interception and mocking | yes, `run --mock rules.json` (CDP `Fetch`) | no | yes, route handlers | yes, `setRequestInterception` |
 
 Schema sizes for `chrome-cdp` come from `benchmarks/compare.py`. Cells for other tools describe their documented feature sets at the time of writing; check their own docs before relying on a cell.
 
@@ -247,6 +247,32 @@ chrome-cdp run '[
 ```
 
 Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
+
+Pass `--mock rules.json` to intercept requests and mock responses via CDP `Fetch` on the driven page session for the duration of the `run` pipeline (`Fetch.disable` runs in a `finally` block on exit). Rules can be a JSON array or a `{url_pattern: spec}` object covering `request`, `response`, and `fail` phases:
+
+```json
+[
+  {
+    "url": "https://api.example.com/v1/*",
+    "phase": "request",
+    "status": 200,
+    "headers": {"X-Mock": "1"},
+    "body_json": {"ok": true}
+  },
+  {
+    "url": "regex:^https://cdn\\.example\\.com/.*\\.css$",
+    "phase": "response",
+    "headers": {"Cache-Control": "no-store"}
+  },
+  {
+    "url": "*://tracker.example.com/*",
+    "phase": "fail",
+    "error_reason": "BlockedByClient"
+  }
+]
+```
+
+URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `method`, `resource_type`, `body` / `body_json` / `body_base64`, `request_headers`, `override_url`, and `override_method` fields. Mocking applies only to the driven browser page session and never configures a system proxy or intercepts traffic from other processes.
 
 ### MCP server
 
