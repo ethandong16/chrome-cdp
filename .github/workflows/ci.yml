@@ -106,7 +106,12 @@ jobs:
       - name: Run headless Chrome E2E tests
         env:
           CHROME_CDP_E2E: "1"
-        run: uv run pytest tests/test_e2e.py -v
+        run: |
+          if command -v dbus-run-session >/dev/null 2>&1; then
+            dbus-run-session -- uv run pytest tests/test_e2e.py -v
+          else
+            DBUS_SESSION_BUS_ADDRESS=/dev/null uv run pytest tests/test_e2e.py -v
+          fi
 
   e2e-macos:
     runs-on: macos-latest
