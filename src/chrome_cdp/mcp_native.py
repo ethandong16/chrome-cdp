@@ -12,7 +12,137 @@ from . import __version__, browser, cdp, pipeline, server, state, targets
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
 LATEST_PROTOCOL_VERSION = "2025-06-18"
+# Structured tool output (``outputSchema`` plus ``structuredContent``) was added in
+# MCP 2025-06-18. Only emit it for non-slim clients that negotiated that revision or
+# later so older clients and --slim callers keep receiving plain text results.
+STRUCTURED_OUTPUT_VERSION = LATEST_PROTOCOL_VERSION
 SUPPORTED_PROTOCOL_VERSIONS = (LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSION)
+
+# Output schemas keyed by tool name (native mode only; --slim omits them to stay compact).
+_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "browser_snap": {
+        "type": "object",
+        "properties": {
+            "url": {"type": "string"},
+            "title": {"type": "string"},
+            "scope": {"type": "string"},
+            "diff": {"type": "boolean"},
+            "node_count": {"type": "integer"},
+            "ref_count": {"type": "integer"},
+            "auth_required": {"type": "boolean"},
+        },
+        "required": [
+            "url",
+            "title",
+            "scope",
+            "diff",
+            "node_count",
+            "ref_count",
+            "auth_required",
+        ],
+        "additionalProperties": False,
+    },
+    "browser_tabs": {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["list", "new", "focus", "close", "prune"],
+            },
+            "tabs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer"},
+                        "id": {"type": "string"},
+                        "url": {"type": "string"},
+                        "title": {"type": "string"},
+                        "active": {"type": "boolean"},
+                    },
+                    "required": ["index", "id", "url", "title", "active"],
+                    "additionalProperties": False,
+                },
+            },
+            "id": {"type": "string"},
+            "url": {"type": "string"},
+            "closed": {"type": "integer"},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    "browser_run": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "url": {"type": "string"},
+            "title": {"type": "string"},
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "step": {"type": "integer"},
+                        "action": {"type": "string"},
+                        "ok": {"type": "boolean"},
+                        "summary": {"type": "string"},
+                        "output": {},
+                        "dialog": {"type": "object"},
+                        "error": {"type": "string"},
+                    },
+                    "required": ["step", "action", "ok"],
+                    "additionalProperties": False,
+                },
+            },
+            "saved": {"type": "object"},
+        },
+        "required": ["ok", "url", "title", "steps", "saved"],
+        "additionalProperties": False,
+    },
+    "browser_console": {
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "level": {"type": "string"},
+                        "text": {"type": "string"},
+                        "source": {"type": "string"},
+                        "line": {"type": ["integer", "null"]},
+                        "timestamp": {"type": "number"},
+                    },
+                },
+            },
+            "count": {"type": "integer"},
+        },
+        "required": ["entries", "count"],
+        "additionalProperties": False,
+    },
+    "browser_net": {
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "method": {"type": ["string", "null"]},
+                        "status": {"type": ["integer", "null"]},
+                        "duration_ms": {"type": ["number", "null"]},
+                        "type": {"type": ["string", "null"]},
+                        "failed": {"type": "boolean"},
+                        "url": {"type": "string"},
+                    },
+                },
+            },
+            "count": {"type": "integer"},
+        },
+        "required": ["entries", "count"],
+        "additionalProperties": False,
+    },
+}
 
 EnsureBrowserFn = Callable[[], tuple[state.State, Path]]
 
@@ -290,17 +420,6 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             },
             "additionalProperties": False,
         },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "url": {"type": "string"},
-                "title": {"type": "string"},
-                "node_count": {"type": "integer"},
-                "text": {"type": "string"},
-            },
-            "required": ["url", "title", "node_count", "text"],
-            "additionalProperties": False,
-        },
     },
     {
         "name": "browser_act",
@@ -471,18 +590,6 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             },
             "additionalProperties": False,
         },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string"},
-                "tabs": {"type": "array", "items": {"type": "object"}},
-                "id": {"type": "string"},
-                "url": {"type": "string"},
-                "closed": {"type": "integer"},
-            },
-            "required": ["action"],
-            "additionalProperties": False,
-        },
     },
     {
         "name": "browser_run",
@@ -510,15 +617,6 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             "required": ["steps"],
             "additionalProperties": False,
         },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "ok": {"type": "boolean"},
-                "results": {"type": "array", "items": {"type": "object"}},
-            },
-            "required": ["ok"],
-            "additionalProperties": True,
-        },
     },
     {
         "name": "browser_console",
@@ -539,12 +637,6 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
-            "additionalProperties": False,
-        },
-        "outputSchema": {
-            "type": "object",
-            "properties": {"entries": {"type": "array", "items": {"type": "object"}}},
-            "required": ["entries"],
             "additionalProperties": False,
         },
     },
@@ -571,12 +663,6 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
-            "additionalProperties": False,
-        },
-        "outputSchema": {
-            "type": "object",
-            "properties": {"entries": {"type": "array", "items": {"type": "object"}}},
-            "required": ["entries"],
             "additionalProperties": False,
         },
     },
@@ -640,7 +726,39 @@ def tool_definitions(*, slim: bool = False) -> list[dict[str, Any]]:
     """Return MCP tool definitions (11 in native mode, 4 in slim mode)."""
     if slim:
         return [_slim_tool(tool) for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
-    return list(_ALL_TOOLS)
+    tools: list[dict[str, Any]] = []
+    for tool in _ALL_TOOLS:
+        entry = dict(tool)
+        schema = _OUTPUT_SCHEMAS.get(str(entry["name"]))
+        if schema is not None:
+            entry["outputSchema"] = schema
+        tools.append(entry)
+    return tools
+
+
+def _parse_version(raw: str) -> tuple[int, ...]:
+    """Parse a ``YYYY-MM-DD`` protocol version into a comparable tuple."""
+    parts = raw.strip().split("-")
+    if len(parts) != 3 or not all(
+        len(part) == width and part.isdigit() for part, width in zip(parts, (4, 2, 2), strict=True)
+    ):
+        raise ValueError(f"invalid protocol version: {raw!r}")
+    return tuple(int(part) for part in parts)
+
+
+def _negotiate_protocol_version(requested: Any) -> str:
+    """Negotiate the MCP protocol version from a client's ``initialize`` request."""
+    if not isinstance(requested, str) or not requested.strip():
+        return SUPPORTED_PROTOCOL_VERSION
+    cleaned = requested.strip()
+    if cleaned in SUPPORTED_PROTOCOL_VERSIONS:
+        return cleaned
+    try:
+        if _parse_version(cleaned) >= _parse_version(LATEST_PROTOCOL_VERSION):
+            return LATEST_PROTOCOL_VERSION
+    except ValueError:
+        pass
+    return SUPPORTED_PROTOCOL_VERSION
 
 
 def _diagnostic_entries(
@@ -652,8 +770,11 @@ def _diagnostic_entries(
     return list(entries)
 
 
-def _diagnostic_json(entries: list[dict[str, Any]], args: dict[str, Any]) -> str:
-    return json.dumps(_diagnostic_entries(entries, args), ensure_ascii=False, separators=(",", ":"))
+def _diagnostic_result(entries: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
+    """Return compact JSON text plus ``structuredContent`` for diagnostic tools."""
+    limited = _diagnostic_entries(entries, args)
+    text = json.dumps(limited, ensure_ascii=False, separators=(",", ":"))
+    return _text_result(text, structured={"entries": limited, "count": len(limited)})
 
 
 def _text_result(
@@ -692,6 +813,8 @@ class NativeMCPServer:
         self._slim = slim
         self._tools = tool_definitions(slim=slim)
         self._tool_names = {tool["name"] for tool in self._tools}
+        # Set from the client's requested protocolVersion during initialize.
+        self._client_protocol: str | None = None
 
     def _connect(
         self,
@@ -830,13 +953,17 @@ class NativeMCPServer:
                         "active": tid == active_id,
                     }
                 )
-            return _text_result("\n".join(lines), structured={"action": "list", "tabs": tabs_data})
+            return _text_result(
+                "\n".join(lines),
+                structured={"action": "list", "tabs": tabs_data},
+            )
 
         if action == "new":
             url = targets.normalize_url(str(args.get("url", "about:blank")))
             created = server.new_target(st.port, url, bind=st.bind)
             tid = str(created.get("id", ""))
-            resolved_url = str(created.get("url", url))
+            raw_url = created.get("url")
+            resolved_url = str(raw_url) if raw_url is not None else url
             if tid:
                 state.set_active_target(directory, tid)
             return _text_result(
@@ -892,6 +1019,12 @@ class NativeMCPServer:
         raise browser.BrowserError(f"unknown browser_tabs action: {action!r}")
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        result = self._dispatch_tool(name, args)
+        if not self._structured_output_enabled():
+            result.pop("structuredContent", None)
+        return result
+
+    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name not in self._tool_names:
             return _text_result(f"unknown tool: {name!r}", is_error=True)
 
@@ -910,11 +1043,12 @@ class NativeMCPServer:
             return _text_result(res.format_text())
 
         if name == "browser_snap":
+            diff_mode = bool(args.get("diff", False))
             with self._connect(args) as page:
                 snap_obj, text = page.snap(
                     interactive=bool(args.get("interactive", False)),
                     all_refs=bool(args.get("all_refs", False)),
-                    diff=bool(args.get("diff", False)),
+                    diff=diff_mode,
                     selector=str(args["selector"]) if args.get("selector") is not None else None,
                     max_depth=int(args["max_depth"]) if args.get("max_depth") is not None else None,
                     max_text=int(args.get("max_text", 120)),
@@ -930,8 +1064,11 @@ class NativeMCPServer:
                 structured={
                     "url": snap_obj.url,
                     "title": snap_obj.title,
+                    "scope": snap_obj.scope,
+                    "diff": diff_mode,
                     "node_count": len(snap_obj.nodes),
-                    "text": text,
+                    "ref_count": snap_obj.ref_count(),
+                    "auth_required": bool(auth and auth.get("required")),
                 },
             )
 
@@ -942,27 +1079,16 @@ class NativeMCPServer:
 
         if name == "browser_console":
             with self._connect(args) as page:
-                entries = _diagnostic_entries(
-                    page.console_logs(wait_ms=int(args.get("wait_ms", 500))), args
-                )
-            return _text_result(
-                json.dumps(entries, ensure_ascii=False, separators=(",", ":")),
-                structured={"entries": entries},
-            )
+                entries = page.console_logs(wait_ms=int(args.get("wait_ms", 500)))
+            return _diagnostic_result(entries, args)
 
         if name == "browser_net":
             with self._connect(args) as page:
-                entries = _diagnostic_entries(
-                    page.net_logs(
-                        wait_ms=int(args.get("wait_ms", 500)),
-                        failed_only=bool(args.get("failed", False)),
-                    ),
-                    args,
+                entries = page.net_logs(
+                    wait_ms=int(args.get("wait_ms", 500)),
+                    failed_only=bool(args.get("failed", False)),
                 )
-            return _text_result(
-                json.dumps(entries, ensure_ascii=False, separators=(",", ":")),
-                structured={"entries": entries},
-            )
+            return _diagnostic_result(entries, args)
 
         if name == "browser_text":
             with self._connect(args) as page:
@@ -1128,6 +1254,18 @@ class NativeMCPServer:
             result = _text_result(str(exc), is_error=True)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
+    def _structured_output_enabled(self) -> bool:
+        """Return True when a non-slim client negotiated MCP 2025-06-18 or later."""
+        if self._slim:
+            return False
+        version = self._client_protocol
+        if not version:
+            return False
+        try:
+            return _parse_version(version) >= _parse_version(STRUCTURED_OUTPUT_VERSION)
+        except ValueError:
+            return False
+
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request or notification."""
         is_notification = "id" not in msg
@@ -1159,12 +1297,8 @@ class NativeMCPServer:
                 else _error_response(msg_id, -32601, f"Method not found: {method}")
             )
         elif method == "initialize":
-            requested = params.get("protocolVersion")
-            negotiated = (
-                requested
-                if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS
-                else SUPPORTED_PROTOCOL_VERSION
-            )
+            negotiated = _negotiate_protocol_version(params.get("protocolVersion"))
+            self._client_protocol = negotiated
             reply = {
                 "jsonrpc": "2.0",
                 "id": msg_id,

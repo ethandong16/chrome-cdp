@@ -825,6 +825,9 @@
     document.querySelectorAll('button[data-row]').forEach((button) => {
       button.addEventListener('click', () => {
         status.textContent = 'Last action: restarted ' + button.dataset.row;
+        // The static fixture server answers these endpoints with 501, which
+        // gives `net --failed` a real failed request to report.
+        fetch(button.dataset.endpoint, { method: 'POST' }).catch(() => {});
       });
     });
     document.getElementById('deploy-form').addEventListener('submit', (event) => {

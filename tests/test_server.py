@@ -634,3 +634,50 @@ def test_other_group_members_alive_missing_group(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(os, "killpg", missing)
     assert server._other_group_members_alive(54321) is False
+
+
+def test_close_target_retries_with_put_on_405(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    from email.message import Message
+
+    calls: list[str] = []
+
+    def fake_read(url: str, *, method: str = "GET", timeout: float = 2.0) -> bytes:
+        calls.append(method)
+        if method == "GET":
+            raise urllib.error.HTTPError(url, 405, "Method Not Allowed", Message(), None)
+        return b"ok"
+
+    monkeypatch.setattr(server, "_local_http_read", fake_read)
+    assert server.close_target(41234, "ABC", bind="127.0.0.1") is True
+    assert calls == ["GET", "PUT"]
+
+
+def test_activate_target_retries_with_put_on_405(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    from email.message import Message
+
+    calls: list[str] = []
+
+    def fake_read(url: str, *, method: str = "GET", timeout: float = 2.0) -> bytes:
+        calls.append(method)
+        if method == "GET":
+            raise urllib.error.HTTPError(url, 405, "Method Not Allowed", Message(), None)
+        return b"ok"
+
+    monkeypatch.setattr(server, "_local_http_read", fake_read)
+    assert server.activate_target(41234, "ABC", bind="127.0.0.1") is True
+    assert calls == ["GET", "PUT"]
+
+
+def test_close_target_reports_failure_when_both_methods_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+    from email.message import Message
+
+    def fake_read(url: str, *, method: str = "GET", timeout: float = 2.0) -> bytes:
+        raise urllib.error.HTTPError(url, 500, "Server Error", Message(), None)
+
+    monkeypatch.setattr(server, "_local_http_read", fake_read)
+    assert server.close_target(41234, "ABC", bind="127.0.0.1") is False
