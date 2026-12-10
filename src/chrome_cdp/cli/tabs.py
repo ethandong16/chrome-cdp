@@ -95,15 +95,22 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                 print("nothing to prune")
                 return 0
             dry_run = bool(getattr(args, "dry_run", False))
+            failures = 0
             for item in victims:
                 tid = str(item.get("id", ""))
                 prefix = "would close" if dry_run else "closed"
                 if not dry_run:
-                    server.close_target(current.port, tid, bind=current.bind)
+                    if not server.close_target(current.port, tid, bind=current.bind):
+                        print(
+                            f"error: failed to close {tid[:8]}  {item.get('url', '')}",
+                            file=sys.stderr,
+                        )
+                        failures += 1
+                        continue
                     if tid == active_id:
                         state.set_active_target(directory, None)
                 print(f"{prefix} {tid[:8]}  {item.get('url', '')}")
-            return 0
+            return 1 if failures else 0
     except (server.ServerError, targets.TargetError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

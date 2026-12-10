@@ -516,6 +516,25 @@ def new_target(
     return data
 
 
+def _close_or_activate(url: str, timeout: float) -> bool:
+    """GET a ``/json/close`` or ``/json/activate`` endpoint, retrying with PUT on 405."""
+    try:
+        _local_http_read(url, timeout=timeout)
+        return True
+    except urllib.error.HTTPError as exc:
+        # Newer Chrome builds reject GET on these endpoints with 405, the same way
+        # /json/new requires PUT. Mirror the fallback used by new_target.
+        if exc.code in (400, 405):
+            try:
+                _local_http_read(url, method="PUT", timeout=timeout)
+                return True
+            except (urllib.error.URLError, OSError):
+                return False
+        return False
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 def close_target(
     port: int,
     target_id: str,
@@ -525,11 +544,7 @@ def close_target(
     """Close a CDP target via ``/json/close/<id>``."""
     base = format_http_url(probe_host(bind), port)
     url = f"{base}/json/close/{urllib.parse.quote(target_id, safe='')}"
-    try:
-        _local_http_read(url, timeout=timeout)
-        return True
-    except (urllib.error.URLError, OSError):
-        return False
+    return _close_or_activate(url, timeout)
 
 
 def activate_target(
@@ -541,11 +556,7 @@ def activate_target(
     """Activate (focus) a CDP target via ``/json/activate/<id>``."""
     base = format_http_url(probe_host(bind), port)
     url = f"{base}/json/activate/{urllib.parse.quote(target_id, safe='')}"
-    try:
-        _local_http_read(url, timeout=timeout)
-        return True
-    except (urllib.error.URLError, OSError):
-        return False
+    return _close_or_activate(url, timeout)
 
 
 def read_devtools_active_port(user_data_dir: Path) -> tuple[int, str] | None:
