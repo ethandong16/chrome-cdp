@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -105,6 +106,9 @@ class _FakePage:
     def page_info(self) -> tuple[str, str]:
         return "https://example.com", "Example"
 
+    def auth_state(self) -> dict[str, Any] | None:
+        return None
+
 
 def _make_server(tmp_path: Path, *, slim: bool = False) -> mcp_native.NativeMCPServer:
     st = state.State(
@@ -136,6 +140,7 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
         "browser_run",
     }
     assert "browser_console" not in {t["name"] for t in slim_tools}
+    assert all("outputSchema" not in t for t in slim_tools)
     for tool in native_tools:
         assert tool["inputSchema"]["additionalProperties"] is False
     act_schema = next(t for t in native_tools if t["name"] == "browser_act")
@@ -335,17 +340,26 @@ def test_notifications_namespace_request_with_id_is_not_swallowed(tmp_path: Path
 
 
 def test_protocol_version_negotiation(tmp_path: Path) -> None:
-    srv = _make_server(tmp_path)
-    reply = srv.handle_message(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "1999-01-01"},
-        }
-    )
-    assert reply is not None
-    assert reply["result"]["protocolVersion"] == mcp_native.SUPPORTED_PROTOCOL_VERSION
+    for requested, expected in [
+        ("1999-01-01", mcp_native.SUPPORTED_PROTOCOL_VERSION),
+        ("2024-11-05", mcp_native.SUPPORTED_PROTOCOL_VERSION),
+        ("2025-03-26", "2025-03-26"),
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", mcp_native.LATEST_PROTOCOL_VERSION),
+        (None, mcp_native.SUPPORTED_PROTOCOL_VERSION),
+    ]:
+        srv = _make_server(tmp_path)
+        params = {"protocolVersion": requested} if requested is not None else {}
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": params,
+            }
+        )
+        assert reply is not None
+        assert reply["result"]["protocolVersion"] == expected
 
 
 def test_invalid_jsonrpc_and_params(tmp_path: Path) -> None:
@@ -495,16 +509,30 @@ def test_structured_output_only_for_negotiated_version(
 ) -> None:
     fake = _FakePage()
     monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    monkeypatch.setattr(
+        targets,
+        "page_targets",
+        lambda *_a, **_kw: [
+            {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"}
+        ],
+    )
+    monkeypatch.setattr(state, "get_active_target", lambda _dir: "AAA11111")
     srv = _make_server(tmp_path)
-    call = {
+    console_call = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": {"name": "browser_console", "arguments": {"limit": 2, "wait_ms": 5}},
     }
+    snap_call = {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {"name": "browser_snap", "arguments": {}},
+    }
 
     # Before initialize there is no negotiated version, so results stay text only.
-    early = srv.handle_message(call)
+    early = srv.handle_message(console_call)
     assert early is not None
     assert "structuredContent" not in early["result"]
 
@@ -513,12 +541,15 @@ def test_structured_output_only_for_negotiated_version(
             "jsonrpc": "2.0",
             "id": 2,
             "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05"},
+            "params": {"protocolVersion": "2025-03-26"},
         }
     )
-    legacy = srv.handle_message(call)
+    legacy = srv.handle_message(console_call)
     assert legacy is not None
     assert "structuredContent" not in legacy["result"]
+    legacy_snap = srv.handle_message(snap_call)
+    assert legacy_snap is not None
+    assert "structuredContent" not in legacy_snap["result"]
 
     srv.handle_message(
         {
@@ -528,7 +559,7 @@ def test_structured_output_only_for_negotiated_version(
             "params": {"protocolVersion": "2025-06-18"},
         }
     )
-    modern = srv.handle_message(call)
+    modern = srv.handle_message(console_call)
     assert modern is not None
     structured = modern["result"]["structuredContent"]
     assert structured["count"] == 2
@@ -536,12 +567,203 @@ def test_structured_output_only_for_negotiated_version(
     # The text content is still present for clients that only read text.
     assert json.loads(modern["result"]["content"][0]["text"]) == structured["entries"]
 
+    # Slim servers omit outputSchema and never emit structuredContent.
+    slim_srv = _make_server(tmp_path, slim=True)
+    slim_srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+    )
+    slim_snap = slim_srv.handle_message(snap_call)
+    assert slim_snap is not None
+    assert "structuredContent" not in slim_snap["result"]
+
     schemas: dict[str, Any] = {
         t["name"]: t.get("outputSchema") for t in mcp_native.tool_definitions()
     }
+    assert set(name for name, schema in schemas.items() if schema is not None) == {
+        "browser_snap",
+        "browser_tabs",
+        "browser_run",
+        "browser_console",
+        "browser_net",
+    }
     assert schemas["browser_console"]["required"] == ["entries", "count"]
     assert schemas["browser_net"]["properties"]["entries"]["items"]["type"] == "object"
-    assert schemas["browser_snap"] is None
+    assert "text" not in schemas["browser_snap"]["properties"]
+
+
+def _assert_matches_schema(value: Any, schema: dict[str, Any]) -> None:
+    """Validate a JSON payload against a tool's outputSchema subset."""
+    if not schema:
+        return
+    if "enum" in schema:
+        assert value in schema["enum"]
+    raw_type = schema.get("type")
+    if raw_type is not None:
+        allowed = raw_type if isinstance(raw_type, list) else [raw_type]
+        matchers: dict[str, Callable[[Any], bool]] = {
+            "null": lambda v: v is None,
+            "boolean": lambda v: isinstance(v, bool),
+            "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+            "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+            "string": lambda v: isinstance(v, str),
+            "array": lambda v: isinstance(v, list),
+            "object": lambda v: isinstance(v, dict),
+        }
+        assert any(matchers[kind](value) for kind in allowed), (
+            f"{value!r} does not match type {raw_type!r}"
+        )
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        for req in schema.get("required", []):
+            assert req in value, f"missing required field {req!r} in {value!r}"
+        for key, item in value.items():
+            if not schema.get("additionalProperties", True):
+                assert key in props, f"unexpected property {key!r} in {value!r}"
+            if key in props:
+                _assert_matches_schema(item, props[key])
+    elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for elem in value:
+            _assert_matches_schema(elem, schema["items"])
+
+
+def test_structured_content_matches_output_schema_for_all_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+    init = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+    )
+    assert init is not None
+    assert init["result"]["protocolVersion"] == "2025-06-18"
+
+    tools_reply = srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert tools_reply is not None
+    by_name = {tool["name"]: tool for tool in tools_reply["result"]["tools"]}
+
+    def call_tool(msg_id: int, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        assert reply is not None and "result" in reply
+        result: dict[str, Any] = reply["result"]
+        assert result["content"][0]["type"] == "text"
+        _assert_matches_schema(result["structuredContent"], by_name[name]["outputSchema"])
+        return result
+
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+
+    snap_res = call_tool(3, "browser_snap", {})
+    assert "text" not in snap_res["structuredContent"]
+    assert snap_res["structuredContent"] == {
+        "url": "https://example.com",
+        "title": "Example",
+        "scope": "full",
+        "diff": False,
+        "node_count": 0,
+        "ref_count": 0,
+        "auth_required": False,
+    }
+
+    monkeypatch.setattr(
+        fake,
+        "auth_state",
+        lambda: {"required": True, "confidence": "high", "reason": "login form"},
+    )
+    snap_diff = call_tool(4, "browser_snap", {"diff": True})
+    assert snap_diff["structuredContent"]["diff"] is True
+    assert snap_diff["structuredContent"]["auth_required"] is True
+    assert "! auth-required" in snap_diff["content"][0]["text"]
+
+    pages = [
+        {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"},
+        {"id": "BBB22222", "type": "page", "url": "about:blank", "title": ""},
+    ]
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_kw: list(pages))
+    monkeypatch.setattr(targets, "match_target", lambda items, _spec: items[0])
+    monkeypatch.setattr(targets, "select_targets_to_prune", lambda *_a, **_kw: [pages[1]])
+    monkeypatch.setattr(
+        server,
+        "new_target",
+        lambda _port, url, bind="127.0.0.1": {"id": "CCC33333", "url": None},
+    )
+    monkeypatch.setattr(server, "activate_target", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "close_target", lambda *_a, **_kw: None)
+    monkeypatch.setattr(state, "get_active_target", lambda _dir: "AAA11111")
+    monkeypatch.setattr(state, "set_active_target", lambda *_a, **_kw: None)
+
+    tabs_list = call_tool(5, "browser_tabs", {"action": "list"})
+    assert tabs_list["structuredContent"]["tabs"][0]["active"] is True
+    tabs_new = call_tool(6, "browser_tabs", {"action": "new", "url": "example.org"})
+    assert tabs_new["structuredContent"]["url"] == "https://example.org"
+    call_tool(7, "browser_tabs", {"action": "focus", "target": "AAA11111"})
+    call_tool(8, "browser_tabs", {"action": "close", "target": "AAA11111"})
+    tabs_prune = call_tool(9, "browser_tabs", {"action": "prune", "keep": 1})
+    assert tabs_prune["structuredContent"] == {"action": "prune", "closed": 1}
+
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_kw: [])
+    tabs_empty = call_tool(10, "browser_tabs", {"action": "list"})
+    assert tabs_empty["structuredContent"] == {"action": "list", "tabs": []}
+
+    monkeypatch.setattr(
+        fake,
+        "console_logs",
+        lambda wait_ms=500: [
+            {"level": "log", "text": "hi", "source": "", "line": None, "timestamp": 1000}
+        ],
+    )
+    console_res = call_tool(11, "browser_console", {"limit": 5})
+    assert console_res["structuredContent"]["count"] == 1
+
+    monkeypatch.setattr(
+        fake,
+        "net_logs",
+        lambda wait_ms=500, failed_only=False: [
+            {
+                "method": None,
+                "status": None,
+                "duration_ms": None,
+                "type": None,
+                "failed": False,
+                "url": "https://example.com/app.js",
+            }
+        ],
+    )
+    net_res = call_tool(12, "browser_net", {"limit": 5})
+    assert net_res["structuredContent"]["count"] == 1
+
+    run_ok = call_tool(
+        13,
+        "browser_run",
+        {
+            "steps": [
+                {"open": "https://example.com"},
+                {"eval": {"expr": "obj", "save": "out"}},
+                {"eval": "title"},
+            ]
+        },
+    )
+    assert run_ok["structuredContent"]["ok"] is True
+    assert run_ok["structuredContent"]["saved"] == {"out": {"answer": 42}}
+
+    run_err = call_tool(14, "browser_run", {"steps": [{"bogus": True}]})
+    assert run_err["isError"] is True
+    assert run_err["structuredContent"]["ok"] is False
 
 
 def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

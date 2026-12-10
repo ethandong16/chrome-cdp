@@ -4,6 +4,9 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- Native MCP server now negotiates protocol version `2025-06-18` in `initialize` (falling back to `2025-03-26`) and adds `outputSchema` and `structuredContent` alongside `content` for `browser_snap` (metadata only, without repeating full snapshot text), `browser_tabs`, and `browser_run` alongside `browser_console` and `browser_net`. `--slim` omits `outputSchema` and `structuredContent` to preserve its compact schema size.
+
 ## [0.6.3] - 2026-12-10
 
 ### Fixed

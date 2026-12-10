@@ -104,7 +104,7 @@ const puppeteer = require("puppeteer-core");
 
 If none of those three flags is passed, `chrome-cdp mcp` uses `--devtools` when `CHROME_CDP_MCP_BIN` or `npx` is present and falls back to `--native` otherwise.
 
-The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser.
+The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser. In `--native` mode, clients negotiating MCP `2025-06-18` or later receive `outputSchema` and `structuredContent` alongside `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`; `--slim` omits `outputSchema` and `structuredContent` to stay compact.
 
 Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) if your client GUI does not inherit your shell `PATH`.
 
