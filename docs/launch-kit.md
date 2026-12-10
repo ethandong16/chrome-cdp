@@ -14,7 +14,7 @@ Facts you can quote (all reproducible from `benchmarks/`):
 | --- | --- | --- |
 | Full compressed snapshot vs raw AX JSON | 3,168 vs 237,810 chars (-98.7%) | `python benchmarks/compare.py` |
 | Fill diff after `snap -i` | 77 chars (-97.6% vs full snap) | `python benchmarks/compare.py` |
-| Dashboard fixture snapshot vs raw HTML | 14.6% | `python benchmarks/local_fixtures.py` |
+| Dashboard fixture snapshot vs raw HTML | 14.5% | `python benchmarks/local_fixtures.py` |
 | Dashboard fixture click diff vs full snap | 1.4% | `python benchmarks/local_fixtures.py` |
 | `--slim` MCP schema | 4 tools, 3,335 chars | `python benchmarks/compare.py` |
 | `--native` MCP schema | 11 tools, 15,005 chars | `python benchmarks/compare.py` |
@@ -50,7 +50,7 @@ What it does:
 
 Measured on a 30-row synthetic dashboard: a full compressed snapshot is 3,168 chars
 against 237,810 for raw getFullAXTree JSON, and a fill diff is 77 chars. On a larger
-fixture page the snapshot is 14.6% of raw HTML. Every number comes from a script in
+fixture page the snapshot is 14.5% of raw HTML. Every number comes from a script in
 benchmarks/, and CI fails if the ratios regress.
 
 Things it deliberately does not do: cross-browser, request interception, closed shadow
@@ -100,7 +100,7 @@ hand-written RFC 6455 WebSocket client, a CDP client, and a stdio MCP server.
 The part that matters for agents is the payload size. `open --snap` prints a compressed
 accessibility tree with [eN] refs; actions print only the diff. On a 30-row dashboard page
 that is 3,168 chars versus 237,810 for raw getFullAXTree JSON, and a fill diff is 77 chars.
-On a larger fixture page the snapshot is 14.6% of raw HTML. All reproducible from the
+On a larger fixture page the snapshot is 14.5% of raw HTML. All reproducible from the
 benchmarks/ scripts, and CI fails if the ratios regress.
 
 Also useful for agents that need a logged-in session: `chrome-cdp login` opens a headed
@@ -158,7 +158,7 @@ stdio MCP server。运行期零第三方依赖，Python 3.10+ 即可。
 对 agent 最有用的是载荷大小。open --snap 输出压缩后的可访问性树，带稳定的 [eN] ref；
 动作只输出 diff。在一个 30 行的 dashboard 页面上，完整快照 3,168 字符，而原始
 getFullAXTree JSON 是 237,810 字符；一次 fill 的 diff 是 77 字符。在更大的 fixture 页面上，
-快照是原始 HTML 的 14.6%。这些数字都由 benchmarks/ 下的脚本产出，CI 会在比例变差时失败。
+快照是原始 HTML 的 14.5%。这些数字都由 benchmarks/ 下的脚本产出，CI 会在比例变差时失败。
 
 另外比较实用的两点：
 - chrome-cdp login 会先开一个有头窗口做 SSO / 2FA，然后回到无头模式，并把 session-only

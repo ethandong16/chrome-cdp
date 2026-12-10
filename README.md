@@ -12,7 +12,7 @@ It is pure Python: the WebSocket client, CDP client, and MCP server are all buil
 **Why it is different**
 
 - **No runtime dependencies.** The RFC 6455 WebSocket client, CDP client, and stdio MCP server ship in the package and use only the standard library.
-- **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.6% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 3,335 characters. All three numbers come from scripts in `benchmarks/`.
+- **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.5% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 3,335 characters. All three numbers come from scripts in `benchmarks/`.
 - **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes.
 - **Built for long-running agents.** Named instances, crash auto-restart with backoff, an RSS watchdog, and loopback-only defaults keep a browser available across many tool calls.
 
@@ -304,7 +304,7 @@ Measured on Linux with Chrome 158.0.8127.107 using `uv run python benchmarks/loc
 
 | Fixture | Raw HTML | `open --snap --stats` | snap/raw | `snap -i` | `text --markdown` | click diff | diff/full |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dashboard | 53,670 | 7,820 | 14.6% | 2,032 | 4,269 | 108 | 1.4% |
+| dashboard | 53,888 | 7,820 | 14.5% | 2,032 | 4,269 | 108 | 1.4% |
 | shadow | 3,173 | 611 | 19.3% | 311 | 287 | 78 | 14.1% |
 | frames | 1,338 | 764 | 57.1% | 474 | 259 | 111 | 15.6% |
 | canvas | 5,803 | 642 | 11.1% | 378 | 143 | 120 | 32.9% |
