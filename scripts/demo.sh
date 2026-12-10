@@ -4,11 +4,10 @@
 # Serves benchmarks/fixtures over loopback, starts an isolated headless Chrome
 # instance in a temporary CHROME_CDP_HOME, and walks through open, snap, click,
 # net, and text. Every command is echoed before it runs so the output reads like
-# a terminal session.
+# a terminal session. CI runs this script as a smoke test of the documented flow.
 #
-# docs/demo.gif is generated from a captured run of this script. To refresh it:
-#   bash scripts/demo.sh > docs/demo.log 2>&1
-#   python3 scripts/render_demo_gif.py
+# The README GIF is recorded separately with VHS from docs/demo.tape:
+#   bash scripts/render-demo.sh
 set -eu
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

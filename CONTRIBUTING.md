@@ -38,6 +38,14 @@ Live headless Chrome end-to-end suite (requires a local Chrome/Chromium binary):
 CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v
 ```
 
+Regenerate the README demo (requires `vhs` 0.11+, `ttyd`, `ffmpeg`, and `ffprobe`):
+
+```bash
+bash scripts/render-demo.sh
+```
+
+The wrapper records `docs/demo.tape` into `docs/demo.gif` and `docs/demo.mp4` against the local fixtures, then stops the temporary instances. It uses an isolated `.demo-state` directory and port 18765, so it never touches a personal browser profile.
+
 Playwright smoke test against a running instance:
 
 ```bash
