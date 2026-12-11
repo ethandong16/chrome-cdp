@@ -1,0 +1,16 @@
+# State files and security
+
+
+Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); named instances live in `~/.local/state/chrome-cdp/instances/<name>/` (mode `0700`):
+
+- `state.json` (`0600`): PID, supervisor PID, port, bind address, WebSocket URL, launch flags, profile path, and log path.
+- `lock` (`0600`): exclusive `flock` coordination file.
+- `active_target` (`0600`): remembered active tab target ID.
+- `chrome.log` (`0600`): browser stdout/stderr, rotated to `chrome.log.1` at 5 MiB.
+- `supervisor.log` (`0600`): supervisor crash-restart and memory watchdog log.
+- `chrome-profile/`: isolated Chrome `--user-data-dir`.
+- `cache/` (`0700` dir, `0600` files): per-tab ref cache (`<target>.json`) and full diff baseline (`<target>.baseline.json`).
+
+Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts live only in process memory; `chrome-cdp` never writes cookie values to disk. `login` and `restart` capture immediately before shutdown; a supervised process refreshes its snapshot every 30 seconds, so a hard crash can lose session changes made in the last interval. An attached instance (`--attach`) records the external endpoint in `state.json` and never signals or stops the external browser.
+
+CDP itself has no authentication. Any local process able to reach the port can drive the browser, evaluate JavaScript, and read cookies in the active profile. Keep the default `127.0.0.1` bind and tunnel over SSH when accessing a remote host. See [the security policy](../SECURITY.md) for details.
