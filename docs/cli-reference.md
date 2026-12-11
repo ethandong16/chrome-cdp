@@ -1,0 +1,164 @@
+# CLI reference
+
+
+## Process lifecycle and multi-instance
+
+```bash
+chrome-cdp start [name]              # Start Chrome in the background (default 127.0.0.1:9222)
+chrome-cdp start work --port 0       # Named instance on an OS-assigned port (DevToolsActivePort)
+chrome-cdp start --console           # Run supervisor loop in the foreground
+chrome-cdp start --auto-restart --max-memory 2048
+chrome-cdp restart [name]            # Restart preserving prior flags unless overridden
+chrome-cdp stop [name]               # Stop instance (distinguishes stale vs reused PIDs)
+chrome-cdp stop --all                # Stop every known instance
+chrome-cdp ls [--json]               # Table of instances (PID, endpoint, mode, RSS, tabs, uptime)
+chrome-cdp rm <name> [--force]       # Delete a named instance and its profile directory
+chrome-cdp status [name] [--json]    # Detailed status for one instance
+chrome-cdp url [name] [--ws]         # Print HTTP or WebSocket CDP URL
+chrome-cdp logs [name] [-n 50] [-f]  # Streaming tail; -f follows rename and truncate rotations
+chrome-cdp doctor [name] [--json]    # Check Chrome, port, file modes, and MCP backends
+chrome-cdp login [url] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
+chrome-cdp start --attach http://127.0.0.1:9222       # Reuse a Chrome you started yourself
+```
+
+`ls` also accepts the alias `list`. `rm` refuses to delete the `default` instance.
+
+`start --console` runs the supervisor loop in the foreground and owns the Chrome process. It cannot be combined with `--attach`, because an attached browser is already running outside this process. `chrome-cdp start --console --attach URL` exits with status 1 and asks you to drop `--console`.
+
+## Exit codes
+
+Commands exit with status 0 on success and status 1 when the requested state or check fails:
+
+- `status` returns 1 when the instance is stopped, the state is stale (the recorded PID is gone), or an attached endpoint is unreachable. With `--json`, the output still describes the state (`{"running": false, "state": "stopped"}`, `"stale"`, or `"unreachable"`).
+- `url` returns 1 and writes `not running` to stderr when the instance is not live.
+- `doctor` returns 1 when any check fails, including a missing browser binary, a port already in use, a state directory without `0700`, a state file without `0600`, or an unusable MCP backend. With `--json`, the report is printed before the non-zero exit.
+- Other command failures, such as an invalid `--attach` URL or a refused operation, print an actionable message to stderr and return 1.
+- Invalid command-line usage handled by `argparse` returns 2.
+
+`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`, and warns when a file is readable by group or others. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
+
+These exit codes make the commands usable in shell conditions, for example `chrome-cdp status --json >/dev/null || chrome-cdp start`.
+
+## Launch flags and environment variables
+
+Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags override environment variables):
+
+| Flag | Env var | Description |
+| --- | --- | --- |
+| `--name NAME` | `CHROME_CDP_NAME` | Instance name (default `default`) |
+| `--port N` | `CHROME_CDP_PORT` | CDP port (default `9222`; `0` lets Chrome pick a free port) |
+| `--bind ADDR` | `CHROME_CDP_BIND` | Listen address (default `127.0.0.1`; supports IPv6) |
+| `--headed` / `--headless` | - | Show or hide the browser window (`restart` keeps prior mode unless set) |
+| `--profile DIR` | `CHROME_CDP_PROFILE` | Chrome `--user-data-dir` path |
+| `--attach [URL]` | - | Attach to an existing CDP endpoint instead of launching Chrome (default `http://127.0.0.1:<port>`) |
+| `--chrome PATH` | `CHROME_CDP_CHROME` / `CHROME_PATH` | Browser binary path |
+| `--gpu` / `--no-gpu` | `CHROME_CDP_GPU` | Explicitly enable or disable GPU acceleration |
+| `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Unpacked extension directory (`--extension` repeats; env var is comma-separated) |
+| `--proxy URL` | `CHROME_CDP_PROXY` | Proxy server URL (`http://...`, `socks5://...`) |
+| `--viewport WxH` | `CHROME_CDP_VIEWPORT` | Window size (for example `1280x800`) |
+| `--user-agent UA` | `CHROME_CDP_USER_AGENT` | Override the `User-Agent` header |
+| `--extra-arg FLAG` | `CHROME_CDP_ARGS` | Extra Chrome flag in `--switch=value` form (env var is shell-split) |
+| `--supervise` | - | Run a detached supervisor daemon |
+| `--auto-restart` | `CHROME_CDP_AUTO_RESTART` | Restart Chrome with exponential backoff on crash |
+| `--max-memory MB` | `CHROME_CDP_MAX_MEMORY` | Restart Chrome after two consecutive process-group RSS checks over `MB` |
+| - | `CHROME_CDP_HOME` | Root state directory (default `$XDG_STATE_HOME/chrome-cdp`) |
+| - | `CHROME_CDP_LOG_MAX_BYTES` | Log rotation threshold in bytes (default `5242880`, `0` disables) |
+| - | `CHROME_CDP_DEBUG` | Set to `1` to print non-fatal CDP fallback diagnostics to stderr |
+| - | `CHROME_CDP_MCP_BIN` | Executable path for upstream `chrome-devtools-mcp` |
+| - | `CHROME_CDP_MCP_PACKAGE` | npm package spec for `npx` (default `chrome-devtools-mcp@1.15.0`) |
+
+## Tabs
+
+```bash
+chrome-cdp tabs [ls] [--all] [--json]
+chrome-cdp tabs new [url] [--json]
+chrome-cdp tabs focus <index|id|substring>
+chrome-cdp tabs close <target...>
+chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--match REGEX] [--dry-run]
+```
+
+## Page interaction
+
+Every page command accepts `--name` and `--target` (tab index, target ID prefix, or URL/title substring). Action commands dispatch real CDP mouse or keyboard input and print an incremental diff (`--no-diff` to skip, `--full` for a full snapshot, `--stats` for size stats, `--json` for structured output). Selectors support `host >>> inner` to pierce open Shadow DOM.
+
+```bash
+chrome-cdp open https://example.com --snap       # Auto-starts Chrome if stopped
+chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats]
+chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
+chrome-cdp click --selector "#host >>> #shadow-btn"
+chrome-cdp click --xy 420,310
+chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
+chrome-cdp hover --selector "#menu"
+chrome-cdp hover --xy 420,310
+chrome-cdp fill e2 "hello world" [--submit]
+chrome-cdp fill --selector "#email" "a@b.com"
+chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
+chrome-cdp press Control+a
+chrome-cdp select e3 --value ops                 # Or --label / --index
+chrome-cdp scroll down 600                       # Or into-view --ref e8
+chrome-cdp wait --text "Results" [--gone] [--timeout 15]
+chrome-cdp eval "document.title" [--no-await]
+chrome-cdp text [--markdown] [--selector main]
+chrome-cdp shot page.png [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]
+chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
+chrome-cdp net [--failed] [-n 50] [--wait-ms 500] # Resource timings and fetch/XHR requests
+```
+
+`hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges resource timings with live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
+
+`open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.
+
+`snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
+
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `hover`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+
+```bash
+chrome-cdp run '[
+  {"open": "https://example.com"},
+  {"click": {"selector": "a"}},
+  {"wait": {"text": "Example"}},
+  {"text": {"selector": "h1", "save": "heading"}}
+]'
+```
+
+Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
+
+Pass `--mock rules.json` to intercept requests and mock responses via CDP `Fetch` on the driven page session for the duration of the `run` pipeline (`Fetch.disable` runs in a `finally` block on exit). Rules can be a JSON array or a `{url_pattern: spec}` object covering `request`, `response`, and `fail` phases:
+
+```json
+[
+  {
+    "url": "https://api.example.com/v1/*",
+    "phase": "request",
+    "status": 200,
+    "headers": {"X-Mock": "1"},
+    "body_json": {"ok": true}
+  },
+  {
+    "url": "regex:^https://cdn\\.example\\.com/.*\\.css$",
+    "phase": "response",
+    "headers": {"Cache-Control": "no-store"}
+  },
+  {
+    "url": "*://tracker.example.com/*",
+    "phase": "fail",
+    "error_reason": "BlockedByClient"
+  }
+]
+```
+
+URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `method`, `resource_type`, `body` / `body_json` / `body_base64`, `request_headers`, `override_url`, and `override_method` fields. Mocking applies only to the driven browser page session and never configures a system proxy or intercepts traffic from other processes.
+
+## MCP server
+
+`chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
+
+- `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`).
+- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It uses a compact `browser_run` step schema and omits per-parameter descriptions, so its tool list stays small; the server still rejects unknown step options at run time.
+- `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
+
+With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
+
+When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser. When a `--native` client negotiates MCP protocol `2025-06-18` or later (falling back to `2025-03-26`), `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net` return `outputSchema` and `structuredContent` alongside `content`; `--slim` omits them to keep its schema minimal.
+
+Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [integration.md](integration.md).
