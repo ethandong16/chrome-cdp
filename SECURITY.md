@@ -14,7 +14,7 @@ Defaults that limit exposure:
 - Executes only fixed JSON step schemas in `run` pipelines (`open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, `shot`) and never evaluates local scripts with Python `exec` or `eval`.
 - Applies `run --mock` request interception and response mocking only through CDP `Fetch` on the driven browser page session (disabled in a `finally` block when `run` finishes). It never installs a system-wide proxy, modifies OS certificates, or intercepts traffic outside the driven page.
 - Passes `--no-usage-statistics` and `--no-performance-crux` by default when bridging upstream `chrome-devtools-mcp`.
-- Launches Chrome lazily from the stdio MCP server. The first browser tool call starts the instance with the same loopback bind, sandbox, state permissions, and launch flags as the CLI. A `--attach` endpoint is used as-is and never replaced by a newly launched browser.
+- Launches Chrome lazily from the stdio MCP server. The first browser tool call starts the instance with the same loopback bind, sandbox, state permissions, and launch flags as the CLI. With `--attach`, the client uses HTTP discovery on the specified host and port and leaves the external browser process under its original owner’s control.
 
 ### Sensitive data on disk
 

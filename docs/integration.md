@@ -198,7 +198,14 @@ chrome-cdp start --port 9222
 ssh -N -T -o ExitOnForwardFailure=yes -L 9222:127.0.0.1:9222 user@remote-host
 ```
 
-Then point Playwright, Puppeteer, or `chrome-cdp` at `http://127.0.0.1:9222`.
+Attach to the forwarded HTTP discovery endpoint from your local machine.
+
+```bash
+chrome-cdp start --attach http://127.0.0.1:9222
+chrome-cdp tabs
+```
+
+`--attach` discovers the browser and its tabs over HTTP. A plain `ws://` argument is normalized to an HTTP base URL at the same host and port, dropping the path and query. Pass a hosted browser-level `wss://` URL directly to a client that supports it, such as Playwright's `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python). Keep any path and query intact and treat the URL as a credential.
 
 ## Running as an OS service
 
