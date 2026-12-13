@@ -424,3 +424,17 @@ def test_poll_and_drain_events() -> None:
     assert client.drain_events("Page.loadEventFired") == [events[0]]
     assert client.drain_events() == [events[1]]
     assert client.drain_events() == []
+
+
+def test_send_nowait_discard_response_and_invalid_json_raises_cdp_error() -> None:
+    fake = _FakeWS([json.dumps({"id": 1, "result": {}})])
+    client = cdp.CDPClient(cast(cdp.WebSocket, fake))
+    msg_id = client.send_nowait("Fetch.continueRequest", {"requestId": "r1"}, discard_response=True)
+    assert msg_id == 1
+    assert client.poll_events(timeout=0.1) == []
+    assert client._responses == {}
+    assert client._ignored_response_ids == set()
+
+    bad_client = cdp.CDPClient(cast(cdp.WebSocket, _FakeWS(["not valid json"])))
+    with pytest.raises(cdp.CDPError, match="invalid JSON"):
+        bad_client.poll_events(timeout=0.1)

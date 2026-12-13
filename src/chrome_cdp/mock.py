@@ -421,7 +421,7 @@ class FetchInterceptor:
 
     def _send(self, method: str, params: dict[str, Any]) -> None:
         with contextlib.suppress(cdp.CDPConnectionClosed, OSError):
-            self.client.send_nowait(method, params)
+            self.client.send_nowait(method, params, discard_response=True)
 
     def handle_paused(self, event: dict[str, Any]) -> None:
         params = event.get("params")

@@ -363,6 +363,7 @@ class CDPClient:
         self._ws = ws
         self._next_id = 1
         self._responses: dict[int, dict[str, Any]] = {}
+        self._ignored_response_ids: set[int] = set()
         self._events: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENT_BUFFER)
         self._listeners: dict[str, list[EventCallback]] = {}
 
@@ -386,6 +387,9 @@ class CDPClient:
     def _dispatch_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         msg_id = msg.get("id")
         if isinstance(msg_id, int):
+            if msg_id in self._ignored_response_ids:
+                self._ignored_response_ids.discard(msg_id)
+                return None
             self._responses[msg_id] = msg
             overflow = len(self._responses) - _MAX_PENDING_RESPONSES
             if overflow > 0:
@@ -404,7 +408,10 @@ class CDPClient:
 
     def _read_one(self, timeout: float) -> dict[str, Any] | None:
         raw = self._ws.recv_text(timeout=timeout)
-        parsed = json.loads(raw)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise CDPError(f"invalid JSON from CDP WebSocket: {exc}") from exc
         if isinstance(parsed, dict):
             return self._dispatch_message(parsed)
         return None
@@ -416,10 +423,18 @@ class CDPClient:
         *,
         session_id: str | None = None,
         timeout: float = 10.0,
+        discard_response: bool = False,
     ) -> int:
         """Send a CDP command and return its request id without waiting for the reply."""
         msg_id = self._next_id
         self._next_id += 1
+        if discard_response:
+            self._ignored_response_ids.add(msg_id)
+            if len(self._ignored_response_ids) > _MAX_PENDING_RESPONSES * 4:
+                oldest = sorted(self._ignored_response_ids)[
+                    : len(self._ignored_response_ids) - _MAX_PENDING_RESPONSES * 4
+                ]
+                self._ignored_response_ids.difference_update(oldest)
         payload: dict[str, Any] = {"id": msg_id, "method": method}
         if params is not None:
             payload["params"] = params

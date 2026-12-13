@@ -207,6 +207,11 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "timeout": {"type": "number"},
                         "snap": {"type": "boolean"},
                         "interactive": {"type": "boolean"},
+                        "stats": {"type": "boolean"},
+                        "max_text": {"type": "integer"},
+                        "vision_hints": {"type": "boolean"},
+                        "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
+                        "dialog_prompt": {"type": "string"},
                     },
                     required=["url"],
                 ),
@@ -222,7 +227,10 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "diff": {"type": "boolean"},
                         "selector": {"type": "string"},
                         "max_depth": {"type": "integer"},
+                        "max_text": {"type": "integer"},
                         "urls": {"type": "boolean"},
+                        "vision_hints": {"type": "boolean"},
+                        "stats": {"type": "boolean"},
                     }
                 ),
             ]
@@ -268,6 +276,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 "delay_ms": {"type": "integer"},
                 "submit": {"type": "boolean"},
                 "diff": {"type": "boolean"},
+                "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
+                "dialog_prompt": {"type": "string"},
             },
             required=["value"],
         ),
@@ -278,6 +288,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                     {
                         "key": {"type": "string"},
                         "diff": {"type": "boolean"},
+                        "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
+                        "dialog_prompt": {"type": "string"},
                     },
                     required=["key"],
                 ),
@@ -826,6 +838,38 @@ def _parse_xy_arg(raw: Any) -> tuple[float, float] | None:
     raise browser.BrowserError(f"invalid xy argument: {raw!r} (expected [x, y])")
 
 
+def _validate_schema_value(name: str, key: str, value: Any, schema: dict[str, Any]) -> str | None:
+    """Validate one top-level MCP tool parameter against its JSON Schema definition."""
+    expected_type = schema.get("type")
+    if expected_type == "boolean" and not isinstance(value, bool):
+        return f"{name} '{key}' must be a boolean"
+    if expected_type == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+        return f"{name} '{key}' must be an integer"
+    if expected_type == "number" and (
+        isinstance(value, bool) or not isinstance(value, (int, float))
+    ):
+        return f"{name} '{key}' must be a number"
+    if expected_type == "string" and not isinstance(value, str):
+        return f"{name} '{key}' must be a string"
+    if expected_type == "array":
+        if not isinstance(value, list):
+            return f"{name} '{key}' must be an array"
+        min_items = schema.get("minItems")
+        max_items = schema.get("maxItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            return f"{name} '{key}' requires at least {min_items} item(s)"
+        if isinstance(max_items, int) and len(value) > max_items:
+            return f"{name} '{key}' allows at most {max_items} item(s)"
+        items_schema = schema.get("items")
+        if isinstance(items_schema, dict) and items_schema.get("type") == "number":
+            for item in value:
+                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                    return f"{name} '{key}' items must be numbers"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{name} '{key}' must be one of {schema['enum']!r}, got {value!r}"
+    return None
+
+
 class NativeMCPServer:
     """Line-delimited JSON-RPC 2.0 MCP server operating over stdio."""
 
@@ -834,6 +878,11 @@ class NativeMCPServer:
         self._slim = slim
         self._tools = tool_definitions(slim=slim)
         self._tool_names = {tool["name"] for tool in self._tools}
+        self._tool_schemas = {
+            str(tool["name"]): tool.get("inputSchema", {})
+            for tool in self._tools
+            if isinstance(tool.get("inputSchema"), dict)
+        }
         # Set from the client's requested protocolVersion during initialize.
         self._client_protocol: str | None = None
 
@@ -1299,6 +1348,22 @@ class NativeMCPServer:
 
     def _validate_tool_arguments(self, name: str, args: dict[str, Any]) -> str | None:
         """Return an error message when required tool arguments are missing or invalid."""
+        schema = self._tool_schemas.get(name, {})
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            if schema.get("additionalProperties") is False:
+                unknown = sorted(set(args) - set(props))
+                if unknown:
+                    names = ", ".join(repr(item) for item in unknown)
+                    return f"{name} received unknown parameter(s): {names}"
+            for key, value in args.items():
+                prop_schema = props.get(key)
+                if not isinstance(prop_schema, dict):
+                    continue
+                err = _validate_schema_value(name, key, value, prop_schema)
+                if err is not None:
+                    return err
+
         if name == "browser_open":
             url = args.get("url")
             if not isinstance(url, str) or not url.strip():
@@ -1334,8 +1399,8 @@ class NativeMCPServer:
                 if args.get("value") is None:
                     return "browser_act fill requires 'value'"
             elif action == "press":
-                key = args.get("key")
-                if not isinstance(key, str) or not key:
+                pressed_key = args.get("key")
+                if not isinstance(pressed_key, str) or not pressed_key:
                     return "browser_act press requires 'key'"
             elif action == "select":
                 if not isinstance(args.get("ref"), str) and not isinstance(
@@ -1395,6 +1460,7 @@ class NativeMCPServer:
             server.ServerError,
             OSError,
             KeyError,
+            TypeError,
             ValueError,
         ) as exc:
             result = _text_result(str(exc), is_error=True)

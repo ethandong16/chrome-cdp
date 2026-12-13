@@ -390,6 +390,16 @@ def test_invalid_jsonrpc_and_params(tmp_path: Path) -> None:
         ("browser_run", {}),
         ("browser_run", {"steps": []}),
         ("browser_tabs", {"action": "close"}),
+        ("browser_snap", {"max_depth": []}),
+        ("browser_snap", {"interactive": "false"}),
+        ("browser_snap", {"bogus": 1}),
+        ("browser_shot", {"quality": "high"}),
+        ("browser_shot", {"format": "bmp"}),
+        ("browser_console", {"limit": []}),
+        ("browser_net", {"wait_ms": True}),
+        ("browser_wait", {"timeout": "fast"}),
+        ("browser_act", {"action": "click", "xy": ["a", "b"]}),
+        ("browser_act", {"action": "scroll", "amount": "lots"}),
     ],
 )
 def test_missing_or_invalid_tool_arguments_return_32602(
@@ -1007,3 +1017,51 @@ def test_mcp_isolated_validation_and_dispatch(
         "closed": 1,
         "disposed_contexts": 1,
     }
+
+
+def test_run_step_schemas_stay_in_sync_with_pipeline_options() -> None:
+    from chrome_cdp import pipeline
+
+    native_props = mcp_native._RUN_STEP_SCHEMA["properties"]
+    slim_props = mcp_native._SLIM_RUN_STEP_SCHEMA["properties"]
+    expected_actions = set(pipeline.SUPPORTED_ACTIONS)
+    assert set(native_props) - {"save"} == expected_actions
+    assert set(slim_props) - {"save"} == expected_actions
+
+    for action, allowed_keys in pipeline._STEP_KEYS.items():
+        schema = native_props[action]
+        if "oneOf" in schema:
+            obj_schema = next(
+                branch for branch in schema["oneOf"] if branch.get("type") == "object"
+            )
+        else:
+            obj_schema = schema
+        schema_keys = set(obj_schema["properties"]) - {"save"}
+        assert schema_keys == allowed_keys, f"schema drift for step action {action!r}"
+
+
+def test_type_error_inside_tool_execution_does_not_crash_serve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+
+    def _raise_type_error(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        raise TypeError("unexpected internal type error")
+
+    monkeypatch.setattr(srv, "_call_tool", _raise_type_error)
+    stdin = io.StringIO(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "browser_snap", "arguments": {}},
+            }
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
+    assert srv.serve(stdin=stdin, stdout=stdout) == 0
+    reply = json.loads(stdout.getvalue().strip())
+    assert reply["result"]["isError"] is True
+    assert "unexpected internal type error" in reply["result"]["content"][0]["text"]
