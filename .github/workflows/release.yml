@@ -40,6 +40,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
+      - run: uv run mypy --platform win32
       - run: uv run pytest
       - name: Syntax-check bundled JS helpers
         run: |
