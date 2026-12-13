@@ -132,6 +132,7 @@ _EXTRAS_PAGE = """<!doctype html>
         document.getElementById('fetch-out').textContent = 'fetched:' + t;
       });
     ">Slow Fetch</button>
+    <button id="alertBtn" onclick="alert('e2e-alert')">Alert</button>
     <div id="upload-out" role="status">no-file</div>
     <div id="fetch-out" role="status">idle</div>
   </main>
@@ -169,6 +170,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            return
+        if self.path == "/status-404":
+            raw = (
+                b"<!doctype html><html><head><title>Not Found</title></head>"
+                b'<body><h1>404</h1><img src="/missing.png"></body></html>'
+            )
+            self.send_response(404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if self.path == "/missing.png":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         pages = {
             "/page2": _PAGE2,
@@ -576,6 +593,31 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert "scrolled text 'Far Section Heading' into view" in r_scroll.stdout
         scroll_y = float(run_cli("eval", "window.scrollY").stdout.strip())
         assert scroll_y > 500.0
+
+        step("10c dogfood regressions: snap --selector, unhandled alert, 404/net, tabs new")
+        r_snap_scoped = run_cli("snap", "--selector", "#scope-box", "--max-depth", "3")
+        assert "Extras" in r_snap_scoped.stdout
+        assert "Far Section Heading" not in r_snap_scoped.stdout
+        assert "(empty accessibility tree)" not in r_snap_scoped.stdout
+
+        # Unhandled alert auto-dismisses so subsequent snap does not wedge.
+        r_alert = run_cli("click", "--selector", "#alertBtn", "--no-diff")
+        assert "! dialog (alert):" in r_alert.stdout
+        r_after_alert = run_cli("snap", "--selector", "#scope-box")
+        assert "Extras" in r_after_alert.stdout
+
+        # Main-document HTTP 404 notice and net --failed coverage.
+        r_404 = run_cli("open", f"{local_site}/status-404")
+        assert "! http-status 404:" in r_404.stdout
+        r_net_failed = run_cli("net", "--failed", "--json")
+        failed_urls = [item["url"] for item in json.loads(r_net_failed.stdout)]
+        assert any(u.endswith("/status-404") for u in failed_urls)
+        assert any(u.endswith("/missing.png") for u in failed_urls)
+
+        # tabs new <url> waits for initial navigation to commit before returning.
+        run_cli("tabs", "new", f"{local_site}/page2")
+        r_new_snap = run_cli("snap")
+        assert "Second Page" in r_new_snap.stdout
 
         step("11 session cookies")
         # 11. Session-only cookies survive restart through in-memory reinjection.

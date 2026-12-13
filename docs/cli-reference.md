@@ -82,6 +82,8 @@ chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--isolated] [--m
 
 Pass `--isolated` to `tabs new` (or `open`) to create a fresh CDP `BrowserContext` with separate cookies, storage, and caches while keeping your authenticated default profile untouched. Isolated tabs are marked `[isolated]` in `tabs ls` (with `"isolated": true` and `"browserContextId"` in `--json`). Closing the last open page tab of an isolated context via `tabs close` or `tabs prune` automatically disposes that `BrowserContext` and removes its snapshot cache files. Run `tabs prune --isolated` to close all isolated tabs and dispose any remaining empty isolated contexts.
 
+`tabs ls` orders tabs most-recent-first, so `tabs new` and `open --new-tab` insert the new tab at index `[0]` and shift existing numeric indices. When `tabs new <url>` is given a non-blank URL, it waits for the initial navigation to commit before returning.
+
 ## Page interaction
 
 Every page command accepts `--name` and `--target` (tab index, target ID prefix, or URL/title substring). Action commands dispatch real CDP mouse or keyboard input and print an incremental diff (`--no-diff` to skip, `--full` for a full snapshot, `--stats` for size stats, `--json` for structured output). Selectors support `host >>> inner` to pierce open Shadow DOM.
@@ -112,7 +114,9 @@ chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page err
 chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 500]  # Resource timings and fetch/XHR requests
 ```
 
-`hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges resource timings with live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
+`hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
+
+`wait --network-idle` tracks in-flight `fetch`/XHR and CDP network requests only; for `setTimeout`-driven DOM updates, use `wait --text` or `wait --selector`. If an action opens an unexpected JavaScript dialog without `--on-dialog`, `chrome-cdp` auto-dismisses it so the tab does not wedge (re-run with `--on-dialog accept|dismiss` to handle it intentionally). `open` also appends `! http-status <code>: <url>` when the main document responds with HTTP 4xx or 5xx.
 
 `open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.
 
