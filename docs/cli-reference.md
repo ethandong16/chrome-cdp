@@ -19,9 +19,12 @@ chrome-cdp logs [name] [-n 50] [-f]  # Streaming tail; -f follows rename and tru
 chrome-cdp doctor [name] [--json]    # Check Chrome, port, file modes, and MCP backends
 chrome-cdp login [url] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
 chrome-cdp start --attach http://127.0.0.1:9222       # Reuse a Chrome you started yourself
+chrome-cdp start --attach 9222                        # Digits-only means loopback: http://127.0.0.1:9222
 ```
 
 `ls` also accepts the alias `list`. `rm` refuses to delete the `default` instance.
+
+`--attach` accepts `http://host:port`, `ws://host:port/...` (normalized to HTTP discovery), `host:port`, or a digits-only port on the loopback bind. Ports outside 1..65535 are rejected before any network probe.
 
 `start --console` runs the supervisor loop in the foreground and owns the Chrome process. It cannot be combined with `--attach`, because an attached browser is already running outside this process. `chrome-cdp start --console --attach URL` exits with status 1 and asks you to drop `--console`.
 
