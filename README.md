@@ -65,7 +65,7 @@ uv tool install --editable .
 | Capability | chrome-cdp | chrome-devtools-mcp | Playwright MCP | Puppeteer |
 | --- | --- | --- | --- | --- |
 | Runtime dependencies | none (stdlib) | Node.js | Node.js, Playwright browsers | Node.js, Chrome download |
-| MCP tool schema size | 3,401 chars (4 tools), 17,931 chars (11 tools) | not measured here | not measured here | no MCP server |
+| MCP tool schema size | 3,401 chars (4 tools), 18,434 chars (11 tools) | not measured here | not measured here | no MCP server |
 | Compressed AX snapshot with diffs | yes, compressed tree plus incremental diffs | partial, snapshot without diffs | partial, aria snapshot without diffs | no |
 | Headed SSO login takeover | yes, `login` resumes headless | no | partial, headed browser with persistent profile | no |
 | Multi-instance with crash supervisor | yes, named instances, auto-restart, RSS watchdog | no | no | no |
@@ -120,7 +120,7 @@ Snapshots stitch both same-origin and out-of-process child iframe AX subtrees un
 
 - Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
 - Keep authenticated sessions in a persistent profile while running clean, disposable tasks inside temporary CDP `BrowserContext` instances (`run --isolated`, `open --isolated`, `tabs new --isolated`, `tabs prune --isolated`, and MCP `isolated: true`). Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Session-only cookies created during login are captured in memory and restored after the restart; `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
-- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 3,401 characters and the 11-tool native schema is 17,931 characters.
+- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 3,401 characters and the 11-tool native schema is 18,434 characters.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
 - Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files on POSIX (or `%LOCALAPPDATA%\chrome-cdp` user-profile ACLs on Windows), serialize state changes with blocking file locks (`flock` on POSIX, `msvcrt.locking` on Windows), bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
 

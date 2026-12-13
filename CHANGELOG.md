@@ -8,6 +8,20 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Experimental Windows support for process lifecycle, locking, supervision, and CLI/MCP commands: `state.locked` uses `msvcrt.locking` on Windows (defaulting state to `%LOCALAPPDATA%\chrome-cdp`), Chrome discovery searches `PATH` (`PATHEXT`) and standard Windows install directories, process liveness/ownership/RSS use Win32 `OpenProcess` and PowerShell CIM (`Get-CimInstance Win32_Process`) with quoted `--user-data-dir=` matching, `stop` uses `taskkill /T` (escalating to `/F /T`), `mcp --devtools` runs via `subprocess.run`, `doctor` handles Windows ACLs and file-version fallback, and CI now tests Python 3.10–3.13 plus live headless Chrome E2E on `windows-latest`.
 - Ephemeral CDP `BrowserContext` isolation alongside the persistent default profile: `run --isolated` (and MCP `browser_run` with `isolated: true`) executes inside a temporary `BrowserContext` (`disposeOnDetach: true`) without touching persistent cookies, storage, or `active_target`, and disposes the context and temporary snapshot cache files on exit.
 - Interactive isolated tabs via `open --isolated`, `tabs new --isolated`, and MCP `browser_open` / `browser_tabs`: `tabs ls` marks isolated tabs with `[isolated]` (and includes `isolated` and `browserContextId` in `--json` / MCP structured output), `tabs close` and `tabs prune` automatically dispose an isolated `BrowserContext` when its last page tab closes, and `tabs prune --isolated` clears all isolated tabs and empty isolated contexts.
+- `--on-dialog accept|dismiss` and `--dialog-prompt TEXT` flags on `fill` and `press` (plus `browser_act` and `browser_run` steps).
+- `>>>` open Shadow DOM piercing in `shot --selector` and `text --markdown --selector`, and same-origin iframe offset plus `cursor: pointer` fallback handling in `shot --som`.
+
+### Fixed
+- Snapshot description diffs now render `old.description` under `(was: desc:...)`, and StaticText deduplication no longer drops short tokens such as `"No"` or `"on"` when they match inside longer words of an ancestor name.
+- Out-of-process iframe AX tree stitching now filters `Target.getTargets` iframes by `browserContextId` and iteratively verifies `DOM.getFrameOwner` ancestry so foreign tabs cannot leak into `--isolated` snapshots.
+- `fill` now handles JavaScript dialogs opened while focusing or clearing an element via `send_or_event` instead of timing out.
+- `FetchInterceptor` discards unused CDP continue, fulfill, and fail replies on long `--mock` sessions rather than retaining unread response entries in `CDPClient`.
+- Native MCP `tools/call` now enforces top-level parameter types, enums, numeric/array bounds, and unknown fields (`-32602`) against each tool schema and aligns `browser_run` step schemas with `pipeline.py`.
+- Concurrent `start --supervise` launches reuse an ownership-verified live supervised instance instead of failing when the losing launcher exits; running-instance mismatch warnings now cover `--user-agent`, `--extension`, `--extra-arg`, `--supervise`, `--auto-restart`, and `--max-memory`.
+- `chrome-cdp --help` omits the internal `_supervise` subcommand while preserving internal dispatch, and `ls` aligns instance columns dynamically.
+
+### Changed
+- Split `browser.py` authentication (`auth.py`), diagnostics (`diagnostics.py`), input dispatch (`input_events.py`), and bundled JS helpers (`js/page_hooks.js`, `js/hit_test.js`) into focused modules while keeping backwards-compatible module re-exports.
 
 ## [0.7.0] - 2026-12-13
 

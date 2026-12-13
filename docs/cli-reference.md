@@ -96,16 +96,16 @@ chrome-cdp click --xy 420,310
 chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
 chrome-cdp hover --selector "#menu"
 chrome-cdp hover --xy 420,310
-chrome-cdp fill e2 "hello world" [--submit]
+chrome-cdp fill e2 "hello world" [--submit] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp fill --selector "#email" "a@b.com"
 chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
-chrome-cdp press Control+a
+chrome-cdp press Control+a [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp select e3 --value ops                 # Or --label / --index
 chrome-cdp scroll down 600                       # Or into-view --ref e8
 chrome-cdp wait --text "Results" [--gone] [--timeout 15]
 chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
-chrome-cdp shot page.png [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]
+chrome-cdp shot [OUT] [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]  # Defaults to ./chrome-cdp-shot.<fmt> unless --base64
 chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
 chrome-cdp net [--failed] [-n 50] [--wait-ms 500] # Resource timings and fetch/XHR requests
 ```

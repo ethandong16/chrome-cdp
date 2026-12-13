@@ -145,7 +145,7 @@ Or configure it by hand (`~/.config/opencode/opencode.json`):
 }
 ```
 
-Use `--native` instead of `--slim` for the full 9-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
+Use `--native` instead of `--slim` for the full 11-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
 
 ### Codex (`~/.codex/config.toml`)
 

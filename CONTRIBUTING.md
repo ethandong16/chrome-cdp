@@ -1,6 +1,6 @@
 # Contributing
 
-`chrome-cdp` uses only the Python 3.10+ standard library at runtime and targets Linux and macOS.
+`chrome-cdp` uses only the Python 3.10+ standard library at runtime and targets Linux and macOS, with experimental Windows support.
 
 ## Development setup
 
@@ -24,6 +24,7 @@ uv run ruff format --check .
 
 # Strict type checking
 uv run mypy
+uv run mypy --platform win32
 
 # Syntax-check bundled browser JS helpers
 for f in src/chrome_cdp/js/*.js; do node --check "$f"; done
