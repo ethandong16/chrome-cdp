@@ -93,6 +93,10 @@ class _FakePage:
         self._record("text", *args, **kwargs)
         return self.text_result
 
+    def shot(self, *args: Any, **kwargs: Any) -> Any:
+        self._record("shot", *args, **kwargs)
+        return None
+
     def discard_isolated(self) -> None:
         self._record("discard_isolated")
 
@@ -581,3 +585,57 @@ def test_cmd_fill_and_press_forward_on_dialog_options(fake_page: _FakePage) -> N
     assert name == "press"
     assert kwargs["on_dialog"] == "dismiss"
     assert kwargs["dialog_prompt"] == "no"
+
+
+def test_cmd_shot_and_eval_formats(
+    fake_page: _FakePage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fake_shot(path: Path | None = None, **kwargs: Any) -> browser.ShotResult:
+        fake_page.calls.append(("shot", (path,), kwargs))
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x89PNGshot")
+        mark = snapshot.SomMark(
+            ref="m1", tag="button", role="button", name="Save", x=1, y=2, width=10, height=10
+        )
+        return browser.ShotResult(
+            data=b"\x89PNGshot",
+            fmt=str(kwargs.get("fmt", "png")),
+            path=path,
+            som_marks=[mark] if kwargs.get("som") else [],
+        )
+
+    monkeypatch.setattr(fake_page, "shot", fake_shot)
+
+    out_png = tmp_path / "shot.png"
+    assert page.cmd_shot(_parse(["shot", str(out_png), "--som"])) == 0
+    out_text = capsys.readouterr().out
+    assert f"saved {out_png}" in out_text
+    assert '[m1] button "Save"' in out_text
+
+    assert page.cmd_shot(_parse(["shot", "--base64"])) == 0
+    assert (
+        capsys.readouterr().out.strip()
+        == browser.ShotResult(data=b"\x89PNGshot", fmt="png").base64_data
+    )
+
+    assert page.cmd_shot(_parse(["shot", "--som", "--base64", "--json"])) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["bytes"] == len(b"\x89PNGshot")
+    assert payload["marks"][0]["ref"] == "m1"
+    assert "base64" in payload
+
+    monkeypatch.setattr(fake_page, "eval_js", lambda *_a, **_k: None)
+    assert page.cmd_eval(_parse(["eval", "void 0"])) == 0
+    assert capsys.readouterr().out.strip() == "null"
+
+    monkeypatch.setattr(fake_page, "eval_js", lambda *_a, **_k: True)
+    assert page.cmd_eval(_parse(["eval", "true"])) == 0
+    assert capsys.readouterr().out.strip() == "true"
+
+    monkeypatch.setattr(fake_page, "eval_js", lambda *_a, **_k: {"k": 1})
+    assert page.cmd_eval(_parse(["eval", "({k: 1})"])) == 0
+    assert json.loads(capsys.readouterr().out) == {"k": 1}

@@ -1649,3 +1649,74 @@ def test_shot_supports_shadow_pierce_selector_and_fill_stops_on_focus_dialog(
     assert inserted == []
     assert handled == [{"accept": True}]
     assert "[accepted]" in fill_res.format_text()
+
+
+def test_hit_test_validation_pointer_ids_selector_query_and_shot_options(
+    tmp_path: Path,
+) -> None:
+    released: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-hit"}}
+        if method == "Runtime.releaseObject":
+            released.append(str(params.get("objectId")))
+            return {}
+        if method == "Runtime.callFunctionOn":
+            if "validateHitTarget" in str(params.get("functionDeclaration", "")):
+                return {
+                    "result": {
+                        "value": {
+                            "ok": False,
+                            "kind": "occluded",
+                            "occluder": "div#modal",
+                        }
+                    }
+                }
+            return {"result": {"value": None}}
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+            return {"result": {"objectId": "obj-sel"}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 88}}
+        if method == "DOMSnapshot.captureSnapshot":
+            return {
+                "strings": ["default", "pointer"],
+                "documents": [
+                    {
+                        "nodes": {"backendNodeId": [10, 20]},
+                        "layout": {"nodeIndex": [0, 1], "styles": [[0], [1]]},
+                    }
+                ],
+            }
+        if method == "Page.getLayoutMetrics":
+            return {"cssContentSize": {"width": 1200, "height": 2400}}
+        if method == "Page.captureScreenshot":
+            return {"data": base64.b64encode(b"\x89PNGfull").decode("ascii")}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    assert page._query_backend_node_id("#host >>> .btn") == 88
+    assert page._collect_pointer_backend_ids() == {20}
+
+    with pytest.raises(browser.BrowserError, match="occluded by div#modal"):
+        page._validate_hit_target(88)
+    assert released.count("obj-hit") == 1 and released.count("obj-sel") == 1
+
+    with pytest.raises(browser.BrowserError, match="empty selector"):
+        page._query_backend_node_id(" >>> ")
+
+    with pytest.raises(browser.BrowserError, match="unsupported screenshot format"):
+        page.shot(fmt="bmp")
+
+    out_webp = tmp_path / "out.webp"
+    sres = page.shot(out_webp, full_page=True, fmt="webp", quality=85)
+    assert out_webp.read_bytes() == b"\x89PNGfull"
+    assert sres.mime_type == "image/webp"
+    shot_params = next(p for m, p in client.calls if m == "Page.captureScreenshot")
+    assert shot_params["quality"] == 85
+    assert shot_params["clip"]["height"] == 2400.0

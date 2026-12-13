@@ -1269,3 +1269,189 @@ def test_cmd_ls_dynamically_aligns_long_names_and_ipv6_endpoints(
     assert lines[0].index("STATE") == lines[1].index("running")
     assert lines[0].index("MODE") == lines[1].index("headless")
     assert "http://[::1]:19222" in lines[1]
+
+
+def test_cmd_rm_restart_logs_and_login_edge_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+
+    # rm refuses default, missing, and running without --force; succeeds with --force.
+    assert cli.main(["rm", "default"]) == 1
+    assert "cannot remove the default instance" in capsys.readouterr().err
+
+    assert cli.main(["rm", "missing-inst"]) == 1
+    assert "does not exist" in capsys.readouterr().err
+
+    inst_dir = state.state_dir("work")
+    rec = _make_state(inst_dir, name="work", pid=55555)
+    rec.save(inst_dir / "state.json")
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 55555)
+    monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda *_a, **_k: {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint},
+    )
+    stopped: list[int] = []
+    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(server, "port_available", lambda *_a, **_k: True)
+
+    assert cli.main(["rm", "work"]) == 1
+    assert "pass --force" in capsys.readouterr().err
+
+    assert cli.main(["rm", "work", "--force"]) == 0
+    assert stopped == [55555]
+    assert not inst_dir.exists()
+    assert "removed instance 'work'" in capsys.readouterr().out
+
+    # logs missing vs existing tail.
+    assert cli.main(["logs"]) == 1
+    assert "no log file" in capsys.readouterr().err
+    _, _, log_path = common.state_paths("default")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    assert cli.main(["logs", "-n", "2"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["line2", "line3"]
+
+    # login refuses attach mode and supports --no-resume.
+    att_dir = state.state_dir("ext")
+    att = _make_state(att_dir, name="ext", pid=0, attached=True, attach_url="http://127.0.0.1:9222")
+    att.save(att_dir / "state.json")
+    assert cli.main(["login", "--name", "ext"]) == 1
+    assert "attach mode" in capsys.readouterr().err
+    assert cli.main(["restart", "--name", "ext"]) == 1
+    assert "cannot restart an attached instance" in capsys.readouterr().err
+
+    # login --no-resume leaves instance stopped after headed window closes.
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(
+        common,
+        "launch_and_record",
+        lambda s, d, sp, _lp, **_kw: (
+            _make_state(d, pid=2222, port=s.port, headless=s.headless),
+            {"Browser": "Chrome/131", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/x"},
+        ),
+    )
+    assert cli.main(["login", "--no-resume", "example.com"]) == 0
+    assert "instance left stopped" in capsys.readouterr().out
+
+
+def test_verify_login_and_restart_cookie_flow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chrome_cdp import browser
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    rec = _make_state(home, pid=4444, port=9222)
+    rec.save(home / "state.json")
+
+    class _FakeVerifyPage:
+        def __init__(self, auth: dict[str, Any] | None) -> None:
+            self._auth = auth
+
+        def __enter__(self) -> _FakeVerifyPage:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def open(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+        def auth_state(self, **_k: Any) -> dict[str, Any] | None:
+            return self._auth
+
+    monkeypatch.setattr(
+        browser.BrowserPage,
+        "connect",
+        classmethod(lambda cls, *_a, **_k: _FakeVerifyPage(None)),
+    )
+    lifecycle._verify_login(rec, "https://app.test", keep_headed=False)
+    assert "login state verified" in capsys.readouterr().out
+
+    monkeypatch.setattr(
+        browser.BrowserPage,
+        "connect",
+        classmethod(
+            lambda cls, *_a, **_k: _FakeVerifyPage(
+                {"required": True, "confidence": "high", "reason": "visible password form"}
+            )
+        ),
+    )
+    lifecycle._verify_login(rec, "https://app.test", keep_headed=False)
+    err = capsys.readouterr().err
+    assert "still asks for auth" in err
+    assert "--keep-headed" in err
+
+    # restart captures and restores session-only cookies.
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 4444)
+    monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
+    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda *_a, **_k: {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint},
+    )
+    monkeypatch.setattr(
+        session,
+        "capture_session_cookies",
+        lambda *_a, **_k: [{"name": "SID", "value": "1", "domain": "app.test"}],
+    )
+    monkeypatch.setattr(session, "reinject_session_cookies", lambda *_a, **_k: 1)
+    monkeypatch.setattr(
+        common,
+        "launch_and_record",
+        lambda s, d, sp, _lp, **_kw: (
+            _make_state(d, pid=5555, port=s.port, headless=s.headless),
+            {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint},
+        ),
+    )
+    assert cli.main(["restart"]) == 0
+    out = capsys.readouterr().out
+    assert "captured 1 session-only cookie(s)" in out
+    assert "restored 1 session-only cookie(s)" in out
+
+
+def test_launch_and_record_ephemeral_port_and_cleanup_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    settings = common.resolve_settings(cli.build_parser().parse_args(["start", "--port", "0"]))
+    directory, state_path, log_path = common.state_paths("default")
+
+    monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/chrome")
+    cleared: list[Path] = []
+    monkeypatch.setattr(server, "clear_devtools_active_port", lambda p: cleared.append(p))
+    monkeypatch.setattr(server, "launch", lambda *_a, **_k: 7171)
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 7171)
+    monkeypatch.setattr(
+        server,
+        "wait_ready_with_port",
+        lambda *_a, **_k: (45678, {"Browser": "Chrome/131", "webSocketDebuggerUrl": "ws://x/1"}),
+    )
+
+    rec, info = common.launch_and_record(settings, directory, state_path, log_path)
+    assert cleared and rec.port == 45678 and info["Browser"] == "Chrome/131"
+    assert state.State.load(state_path) is not None
+
+    # Failed readiness must stop the launched pid.
+    stopped: list[int] = []
+    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(
+        server,
+        "wait_ready_with_port",
+        lambda *_a, **_k: (_ for _ in ()).throw(server.ServerError("timed out")),
+    )
+    with pytest.raises(server.ServerError, match="timed out"):
+        common.launch_and_record(settings, directory, state_path, log_path)
+    assert stopped == [7171]

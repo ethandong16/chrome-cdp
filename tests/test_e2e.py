@@ -268,6 +268,9 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         r_som = run_cli("shot", str(som_png), "--som")
         assert som_png.is_file() and som_png.stat().st_size > 1000
         assert "[c1]" in r_som.stdout and "[shadow]" in r_som.stdout
+        shadow_png = tmp_path / "shadow.png"
+        run_cli("shot", str(shadow_png), "--selector", "#shadow-host >>> #sbtn")
+        assert shadow_png.is_file() and shadow_png.stat().st_size > 100
         leftover = run_cli(
             "eval", "Boolean(document.getElementById('__chrome_cdp_som_overlay__'))"
         ).stdout.strip()
@@ -421,6 +424,48 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         slim_in = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
         slim_reply = json.loads(run_cli("mcp", "--slim", stdin_text=slim_in).stdout.strip())
         assert len(slim_reply["result"]["tools"]) == 4
+
+        mcp_modern_in = (
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2025-06-18"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {"name": "browser_snap", "arguments": {}},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {"name": "browser_tabs", "arguments": {"action": "list"}},
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        modern_replies = [
+            json.loads(line)
+            for line in run_cli("mcp", "--native", stdin_text=mcp_modern_in).stdout.splitlines()
+            if line.strip()
+        ]
+        assert modern_replies[0]["result"]["protocolVersion"] == "2025-06-18"
+        assert "structuredContent" in modern_replies[1]["result"]
+        assert "url" in modern_replies[1]["result"]["structuredContent"]
+        assert "structuredContent" in modern_replies[2]["result"]
+        assert len(modern_replies[2]["result"]["structuredContent"]["tabs"]) >= 1
 
         step("10 auth gate")
         # 10. Auth-gate detection on a login form.
