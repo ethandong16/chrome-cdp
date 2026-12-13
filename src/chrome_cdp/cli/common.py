@@ -61,13 +61,22 @@ class RunSettings:
 def normalize_attach_url(raw: str, port: int = DEFAULT_PORT) -> str:
     """Return the HTTP CDP base URL for ``--attach``.
 
-    Accepts ``http://host:port`` or ``ws://host:port/...``; an empty value uses
-    the configured port on loopback. TLS is intentionally unsupported because
-    CDP endpoints are normally plain HTTP behind a local tunnel.
+    Accepts ``http://host:port``, ``ws://host:port/...``, ``host:port``, or a
+    digits-only port number (mapped to loopback); an empty value uses the
+    configured port on loopback. TLS is intentionally unsupported because CDP
+    endpoints are normally plain HTTP behind a local tunnel.
     """
     cleaned = raw.strip()
     if not cleaned:
         return f"http://{DEFAULT_BIND}:{port}"
+    if cleaned.isascii() and cleaned.isdigit():
+        parsed_port = int(cleaned)
+        if not (1 <= parsed_port <= 65535):
+            raise server.ServerError(
+                f"invalid --attach port {parsed_port}: expected 1..65535 "
+                "(do not attach with --port 0)"
+            )
+        return f"http://{DEFAULT_BIND}:{parsed_port}"
     if "://" not in cleaned:
         cleaned = f"http://{cleaned}"
     try:

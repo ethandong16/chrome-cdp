@@ -50,7 +50,7 @@ Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags o
 | `--bind ADDR` | `CHROME_CDP_BIND` | Listen address (default `127.0.0.1`; supports IPv6) |
 | `--headed` / `--headless` | - | Show or hide the browser window (`restart` keeps prior mode unless set) |
 | `--profile DIR` | `CHROME_CDP_PROFILE` | Chrome `--user-data-dir` path |
-| `--attach [URL]` | - | Attach to an existing CDP endpoint instead of launching Chrome (default `http://127.0.0.1:<port>`) |
+| `--attach [URL]` | - | Attach to an existing CDP endpoint instead of launching Chrome; a digits-only value is a port on the loopback bind (default `http://127.0.0.1:<port>`) |
 | `--chrome PATH` | `CHROME_CDP_CHROME` / `CHROME_PATH` | Browser binary path |
 | `--gpu` / `--no-gpu` | `CHROME_CDP_GPU` | Explicitly enable or disable GPU acceleration |
 | `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Unpacked extension directory (`--extension` repeats; env var is comma-separated) |

@@ -543,17 +543,73 @@ def test_login_restores_session_only_cookies(
 
 def test_attach_url_normalization() -> None:
     assert common.normalize_attach_url("", 9333) == "http://127.0.0.1:9333"
+    assert common.normalize_attach_url("9222") == "http://127.0.0.1:9222"
+    assert common.normalize_attach_url("9222", 9333) == "http://127.0.0.1:9222"
+    assert common.normalize_attach_url(" 65535 ", 9333) == "http://127.0.0.1:65535"
+    assert common.normalize_attach_url("1") == "http://127.0.0.1:1"
+    assert common.attach_endpoint(common.normalize_attach_url("9222")) == ("127.0.0.1", 9222)
     assert (
         common.normalize_attach_url("ws://127.0.0.1:9222/devtools/browser/abc", 9222)
         == "http://127.0.0.1:9222"
     )
+    assert (
+        common.normalize_attach_url("ws://127.0.0.1:9222/devtools/browser/abc?token=x#frag", 9222)
+        == "http://127.0.0.1:9222"
+    )
+    assert (
+        common.normalize_attach_url("http://127.0.0.1:9222/json/version?a=1#b", 9222)
+        == "http://127.0.0.1:9222"
+    )
     assert common.normalize_attach_url("example.test:9222", 9222) == "http://example.test:9222"
+    assert common.normalize_attach_url("localhost:9333") == "http://localhost:9333"
     assert common.attach_endpoint("http://example.test:9555") == ("example.test", 9555)
 
     with pytest.raises(server.ServerError, match="unsupported --attach scheme"):
         common.normalize_attach_url("https://example.test:9222", 9222)
+    with pytest.raises(
+        server.ServerError,
+        match=r"invalid --attach port 0: expected 1\.\.65535 \(do not attach with --port 0\)",
+    ):
+        common.normalize_attach_url("0")
+    with pytest.raises(
+        server.ServerError,
+        match=r"invalid --attach port 70000: expected 1\.\.65535 \(do not attach with --port 0\)",
+    ):
+        common.normalize_attach_url("70000")
+    with pytest.raises(
+        server.ServerError,
+        match=r"invalid --attach port 65536: expected 1\.\.65535 \(do not attach with --port 0\)",
+    ):
+        common.normalize_attach_url("65536")
     with pytest.raises(server.ServerError, match="invalid --attach port"):
         common.attach_endpoint("http://127.0.0.1:0")
+
+
+def test_attach_bare_port_rejects_out_of_range_before_network(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    probed: list[tuple[int, str]] = []
+
+    def fake_endpoint_alive(
+        port: int,
+        bind: str = "127.0.0.1",
+        **_kw: Any,
+    ) -> dict[str, str] | None:
+        probed.append((port, bind))
+        return None
+
+    monkeypatch.setattr(server, "endpoint_alive", fake_endpoint_alive)
+
+    assert cli.main(["start", "--attach", "0"]) == 1
+    assert "invalid --attach port 0: expected 1..65535" in capsys.readouterr().err
+
+    assert cli.main(["start", "--attach", "70000"]) == 1
+    assert "invalid --attach port 70000: expected 1..65535" in capsys.readouterr().err
+
+    assert probed == []
 
 
 def test_attach_warns_for_non_loopback_endpoints(capsys: pytest.CaptureFixture[str]) -> None:
