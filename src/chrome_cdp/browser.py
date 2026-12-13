@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import cdp, mock, server, snapshot, state, targets
+from . import cdp, contexts, mock, server, snapshot, state, targets
 
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
 _BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
@@ -503,12 +503,16 @@ class BrowserPage:
         instance_dir: Path | None = None,
         port: int = 9222,
         bind: str = "127.0.0.1",
+        browser_context_id: str | None = None,
+        previous_active_target: str | None = None,
     ) -> None:
         self.client = client
         self.target_id = target_id
         self.instance_dir = instance_dir
         self.port = port
         self.bind = bind
+        self.browser_context_id = browser_context_id
+        self._previous_active_target = previous_active_target
         self._enabled_domains: set[str] = set()
         self._last_dialog: dict[str, Any] | None = None
         self._main_doc_status: int | None = None
@@ -557,10 +561,22 @@ class BrowserPage:
         target_spec: str | None = None,
         instance_dir: Path | None = None,
         new_tab: bool = False,
+        isolated: bool = False,
         timeout: float = 15.0,
     ) -> BrowserPage:
         """Connect to a page target over WebSocket."""
-        if new_tab:
+        if isolated and target_spec:
+            raise BrowserError("--isolated cannot be combined with --target")
+        created_context_id: str | None = None
+        if isolated:
+            target = contexts.create_isolated_target(
+                port,
+                "about:blank",
+                bind=bind,
+                timeout=min(timeout, 5.0),
+            )
+            created_context_id = str(target.get("browserContextId") or "") or None
+        elif new_tab:
             target = server.new_target(port, "about:blank", bind=bind, timeout=timeout)
         else:
             target = targets.resolve_target(
@@ -573,17 +589,97 @@ class BrowserPage:
         target_id = str(target.get("id", ""))
         raw_ws = str(target.get("webSocketDebuggerUrl", ""))
         if not raw_ws:
+            if created_context_id:
+                with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
+                    contexts.dispose_browser_context(port, created_context_id, bind=bind)
             raise BrowserError(
                 f"target {target_id[:8] or '?'} has no webSocketDebuggerUrl "
                 "(another DevTools client may hold exclusive access)"
             )
         ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
-        client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+        prev_active = (
+            state.get_active_target(instance_dir) if isolated and instance_dir is not None else None
+        )
+        try:
+            client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+            page = cls(
+                client,
+                target_id,
+                instance_dir=instance_dir,
+                port=port,
+                bind=bind,
+                browser_context_id=created_context_id,
+                previous_active_target=prev_active,
+            )
+            try:
+                page._ensure_page_hooks()
+            except BaseException:
+                page.close()
+                raise
+        except BaseException:
+            if created_context_id:
+                with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
+                    contexts.dispose_browser_context(port, created_context_id, bind=bind)
+            raise
         if instance_dir is not None and target_id:
             state.set_active_target(instance_dir, target_id)
-        page = cls(client, target_id, instance_dir=instance_dir, port=port, bind=bind)
-        page._ensure_page_hooks()
         return page
+
+    def discard_isolated(self) -> None:
+        """Dispose this page's isolated ``BrowserContext`` and restore prior active tab."""
+        ctx_id = self.browser_context_id
+        if not ctx_id:
+            return
+        self.close()
+        if self.instance_dir is not None:
+            snapshot.clear_cached_snapshot(self.instance_dir, self.target_id)
+            if state.get_active_target(self.instance_dir) == self.target_id:
+                state.set_active_target(self.instance_dir, self._previous_active_target)
+        with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
+            contexts.dispose_browser_context(self.port, ctx_id, bind=self.bind)
+        self.browser_context_id = None
+
+    @classmethod
+    @contextlib.contextmanager
+    def connect_ephemeral(
+        cls,
+        port: int,
+        bind: str = "127.0.0.1",
+        *,
+        instance_dir: Path | None = None,
+        timeout: float = 15.0,
+    ) -> Iterator[BrowserPage]:
+        """Connect to a temporary tab in a disposable isolated ``BrowserContext``.
+
+        Does not overwrite the instance's remembered active tab, clears any
+        snapshot cache files for the temporary target on exit, and disposes the
+        ``BrowserContext`` in ``finally``.
+        """
+        with contexts.ephemeral_target(port, bind=bind, timeout=min(timeout, 5.0)) as target:
+            target_id = str(target.get("id", ""))
+            raw_ws = str(target.get("webSocketDebuggerUrl", ""))
+            if not raw_ws:
+                raise BrowserError(
+                    f"isolated target {target_id[:8] or '?'} has no webSocketDebuggerUrl"
+                )
+            ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+            client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+            context_id = str(target.get("browserContextId") or "") or None
+            page = cls(
+                client,
+                target_id,
+                instance_dir=instance_dir,
+                port=port,
+                bind=bind,
+                browser_context_id=context_id,
+            )
+            try:
+                page._ensure_page_hooks()
+                yield page
+            finally:
+                page.close()
+                if instance_dir is not None and target_id:
+                    snapshot.clear_cached_snapshot(instance_dir, target_id)
 
     def close(self) -> None:
         self.client.close()

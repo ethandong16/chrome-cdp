@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import browser, cli, mcp_native, server, snapshot, state, targets
+from chrome_cdp import browser, cli, contexts, mcp_native, server, snapshot, state, targets
 from chrome_cdp.cli import mcp_cmd
 
 
@@ -108,6 +108,9 @@ class _FakePage:
 
     def auth_state(self) -> dict[str, Any] | None:
         return None
+
+    def discard_isolated(self) -> None:
+        self.calls.append(("discard_isolated",))
 
 
 def _make_server(tmp_path: Path, *, slim: bool = False) -> mcp_native.NativeMCPServer:
@@ -824,3 +827,165 @@ def test_handle_tabs_covers_all_actions(tmp_path: Path, monkeypatch: pytest.Monk
 
     with pytest.raises(browser.BrowserError, match="unknown browser_tabs action"):
         srv._handle_tabs({"action": "bogus"})
+
+
+def test_mcp_isolated_validation_and_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+
+    srv = _make_server(tmp_path)
+    srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {"protocolVersion": mcp_native.LATEST_PROTOCOL_VERSION},
+        }
+    )
+
+    # Invalid isolated combinations return JSON-RPC -32602.
+    bad_calls = [
+        ("browser_open", {"url": "https://example.test", "isolated": True, "target": "0"}),
+        ("browser_open", {"url": "https://example.test", "isolated": "yes"}),
+        ("browser_run", {"steps": [{"text": True}], "isolated": True, "target": "0"}),
+        ("browser_run", {"steps": [{"text": True}], "isolated": 1}),
+        ("browser_tabs", {"action": "focus", "target": "0", "isolated": True}),
+        ("browser_tabs", {"action": "new", "isolated": "true"}),
+    ]
+    for idx, (tool_name, arguments) in enumerate(bad_calls, start=1):
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": idx,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": arguments},
+            }
+        )
+        assert reply is not None
+        assert reply["error"]["code"] == -32602
+
+    # browser_open(isolated=True) passes isolated=True to BrowserPage.connect.
+    fake = _FakePage()
+    connect_kwargs: list[dict[str, Any]] = []
+
+    def fake_connect(cls: Any, *args: Any, **kwargs: Any) -> _FakePage:
+        del cls, args
+        connect_kwargs.append(kwargs)
+        return fake
+
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(fake_connect))
+    open_reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": {"url": "https://iso.test", "isolated": True},
+            },
+        }
+    )
+    assert open_reply is not None
+    assert "opened https://iso.test" in open_reply["result"]["content"][0]["text"]
+    assert connect_kwargs[-1]["isolated"] is True
+
+    # Failed browser_open(isolated=True) rolls back the isolated context.
+    def _open_fail(*_a: Any, **_k: Any) -> browser.ActionResult:
+        raise browser.BrowserError("navigation failed")
+
+    monkeypatch.setattr(fake, "open", _open_fail)
+    fail_reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": {"url": "http://nonexistent.invalid", "isolated": True},
+            },
+        }
+    )
+    assert fail_reply is not None
+    assert fail_reply["result"]["isError"] is True
+    assert ("discard_isolated",) in fake.calls
+
+    # browser_run(isolated=True) uses BrowserPage.connect_ephemeral.
+    ephemeral_calls: list[int] = []
+
+    @contextlib.contextmanager
+    def fake_ephemeral(cls: Any, /, port: int, **_kwargs: Any) -> Any:
+        del cls
+        ephemeral_calls.append(port)
+        yield fake
+
+    monkeypatch.setattr(browser.BrowserPage, "connect_ephemeral", classmethod(fake_ephemeral))
+    run_reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_run",
+                "arguments": {"steps": [{"eval": {"expr": "obj", "save": "x"}}], "isolated": True},
+            },
+        }
+    )
+    assert run_reply is not None
+    assert run_reply["result"]["structuredContent"]["ok"] is True
+    assert run_reply["result"]["structuredContent"]["saved"] == {"x": {"answer": 42}}
+    assert ephemeral_calls == [9222]
+
+    # browser_tabs isolated list/new/close/prune.
+    pages = [
+        {"id": "DEF11111", "type": "page", "url": "https://auth.test", "title": "Auth"},
+        {
+            "id": "ISO22222",
+            "type": "page",
+            "url": "https://clean.test",
+            "title": "Clean",
+            "isolated": True,
+            "browserContextId": "CTX_MCP_1",
+        },
+    ]
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_k: list(pages))
+    monkeypatch.setattr(contexts, "annotate_targets", lambda raw, *_a, **_k: list(raw))
+    monkeypatch.setattr(
+        contexts,
+        "create_isolated_target",
+        lambda _p, url, bind="127.0.0.1": {
+            "id": "ISO33333",
+            "url": url,
+            "isolated": True,
+            "browserContextId": "CTX_MCP_2",
+        },
+    )
+    monkeypatch.setattr(server, "close_target", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        contexts,
+        "dispose_empty_contexts",
+        lambda *_a, **_k: ["CTX_MCP_1"],
+    )
+
+    listed = srv._handle_tabs({"action": "list"})
+    assert "[isolated]" in listed["content"][0]["text"]
+    assert listed["structuredContent"]["tabs"][1]["isolated"] is True
+    assert listed["structuredContent"]["tabs"][1]["context"] == "CTX_MCP_1"
+
+    created = srv._handle_tabs({"action": "new", "url": "https://fresh.test", "isolated": True})
+    assert "[isolated]" in created["content"][0]["text"]
+    assert created["structuredContent"]["isolated"] is True
+    assert created["structuredContent"]["context"] == "CTX_MCP_2"
+
+    closed = srv._handle_tabs({"action": "close", "target": "ISO22222"})
+    assert "disposed 1 isolated context(s)" in closed["content"][0]["text"]
+    assert closed["structuredContent"]["disposed_contexts"] == 1
+
+    pruned = srv._handle_tabs({"action": "prune", "isolated": True})
+    assert "pruned 1 tab(s), disposed 1 isolated context(s)" in pruned["content"][0]["text"]
+    assert pruned["structuredContent"] == {
+        "action": "prune",
+        "closed": 1,
+        "disposed_contexts": 1,
+    }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib.resources
 import json
@@ -849,9 +850,26 @@ def diff_snapshots(
     )
 
 
-def _cache_path(instance_dir: Path, target_id: str, *, suffix: str = "") -> Path:
+def _cache_filename(target_id: str, *, suffix: str = "") -> str:
     safe = _SAFE_FILENAME_RE.sub("_", target_id).strip("._") or "default"
-    return state.snapshot_cache_dir(instance_dir) / f"{safe}{suffix}.json"
+    return f"{safe}{suffix}.json"
+
+
+def _cache_path(instance_dir: Path, target_id: str, *, suffix: str = "") -> Path:
+    return state.snapshot_cache_dir(instance_dir) / _cache_filename(target_id, suffix=suffix)
+
+
+def clear_cached_snapshot(instance_dir: Path, target_id: str) -> None:
+    """Remove cached ref and baseline snapshot files for ``target_id`` if present."""
+    if not target_id:
+        return
+    cache_dir = instance_dir / "cache"
+    if not cache_dir.is_dir():
+        return
+    for suffix in ("", ".baseline"):
+        path = cache_dir / _cache_filename(target_id, suffix=suffix)
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def _read_snapshot_file(path: Path) -> Snapshot | None:

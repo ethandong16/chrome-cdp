@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from chrome_cdp import server
+from chrome_cdp import contexts, server, session, state
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CHROME_CDP_E2E") != "1",
@@ -458,5 +458,200 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
 
         run_cli("stop", "--all")
         run_cli("rm", "worker1")
+    finally:
+        run_cli("stop", "--all", check=False)
+
+
+def test_e2e_isolated_browser_contexts(local_site: str, tmp_path: Path) -> None:
+    try:
+        server.find_chrome()
+    except server.ServerError as exc:
+        pytest.skip(str(exc))
+
+    env = os.environ.copy()
+    env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    home = tmp_path / "home"
+
+    def run_cli(
+        *args: str,
+        check: bool = True,
+        stdin_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "chrome_cdp.cli", *args],
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        if check and proc.returncode != 0:
+            raise AssertionError(
+                f"command {args!r} exited {proc.returncode}\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
+        return proc
+
+    def live_isolated_contexts(port: int, bind: str) -> list[str]:
+        with session.connect_browser(port, bind) as client:
+            isolated_ids, _ = contexts.list_browser_contexts(client)
+            return isolated_ids
+
+    try:
+        run_cli("start", "--port", "0")
+        st = json.loads(run_cli("status", "--json").stdout)
+        port = int(st["port"])
+        bind = str(st["bind"])
+
+        # Seed persistent default profile with cookie + localStorage.
+        run_cli("open", local_site)
+        run_cli(
+            "eval",
+            "document.cookie = 'persist_auth=keepme; path=/'; "
+            "localStorage.setItem('persist_ls', 'keepme'); 'seeded'",
+        )
+        persist_tab = state.get_active_target(home)
+        assert persist_tab is not None
+        assert live_isolated_contexts(port, bind) == []
+
+        # 1. Single-shot `run --isolated`: separate cookie/localStorage, auto-disposed,
+        # active_target preserved, and temporary snapshot cache cleaned up.
+        run_steps = json.dumps(
+            [
+                {"open": local_site},
+                {"snap": True},
+                {
+                    "eval": {
+                        "expr": (
+                            "({cookie: document.cookie, ls: localStorage.getItem('persist_ls')})"
+                        ),
+                        "save": "before",
+                    }
+                },
+                {
+                    "eval": (
+                        "document.cookie = 'ephemeral_cookie=temp; path=/'; "
+                        "localStorage.setItem('ephemeral_ls', 'temp'); 'set'"
+                    )
+                },
+                {"eval": {"expr": "document.cookie", "save": "after"}},
+            ]
+        )
+        iso_run = json.loads(run_cli("run", "--isolated", run_steps).stdout)
+        assert iso_run["ok"] is True
+        assert iso_run["saved"]["before"]["cookie"] == ""
+        assert iso_run["saved"]["before"]["ls"] is None
+        assert "ephemeral_cookie=temp" in iso_run["saved"]["after"]
+        assert live_isolated_contexts(port, bind) == []
+        assert state.get_active_target(home) == persist_tab
+        cache_dir = home / "cache"
+        if cache_dir.is_dir():
+            assert all(p.name.startswith(persist_tab) for p in cache_dir.glob("*.json"))
+
+        # Persistent profile remains intact and unpolluted.
+        persist_check = json.loads(
+            run_cli(
+                "eval",
+                "--json",
+                "({cookie: document.cookie, ls: localStorage.getItem('persist_ls'), "
+                "ephemeral: localStorage.getItem('ephemeral_ls')})",
+            ).stdout
+        )
+        assert "persist_auth=keepme" in persist_check["cookie"]
+        assert "ephemeral_cookie" not in persist_check["cookie"]
+        assert persist_check["ls"] == "keepme"
+        assert persist_check["ephemeral"] is None
+
+        # 2. Multi-command `open --isolated` + `tabs ls` + `tabs close` auto-dispose.
+        run_cli("open", local_site, "--isolated", "--snap")
+        iso_tab = state.get_active_target(home)
+        assert iso_tab is not None and iso_tab != persist_tab
+        assert len(live_isolated_contexts(port, bind)) == 1
+        assert run_cli("eval", "document.cookie").stdout.strip() == ""
+        run_cli("eval", "document.cookie = 'iso_session=v1; path=/'")
+        assert "iso_session=v1" in run_cli("eval", "document.cookie").stdout
+
+        tabs_text = run_cli("tabs", "ls").stdout
+        assert "[isolated]" in tabs_text
+        tabs_json = json.loads(run_cli("tabs", "ls", "--json").stdout)
+        iso_entries = [t for t in tabs_json if t.get("isolated")]
+        assert len(iso_entries) == 1
+        assert iso_entries[0]["id"] == iso_tab
+        assert iso_entries[0].get("browserContextId")
+
+        close_out = run_cli("tabs", "close", iso_tab).stdout
+        assert "disposed 1 isolated context(s)" in close_out
+        assert live_isolated_contexts(port, bind) == []
+
+        # 2b. Failed `open --isolated` navigation rolls back context and preserves active_target.
+        run_cli("tabs", "focus", persist_tab)
+        fail_open = run_cli(
+            "open", "http://nonexistent.invalid", "--isolated", "--timeout", "3", check=False
+        )
+        assert fail_open.returncode == 1
+        assert state.get_active_target(home) == persist_tab
+        assert live_isolated_contexts(port, bind) == []
+
+        # 3. `tabs new --isolated` + `tabs prune --isolated` (with dry-run check).
+        run_cli("tabs", "new", "--isolated", local_site)
+        run_cli("tabs", "new", "--isolated", f"{local_site}/page2")
+        assert len(live_isolated_contexts(port, bind)) == 2
+
+        dry_out = run_cli("tabs", "prune", "--isolated", "--dry-run").stdout
+        assert "would close" in dry_out
+        assert "would dispose 2 isolated context(s)" in dry_out
+        assert len(live_isolated_contexts(port, bind)) == 2
+
+        prune_out = run_cli("tabs", "prune", "--isolated").stdout
+        assert "disposed 2 isolated context(s)" in prune_out
+        assert live_isolated_contexts(port, bind) == []
+
+        # 4. MCP --slim `browser_run(isolated=True)` stays isolated and disposes context.
+        mcp_in = (
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2025-03-26"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "browser_run",
+                                "arguments": {
+                                    "isolated": True,
+                                    "steps": [
+                                        {"open": local_site},
+                                        {"eval": {"expr": "document.cookie", "save": "c"}},
+                                    ],
+                                },
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        replies = [
+            json.loads(line)
+            for line in run_cli("mcp", "--slim", stdin_text=mcp_in).stdout.splitlines()
+            if line.strip()
+        ]
+        mcp_report = json.loads(replies[1]["result"]["content"][0]["text"])
+        assert mcp_report["ok"] is True
+        assert mcp_report["saved"]["c"] == ""
+        assert live_isolated_contexts(port, bind) == []
+
+        # Default profile still holds original persistent session at the end.
+        run_cli("tabs", "focus", persist_tab)
+        assert "persist_auth=keepme" in run_cli("eval", "document.cookie").stdout
     finally:
         run_cli("stop", "--all", check=False)

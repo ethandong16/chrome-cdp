@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import urllib.parse
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +20,33 @@ def _open_page(
     *,
     auto_start: bool = True,
     new_tab: bool = False,
+    isolated: bool = False,
 ) -> browser.BrowserPage:
     current, directory = common.require_running(args, auto_start=auto_start)
-    return browser.BrowserPage.connect(
+    kwargs: dict[str, Any] = {
+        "bind": current.bind,
+        "target_spec": getattr(args, "target", None),
+        "instance_dir": directory,
+        "new_tab": new_tab,
+    }
+    if isolated:
+        kwargs["isolated"] = True
+    return browser.BrowserPage.connect(current.port, **kwargs)
+
+
+@contextlib.contextmanager
+def _open_ephemeral_page(
+    args: argparse.Namespace,
+    *,
+    auto_start: bool = True,
+) -> Iterator[browser.BrowserPage]:
+    current, directory = common.require_running(args, auto_start=auto_start)
+    with browser.BrowserPage.connect_ephemeral(
         current.port,
         bind=current.bind,
-        target_spec=getattr(args, "target", None),
         instance_dir=directory,
-        new_tab=new_tab,
-    )
+    ) as page:
+        yield page
 
 
 def _print_action(res: browser.ActionResult, *, as_json: bool = False) -> None:
@@ -59,15 +79,29 @@ def _run_guarded(fn: Any) -> int:
 
 def cmd_open(args: argparse.Namespace) -> int:
     def _do() -> int:
-        with _open_page(args, auto_start=True, new_tab=bool(args.new_tab)) as page:
-            res = page.open(
-                args.url,
-                wait=args.wait,
-                timeout=float(args.timeout),
-                snap_after=bool(args.snap),
-                interactive=bool(args.interactive),
-                stats=bool(args.stats),
-            )
+        isolated = bool(getattr(args, "isolated", False))
+        if isolated and getattr(args, "target", None):
+            raise browser.BrowserError("--isolated cannot be combined with --target")
+        open_kwargs: dict[str, Any] = {
+            "auto_start": True,
+            "new_tab": bool(args.new_tab),
+        }
+        if isolated:
+            open_kwargs["isolated"] = True
+        with _open_page(args, **open_kwargs) as page:
+            try:
+                res = page.open(
+                    args.url,
+                    wait=args.wait,
+                    timeout=float(args.timeout),
+                    snap_after=bool(args.snap),
+                    interactive=bool(args.interactive),
+                    stats=bool(args.stats),
+                )
+            except BaseException:
+                if isolated:
+                    page.discard_isolated()
+                raise
         _print_action(res, as_json=bool(args.json))
         return 0
 
@@ -426,13 +460,21 @@ def _load_steps(source: str) -> list[dict[str, Any]]:
 
 def cmd_run(args: argparse.Namespace) -> int:
     def _do() -> int:
+        isolated = bool(getattr(args, "isolated", False))
+        if isolated and getattr(args, "target", None):
+            raise browser.BrowserError("--isolated cannot be combined with --target")
         steps = _load_steps(args.source)
         mock_path = getattr(args, "mock", None)
         try:
             mock_rules = mock.load_mock_rules(mock_path) if mock_path else None
         except mock.MockError as exc:
             raise browser.BrowserError(str(exc)) from exc
-        with _open_page(args, auto_start=True) as page:
+        page_cm: contextlib.AbstractContextManager[browser.BrowserPage] = (
+            _open_ephemeral_page(args, auto_start=True)
+            if isolated
+            else _open_page(args, auto_start=True)
+        )
+        with page_cm as page:
             kwargs: dict[str, Any] = {
                 "stop_on_error": not bool(args.continue_on_error),
                 "default_diff": bool(args.diff),
@@ -456,6 +498,11 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     _add_target_flags(open_p)
     open_p.add_argument("url", help="URL to open (e.g. https://example.com)")
     open_p.add_argument("--new-tab", action="store_true", help="open in a new tab")
+    open_p.add_argument(
+        "--isolated",
+        action="store_true",
+        help="open in a fresh isolated BrowserContext (separate cookies/storage)",
+    )
     open_p.add_argument(
         "--wait",
         choices=("none", "domcontentloaded", "load", "networkidle"),
@@ -624,6 +671,11 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     run_p.add_argument("source", help="inline JSON, .json file path, or '-' for stdin")
     run_p.add_argument("--continue-on-error", action="store_true")
     run_p.add_argument("--diff", action="store_true", help="enable AX diffs on each action step")
+    run_p.add_argument(
+        "--isolated",
+        action="store_true",
+        help="run in a temporary isolated BrowserContext disposed on exit",
+    )
     run_p.add_argument(
         "--mock",
         metavar="PATH",

@@ -4,6 +4,10 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- Ephemeral CDP `BrowserContext` isolation alongside the persistent default profile: `run --isolated` (and MCP `browser_run` with `isolated: true`) executes inside a temporary `BrowserContext` (`disposeOnDetach: true`) without touching persistent cookies, storage, or `active_target`, and disposes the context and temporary snapshot cache files on exit.
+- Interactive isolated tabs via `open --isolated`, `tabs new --isolated`, and MCP `browser_open` / `browser_tabs`: `tabs ls` marks isolated tabs with `[isolated]` (and includes `isolated` and `browserContextId` in `--json` / MCP structured output), `tabs close` and `tabs prune` automatically dispose an isolated `BrowserContext` when its last page tab closes, and `tabs prune --isolated` clears all isolated tabs and empty isolated contexts.
+
 ## [0.7.0] - 2026-12-13
 
 ### Added

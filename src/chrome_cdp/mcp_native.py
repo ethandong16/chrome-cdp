@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import __version__, browser, cdp, pipeline, server, state, targets
+from . import __version__, browser, cdp, contexts, pipeline, server, snapshot, state, targets
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
 LATEST_PROTOCOL_VERSION = "2025-06-18"
@@ -59,6 +60,8 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                         "url": {"type": "string"},
                         "title": {"type": "string"},
                         "active": {"type": "boolean"},
+                        "isolated": {"type": "boolean"},
+                        "context": {"type": "string"},
                     },
                     "required": ["index", "id", "url", "title", "active"],
                     "additionalProperties": False,
@@ -66,7 +69,10 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "id": {"type": "string"},
             "url": {"type": "string"},
+            "isolated": {"type": "boolean"},
+            "context": {"type": "string"},
             "closed": {"type": "integer"},
+            "disposed_contexts": {"type": "integer"},
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -376,6 +382,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "url": {"type": "string", "description": "URL to open (e.g. https://example.com)"},
                 "new_tab": {"type": "boolean", "description": "Open in a new tab (default false)"},
+                "isolated": {
+                    "type": "boolean",
+                    "description": "Open in a fresh isolated BrowserContext (default false)",
+                },
                 "wait": {
                     "type": "string",
                     "enum": ["none", "domcontentloaded", "load", "networkidle"],
@@ -587,6 +597,13 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "match": {"type": "string", "description": "Regex filter for prune"},
                 "blank_only": {"type": "boolean"},
                 "duplicates": {"type": "boolean"},
+                "isolated": {
+                    "type": "boolean",
+                    "description": (
+                        "For new: open in an isolated BrowserContext; "
+                        "for prune: close isolated tabs and dispose empty isolated contexts"
+                    ),
+                },
             },
             "additionalProperties": False,
         },
@@ -612,6 +629,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 },
                 "stop_on_error": {"type": "boolean", "description": "Stop on error (default true)"},
                 "diff": {"type": "boolean", "description": "Return AX diffs per action"},
+                "isolated": {
+                    "type": "boolean",
+                    "description": "Run in a temporary isolated BrowserContext disposed on exit",
+                },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "required": ["steps"],
@@ -821,15 +842,26 @@ class NativeMCPServer:
         args: dict[str, Any],
         *,
         new_tab: bool = False,
+        isolated: bool = False,
     ) -> browser.BrowserPage:
         st, directory = self._ensure_browser()
         target_spec = str(args["target"]) if args.get("target") is not None else None
-        return browser.BrowserPage.connect(
+        kwargs: dict[str, Any] = {
+            "bind": st.bind,
+            "target_spec": target_spec,
+            "instance_dir": directory,
+            "new_tab": new_tab,
+        }
+        if isolated:
+            kwargs["isolated"] = True
+        return browser.BrowserPage.connect(st.port, **kwargs)
+
+    def _connect_ephemeral(self) -> contextlib.AbstractContextManager[browser.BrowserPage]:
+        st, directory = self._ensure_browser()
+        return browser.BrowserPage.connect_ephemeral(
             st.port,
             bind=st.bind,
-            target_spec=target_spec,
             instance_dir=directory,
-            new_tab=new_tab,
         )
 
     def _handle_act(self, page: browser.BrowserPage, args: dict[str, Any]) -> browser.ActionResult:
@@ -932,7 +964,11 @@ class NativeMCPServer:
         active_id = state.get_active_target(directory)
 
         if action == "list":
-            items = targets.page_targets(st.port, bind=st.bind)
+            items = contexts.annotate_targets(
+                targets.page_targets(st.port, bind=st.bind),
+                st.port,
+                bind=st.bind,
+            )
             if not items:
                 return _text_result("no open tabs", structured={"action": "list", "tabs": []})
             lines = []
@@ -942,17 +978,23 @@ class NativeMCPServer:
                 mark = "*" if tid == active_id else " "
                 title = str(item.get("title", "")).strip()
                 url = str(item.get("url", ""))
+                is_isolated = bool(item.get("isolated"))
+                ctx_id = str(item.get("browserContextId") or "")
+                iso_tag = "[isolated] " if is_isolated else ""
                 suffix = f" | {title}" if title else ""
-                lines.append(f"{mark} [{idx}] {tid[:8]} {url}{suffix}")
-                tabs_data.append(
-                    {
-                        "index": idx,
-                        "id": tid,
-                        "url": url,
-                        "title": title,
-                        "active": tid == active_id,
-                    }
-                )
+                lines.append(f"{mark} [{idx}] {tid[:8]} {iso_tag}{url}{suffix}")
+                entry: dict[str, Any] = {
+                    "index": idx,
+                    "id": tid,
+                    "url": url,
+                    "title": title,
+                    "active": tid == active_id,
+                }
+                if is_isolated:
+                    entry["isolated"] = True
+                    if ctx_id:
+                        entry["context"] = ctx_id
+                tabs_data.append(entry)
             return _text_result(
                 "\n".join(lines),
                 structured={"action": "list", "tabs": tabs_data},
@@ -960,15 +1002,28 @@ class NativeMCPServer:
 
         if action == "new":
             url = targets.normalize_url(str(args.get("url", "about:blank")))
-            created = server.new_target(st.port, url, bind=st.bind)
+            isolated = bool(args.get("isolated", False))
+            created = (
+                contexts.create_isolated_target(st.port, url, bind=st.bind)
+                if isolated
+                else server.new_target(st.port, url, bind=st.bind)
+            )
             tid = str(created.get("id", ""))
             raw_url = created.get("url")
             resolved_url = str(raw_url) if raw_url is not None else url
             if tid:
                 state.set_active_target(directory, tid)
+            structured: dict[str, Any] = {"action": "new", "id": tid, "url": resolved_url}
+            iso_tag = ""
+            if isolated:
+                iso_tag = "[isolated] "
+                structured["isolated"] = True
+                ctx_id = str(created.get("browserContextId") or "")
+                if ctx_id:
+                    structured["context"] = ctx_id
             return _text_result(
-                f"opened tab {tid[:8]} {resolved_url}",
-                structured={"action": "new", "id": tid, "url": resolved_url},
+                f"opened tab {tid[:8]} {iso_tag}{resolved_url}",
+                structured=structured,
             )
 
         if action == "focus":
@@ -984,37 +1039,89 @@ class NativeMCPServer:
             )
 
         if action == "close":
-            items = targets.page_targets(st.port, bind=st.bind)
+            items = contexts.annotate_targets(
+                targets.page_targets(st.port, bind=st.bind),
+                st.port,
+                bind=st.bind,
+            )
             chosen = targets.match_target(items, str(args["target"]))
             tid = str(chosen.get("id", ""))
             url = str(chosen.get("url", ""))
-            server.close_target(st.port, tid, bind=st.bind)
-            if tid == active_id:
-                state.set_active_target(directory, None)
+            closed_ok = server.close_target(st.port, tid, bind=st.bind) is not False
+            disposed_contexts: list[str] = []
+            if closed_ok:
+                snapshot.clear_cached_snapshot(directory, tid)
+                if tid == active_id:
+                    state.set_active_target(directory, None)
+                ctx_id = str(chosen.get("browserContextId") or "")
+                if chosen.get("isolated") and ctx_id:
+                    disposed_contexts = contexts.dispose_empty_contexts(
+                        st.port,
+                        bind=st.bind,
+                        candidate_ids={ctx_id},
+                        closed_target_ids={tid},
+                    )
+            structured = {"action": "close", "id": tid, "url": url}
+            suffix = ""
+            if disposed_contexts:
+                structured["disposed_contexts"] = len(disposed_contexts)
+                suffix = f" (disposed {len(disposed_contexts)} isolated context(s))"
             return _text_result(
-                f"closed {tid[:8]} {url}",
-                structured={"action": "close", "id": tid, "url": url},
+                f"closed {tid[:8]} {url}{suffix}",
+                structured=structured,
             )
 
         if action == "prune":
-            items = targets.page_targets(st.port, bind=st.bind)
-            victims = targets.select_targets_to_prune(
-                items,
-                active_id=active_id,
-                keep=int(args["keep"]) if args.get("keep") is not None else None,
-                match_pattern=str(args["match"]) if args.get("match") is not None else None,
-                blank_only=bool(args.get("blank_only", False)),
-                duplicates=bool(args.get("duplicates", False)),
+            items = contexts.annotate_targets(
+                targets.page_targets(st.port, bind=st.bind),
+                st.port,
+                bind=st.bind,
             )
+            isolated_only = bool(args.get("isolated", False))
+            prune_kwargs: dict[str, Any] = {
+                "active_id": active_id,
+                "keep": int(args["keep"]) if args.get("keep") is not None else None,
+                "match_pattern": str(args["match"]) if args.get("match") is not None else None,
+                "blank_only": bool(args.get("blank_only", False)),
+                "duplicates": bool(args.get("duplicates", False)),
+            }
+            if isolated_only:
+                prune_kwargs["isolated_only"] = True
+            victims = targets.select_targets_to_prune(items, **prune_kwargs)
+            closed_ids: set[str] = set()
+            affected_contexts: set[str] = set()
             for item in victims:
                 tid = str(item.get("id", ""))
-                server.close_target(st.port, tid, bind=st.bind)
+                if server.close_target(st.port, tid, bind=st.bind) is False:
+                    continue
+                closed_ids.add(tid)
+                snapshot.clear_cached_snapshot(directory, tid)
                 if tid == active_id:
                     state.set_active_target(directory, None)
-            return _text_result(
-                f"pruned {len(victims)} tab(s)",
-                structured={"action": "prune", "closed": len(victims)},
-            )
+                ctx_id = str(item.get("browserContextId") or "")
+                if item.get("isolated") and ctx_id:
+                    affected_contexts.add(ctx_id)
+            disposed_contexts = []
+            if isolated_only:
+                disposed_contexts = contexts.dispose_empty_contexts(
+                    st.port,
+                    bind=st.bind,
+                    candidate_ids=None,
+                    closed_target_ids=closed_ids,
+                )
+            elif affected_contexts:
+                disposed_contexts = contexts.dispose_empty_contexts(
+                    st.port,
+                    bind=st.bind,
+                    candidate_ids=affected_contexts,
+                    closed_target_ids=closed_ids,
+                )
+            structured = {"action": "prune", "closed": len(closed_ids)}
+            msg = f"pruned {len(closed_ids)} tab(s)"
+            if disposed_contexts:
+                structured["disposed_contexts"] = len(disposed_contexts)
+                msg = f"{msg}, disposed {len(disposed_contexts)} isolated context(s)"
+            return _text_result(msg, structured=structured)
 
         raise browser.BrowserError(f"unknown browser_tabs action: {action!r}")
 
@@ -1032,14 +1139,24 @@ class NativeMCPServer:
             return self._handle_tabs(args)
 
         if name == "browser_open":
-            with self._connect(args, new_tab=bool(args.get("new_tab", False))) as page:
-                res = page.open(
-                    str(args["url"]),
-                    wait=str(args.get("wait", "load")),
-                    timeout=float(args.get("timeout", 30.0)),
-                    snap_after=bool(args.get("snap", True)),
-                    interactive=bool(args.get("interactive", False)),
-                )
+            isolated = bool(args.get("isolated", False))
+            with self._connect(
+                args,
+                new_tab=bool(args.get("new_tab", False)),
+                isolated=isolated,
+            ) as page:
+                try:
+                    res = page.open(
+                        str(args["url"]),
+                        wait=str(args.get("wait", "load")),
+                        timeout=float(args.get("timeout", 30.0)),
+                        snap_after=bool(args.get("snap", True)),
+                        interactive=bool(args.get("interactive", False)),
+                    )
+                except BaseException:
+                    if isolated:
+                        page.discard_isolated()
+                    raise
             return _text_result(res.format_text())
 
         if name == "browser_snap":
@@ -1147,7 +1264,12 @@ class NativeMCPServer:
             steps = args.get("steps")
             if not isinstance(steps, list):
                 raise browser.BrowserError("browser_run requires a 'steps' array")
-            with self._connect(args) as page:
+            page_cm: contextlib.AbstractContextManager[browser.BrowserPage] = (
+                self._connect_ephemeral()
+                if bool(args.get("isolated", False))
+                else self._connect(args)
+            )
+            with page_cm as page:
                 report = pipeline.run_pipeline(
                     page,
                     steps,
@@ -1172,6 +1294,11 @@ class NativeMCPServer:
             url = args.get("url")
             if not isinstance(url, str) or not url.strip():
                 return "browser_open requires 'url'"
+            isolated = args.get("isolated")
+            if isolated is not None and not isinstance(isolated, bool):
+                return "browser_open 'isolated' must be a boolean"
+            if isolated is True and args.get("target") is not None:
+                return "browser_open cannot combine 'isolated' with 'target'"
         elif name == "browser_eval":
             if not isinstance(args.get("expression"), str):
                 return "browser_eval requires 'expression'"
@@ -1179,6 +1306,11 @@ class NativeMCPServer:
             steps = args.get("steps")
             if not isinstance(steps, list) or not steps:
                 return "browser_run requires a non-empty 'steps' array"
+            isolated = args.get("isolated")
+            if isolated is not None and not isinstance(isolated, bool):
+                return "browser_run 'isolated' must be a boolean"
+            if isolated is True and args.get("target") is not None:
+                return "browser_run cannot combine 'isolated' with 'target'"
         elif name == "browser_act":
             raw_action = args.get("action")
             if not isinstance(raw_action, str) or not raw_action.strip():
@@ -1223,6 +1355,11 @@ class NativeMCPServer:
                 return f"browser_tabs {action} requires 'target'"
             if action not in ("list", "new", "focus", "close", "prune"):
                 return f"unknown browser_tabs action: {action!r}"
+            isolated = args.get("isolated")
+            if isolated is not None and not isinstance(isolated, bool):
+                return "browser_tabs 'isolated' must be a boolean"
+            if isolated is True and action not in ("new", "prune"):
+                return f"browser_tabs {action} does not support 'isolated'"
         return None
 
     def _handle_tools_call(self, msg_id: Any, params: dict[str, Any]) -> dict[str, Any]:

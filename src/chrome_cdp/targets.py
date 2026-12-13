@@ -171,6 +171,7 @@ def select_targets_to_prune(
     match_pattern: str | None = None,
     blank_only: bool = False,
     duplicates: bool = False,
+    isolated_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Compute which page targets should be closed by ``tabs prune``."""
     targets = [item for item in targets if str(item.get("id", "")).strip()]
@@ -182,8 +183,15 @@ def select_targets_to_prune(
     except re.error as exc:
         raise TargetError(f"invalid --match regex {match_pattern!r}: {exc}") from exc
 
-    default_mode = keep is None and regex is None and not blank_only and not duplicates
+    default_mode = (
+        keep is None and regex is None and not blank_only and not duplicates and not isolated_only
+    )
     to_close_ids: set[str] = set()
+
+    if isolated_only:
+        for item in targets:
+            if item.get("isolated"):
+                to_close_ids.add(str(item.get("id", "")))
 
     if blank_only or default_mode:
         for item in targets:
@@ -226,7 +234,7 @@ def select_targets_to_prune(
             for extra in prioritized[keep_count:]:
                 to_close_ids.add(str(extra.get("id", "")))
 
-    allow_empty = keep == 0
+    allow_empty = keep == 0 or isolated_only
     if not allow_empty and len(to_close_ids) >= len(targets):
         preferred = next(
             (str(t.get("id", "")) for t in targets if str(t.get("id", "")) == active_id),

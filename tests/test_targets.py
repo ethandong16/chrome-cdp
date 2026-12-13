@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from chrome_cdp import targets
@@ -92,3 +94,25 @@ def test_prune_skips_targets_without_ids() -> None:
     assert targets.select_targets_to_prune(items, keep=0) == [
         {"id": "REAL", "type": "page", "url": "https://a.com", "title": "Alpha"}
     ]
+
+
+def test_prune_isolated_only_leaves_default_and_allows_closing_all_isolated() -> None:
+    mixed: list[dict[str, Any]] = [
+        {"id": "DEF1", "type": "page", "url": "https://auth.test", "title": "Auth"},
+        {
+            "id": "ISO1",
+            "type": "page",
+            "url": "https://clean.test",
+            "title": "Clean",
+            "isolated": True,
+            "browserContextId": "CTX1",
+        },
+    ]
+    victims = targets.select_targets_to_prune(mixed, active_id="ISO1", isolated_only=True)
+    assert [v["id"] for v in victims] == ["ISO1"]
+
+    only_isolated = [mixed[1]]
+    victims_all = targets.select_targets_to_prune(
+        only_isolated, active_id="ISO1", isolated_only=True
+    )
+    assert [v["id"] for v in victims_all] == ["ISO1"]

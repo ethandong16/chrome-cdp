@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import Any
 
-from .. import server, state, targets
+from .. import contexts, server, snapshot, state, targets
 from . import common
 
 
@@ -22,8 +23,12 @@ def cmd_tabs(args: argparse.Namespace) -> int:
 
     try:
         if action in ("ls", "list"):
-            items = targets.page_targets(
-                current.port, bind=current.bind, include_all=bool(getattr(args, "all", False))
+            items = contexts.annotate_targets(
+                targets.page_targets(
+                    current.port, bind=current.bind, include_all=bool(getattr(args, "all", False))
+                ),
+                current.port,
+                bind=current.bind,
             )
             if getattr(args, "json", False):
                 print(json.dumps(items, indent=2))
@@ -35,22 +40,29 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                 tid = str(item.get("id", ""))
                 mark = "*" if tid == active_id else " "
                 short_id = tid[:8]
+                iso_tag = "[isolated] " if item.get("isolated") else ""
                 url = str(item.get("url", ""))
                 title = str(item.get("title", "")).strip()
                 suffix = f" | {title}" if title else ""
-                print(f"{mark} [{idx}] {short_id}  {url}{suffix}")
+                print(f"{mark} [{idx}] {short_id}  {iso_tag}{url}{suffix}")
             return 0
 
         if action == "new":
             url = targets.normalize_url(getattr(args, "url", None) or "about:blank")
-            created = server.new_target(current.port, url, bind=current.bind)
+            isolated = bool(getattr(args, "isolated", False))
+            created = (
+                contexts.create_isolated_target(current.port, url, bind=current.bind)
+                if isolated
+                else server.new_target(current.port, url, bind=current.bind)
+            )
             tid = str(created.get("id", ""))
             if tid:
                 state.set_active_target(directory, tid)
             if getattr(args, "json", False):
                 print(json.dumps(created, indent=2))
             else:
-                print(f"opened tab {tid[:8]}  {created.get('url', url)}")
+                iso_tag = "[isolated] " if isolated else ""
+                print(f"opened tab {tid[:8]}  {iso_tag}{created.get('url', url)}")
             return 0
 
         if action == "focus":
@@ -63,9 +75,14 @@ def cmd_tabs(args: argparse.Namespace) -> int:
             return 0
 
         if action == "close":
-            items = targets.page_targets(current.port, bind=current.bind)
+            items = contexts.annotate_targets(
+                targets.page_targets(current.port, bind=current.bind),
+                current.port,
+                bind=current.bind,
+            )
             seen: set[str] = set()
-            closed = 0
+            closed_ids: set[str] = set()
+            affected_contexts: set[str] = set()
             for spec in args.targets:
                 chosen = targets.match_target(items, spec)
                 tid = str(chosen.get("id", ""))
@@ -73,43 +90,120 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                     continue
                 seen.add(tid)
                 if server.close_target(current.port, tid, bind=current.bind):
-                    closed += 1
+                    closed_ids.add(tid)
+                    snapshot.clear_cached_snapshot(directory, tid)
                     if tid == active_id:
                         state.set_active_target(directory, None)
-                    print(f"closed {tid[:8]}  {chosen.get('url', '')}")
-            if closed == 0:
+                    ctx_id = str(chosen.get("browserContextId") or "")
+                    if chosen.get("isolated") and ctx_id:
+                        affected_contexts.add(ctx_id)
+                    iso_tag = "[isolated] " if chosen.get("isolated") else ""
+                    print(f"closed {tid[:8]}  {iso_tag}{chosen.get('url', '')}")
+            if affected_contexts:
+                disposed = contexts.dispose_empty_contexts(
+                    current.port,
+                    bind=current.bind,
+                    candidate_ids=affected_contexts,
+                    closed_target_ids=closed_ids,
+                )
+                if disposed:
+                    print(f"disposed {len(disposed)} isolated context(s)")
+            if not closed_ids:
                 print("no tabs closed")
             return 0
 
         if action == "prune":
-            items = targets.page_targets(current.port, bind=current.bind)
-            victims = targets.select_targets_to_prune(
-                items,
-                active_id=active_id,
-                keep=getattr(args, "keep", None),
-                match_pattern=getattr(args, "match", None),
-                blank_only=bool(getattr(args, "blank_only", False)),
-                duplicates=bool(getattr(args, "duplicates", False)),
+            items = contexts.annotate_targets(
+                targets.page_targets(current.port, bind=current.bind),
+                current.port,
+                bind=current.bind,
             )
-            if not victims:
-                print("nothing to prune")
-                return 0
+            isolated_only = bool(getattr(args, "isolated", False))
+            prune_kwargs: dict[str, Any] = {
+                "active_id": active_id,
+                "keep": getattr(args, "keep", None),
+                "match_pattern": getattr(args, "match", None),
+                "blank_only": bool(getattr(args, "blank_only", False)),
+                "duplicates": bool(getattr(args, "duplicates", False)),
+            }
+            if isolated_only:
+                prune_kwargs["isolated_only"] = True
+            victims = targets.select_targets_to_prune(items, **prune_kwargs)
             dry_run = bool(getattr(args, "dry_run", False))
+            if dry_run:
+                victim_ids = {str(item.get("id", "")) for item in victims}
+                affected_dry = {
+                    str(item.get("browserContextId") or "")
+                    for item in victims
+                    if item.get("isolated") and item.get("browserContextId")
+                }
+                would_dispose: list[str] = []
+                if isolated_only:
+                    would_dispose = contexts.empty_isolated_contexts(
+                        current.port,
+                        bind=current.bind,
+                        closed_target_ids=victim_ids,
+                    )
+                elif affected_dry:
+                    would_dispose = contexts.empty_isolated_contexts(
+                        current.port,
+                        bind=current.bind,
+                        candidate_ids=affected_dry,
+                        closed_target_ids=victim_ids,
+                    )
+                if not victims and not would_dispose:
+                    print("nothing to prune")
+                    return 0
+                for item in victims:
+                    tid = str(item.get("id", ""))
+                    iso_tag = "[isolated] " if item.get("isolated") else ""
+                    print(f"would close {tid[:8]}  {iso_tag}{item.get('url', '')}")
+                if would_dispose:
+                    print(f"would dispose {len(would_dispose)} isolated context(s)")
+                return 0
+
             failures = 0
+            closed_ids = set()
+            affected_contexts = set()
             for item in victims:
                 tid = str(item.get("id", ""))
-                prefix = "would close" if dry_run else "closed"
-                if not dry_run:
-                    if not server.close_target(current.port, tid, bind=current.bind):
-                        print(
-                            f"error: failed to close {tid[:8]}  {item.get('url', '')}",
-                            file=sys.stderr,
-                        )
-                        failures += 1
-                        continue
-                    if tid == active_id:
-                        state.set_active_target(directory, None)
-                print(f"{prefix} {tid[:8]}  {item.get('url', '')}")
+                iso_tag = "[isolated] " if item.get("isolated") else ""
+                if not server.close_target(current.port, tid, bind=current.bind):
+                    print(
+                        f"error: failed to close {tid[:8]}  {iso_tag}{item.get('url', '')}",
+                        file=sys.stderr,
+                    )
+                    failures += 1
+                    continue
+                closed_ids.add(tid)
+                snapshot.clear_cached_snapshot(directory, tid)
+                if tid == active_id:
+                    state.set_active_target(directory, None)
+                ctx_id = str(item.get("browserContextId") or "")
+                if item.get("isolated") and ctx_id:
+                    affected_contexts.add(ctx_id)
+                print(f"closed {tid[:8]}  {iso_tag}{item.get('url', '')}")
+
+            disposed_contexts: list[str] = []
+            if isolated_only:
+                disposed_contexts = contexts.dispose_empty_contexts(
+                    current.port,
+                    bind=current.bind,
+                    candidate_ids=None,
+                    closed_target_ids=closed_ids,
+                )
+            elif affected_contexts:
+                disposed_contexts = contexts.dispose_empty_contexts(
+                    current.port,
+                    bind=current.bind,
+                    candidate_ids=affected_contexts,
+                    closed_target_ids=closed_ids,
+                )
+            if not victims and not disposed_contexts:
+                print("nothing to prune")
+                return 0
+            if disposed_contexts:
+                print(f"disposed {len(disposed_contexts)} isolated context(s)")
             return 1 if failures else 0
     except (server.ServerError, targets.TargetError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -143,6 +237,11 @@ def register_tabs_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     new_p.add_argument("url", nargs="?", default="about:blank", help="URL to open")
     new_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
     new_p.add_argument(
+        "--isolated",
+        action="store_true",
+        help="open in a fresh isolated BrowserContext (separate cookies/storage)",
+    )
+    new_p.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON output"
     )
 
@@ -160,4 +259,9 @@ def register_tabs_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     prune_p.add_argument("--match", help="close tabs whose title or URL matches regex")
     prune_p.add_argument("--blank-only", action="store_true", help="close only blank/newtab tabs")
     prune_p.add_argument("--duplicates", action="store_true", help="close duplicate URLs")
+    prune_p.add_argument(
+        "--isolated",
+        action="store_true",
+        help="close isolated tabs and dispose empty isolated BrowserContexts",
+    )
     prune_p.add_argument("--dry-run", action="store_true", help="print tabs without closing them")

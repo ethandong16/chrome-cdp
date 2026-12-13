@@ -93,6 +93,9 @@ class _FakePage:
         self._record("text", *args, **kwargs)
         return self.text_result
 
+    def discard_isolated(self) -> None:
+        self._record("discard_isolated")
+
 
 @pytest.fixture
 def fake_page(monkeypatch: pytest.MonkeyPatch) -> _FakePage:
@@ -473,3 +476,74 @@ def test_cmd_net_table_failed_filter_and_json(
 def test_cmd_net_empty_message(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
     assert page.cmd_net(_parse(["net"])) == 0
     assert capsys.readouterr().out.strip() == "(no network requests)"
+
+
+def test_cmd_open_isolated_and_target_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _FakePage()
+    open_calls: list[dict[str, Any]] = []
+
+    def _capture_open(_args: Any, **kwargs: Any) -> _FakePage:
+        open_calls.append(kwargs)
+        return fake
+
+    monkeypatch.setattr(page, "_open_page", _capture_open)
+    assert page.cmd_open(_parse(["open", "https://example.test", "--isolated"])) == 0
+    assert open_calls[-1]["isolated"] is True
+    assert "opened https://example.test" in capsys.readouterr().out
+
+    assert (
+        page.cmd_open(_parse(["open", "https://example.test", "--isolated", "--target", "0"])) == 1
+    )
+    assert "--isolated cannot be combined with --target" in capsys.readouterr().err
+
+    # Failed navigation in open --isolated rolls back the isolated context.
+    def _nav_fail(*_args: Any, **_kwargs: Any) -> browser.ActionResult:
+        raise browser.BrowserError("navigation failed")
+
+    monkeypatch.setattr(fake, "open", _nav_fail)
+    assert page.cmd_open(_parse(["open", "http://nonexistent.invalid", "--isolated"])) == 1
+    assert any(call[0] == "discard_isolated" for call in fake.calls)
+    assert "navigation failed" in capsys.readouterr().err
+
+
+def test_cmd_run_isolated_uses_ephemeral_context_and_rejects_target(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import contextlib
+
+    fake = _FakePage()
+    ephemeral_used: list[bool] = []
+
+    @contextlib.contextmanager
+    def _fake_ephemeral(_args: Any, **kwargs: Any) -> Any:
+        ephemeral_used.append(bool(kwargs.get("auto_start")))
+        yield fake
+
+    monkeypatch.setattr(page, "_open_ephemeral_page", _fake_ephemeral)
+    monkeypatch.setattr(
+        page,
+        "_open_page",
+        lambda *_a, **_k: pytest.fail("_open_page should not be called for run --isolated"),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "run_pipeline",
+        lambda _page, _steps, **_kw: {
+            "ok": True,
+            "url": "https://iso.test",
+            "title": "Iso",
+            "steps": [],
+            "saved": {},
+        },
+    )
+
+    assert page.cmd_run(_parse(["run", "--isolated", '[{"text": true}]'])) == 0
+    assert ephemeral_used == [True]
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+    assert page.cmd_run(_parse(["run", "--isolated", "--target", "0", '[{"text": true}]'])) == 1
+    assert "--isolated cannot be combined with --target" in capsys.readouterr().err

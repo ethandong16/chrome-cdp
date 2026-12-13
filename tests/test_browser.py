@@ -1339,3 +1339,132 @@ def test_text_extracts_plain_and_markdown(tmp_path: Path) -> None:
     page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
     assert "Plain body" in page.text()
     assert page.text(markdown=True) is not None
+
+
+def test_connect_isolated_rejects_target_and_cleans_up_on_ws_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chrome_cdp import cdp as cdp_mod
+    from chrome_cdp import contexts, state
+
+    with pytest.raises(browser.BrowserError, match="--isolated cannot be combined with --target"):
+        browser.BrowserPage.connect(9222, target_spec="0", isolated=True)
+
+    disposed: list[str] = []
+    monkeypatch.setattr(
+        contexts,
+        "create_isolated_target",
+        lambda *_a, **_k: {
+            "id": "T_ISO_FAIL",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T_ISO_FAIL",
+            "browserContextId": "CTX_FAIL",
+            "isolated": True,
+        },
+    )
+    monkeypatch.setattr(
+        contexts,
+        "dispose_browser_context",
+        lambda _p, cid, bind="127.0.0.1": disposed.append(cid),
+    )
+
+    def _ws_fail(_ws: str, timeout: float = 15.0) -> Any:
+        raise cdp_mod.CDPError("ws connect failed")
+
+    monkeypatch.setattr(
+        cdp_mod.CDPClient, "connect", classmethod(lambda cls, *a, **k: _ws_fail(*a, **k))
+    )
+    with pytest.raises(cdp_mod.CDPError, match="ws connect failed"):
+        browser.BrowserPage.connect(9222, instance_dir=tmp_path, isolated=True)
+    assert disposed == ["CTX_FAIL"]
+    assert state.get_active_target(tmp_path) is None
+
+
+def test_connect_ephemeral_preserves_active_target_and_clears_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+
+    from chrome_cdp import cdp as cdp_mod
+    from chrome_cdp import contexts, snapshot, state
+
+    state.set_active_target(tmp_path, "T_PERSIST")
+    exited: list[str] = []
+
+    @contextlib.contextmanager
+    def _fake_ephemeral(*_a: Any, **_k: Any) -> Any:
+        try:
+            yield {
+                "id": "T_EPH_RUN",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T_EPH_RUN",
+                "browserContextId": "CTX_EPH_RUN",
+                "isolated": True,
+            }
+        finally:
+            exited.append("CTX_EPH_RUN")
+
+    client: Any = _MockCDP(_action_handler())
+    monkeypatch.setattr(contexts, "ephemeral_target", _fake_ephemeral)
+    monkeypatch.setattr(cdp_mod.CDPClient, "connect", classmethod(lambda cls, *a, **k: client))
+
+    with browser.BrowserPage.connect_ephemeral(9222, instance_dir=tmp_path) as page:
+        assert page.target_id == "T_EPH_RUN"
+        assert page.browser_context_id == "CTX_EPH_RUN"
+        snapshot.save_cached_snapshot(
+            tmp_path,
+            "T_EPH_RUN",
+            snapshot.Snapshot(url="https://iso.test", title="Iso", nodes=[]),
+        )
+        assert (tmp_path / "cache" / "T_EPH_RUN.json").exists()
+        assert (tmp_path / "cache" / "T_EPH_RUN.baseline.json").exists()
+
+    assert exited == ["CTX_EPH_RUN"]
+    assert state.get_active_target(tmp_path) == "T_PERSIST"
+    assert not (tmp_path / "cache" / "T_EPH_RUN.json").exists()
+    assert not (tmp_path / "cache" / "T_EPH_RUN.baseline.json").exists()
+
+
+def test_discard_isolated_restores_previous_active_target_and_disposes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chrome_cdp import cdp as cdp_mod
+    from chrome_cdp import contexts, snapshot, state
+
+    state.set_active_target(tmp_path, "T_ORIG")
+    disposed: list[str] = []
+    monkeypatch.setattr(
+        contexts,
+        "create_isolated_target",
+        lambda *_a, **_k: {
+            "id": "T_ISO_NAV",
+            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T_ISO_NAV",
+            "browserContextId": "CTX_ISO_NAV",
+            "isolated": True,
+        },
+    )
+    monkeypatch.setattr(
+        contexts,
+        "dispose_browser_context",
+        lambda _p, cid, bind="127.0.0.1": disposed.append(cid),
+    )
+    client: Any = _MockCDP(_action_handler())
+    monkeypatch.setattr(cdp_mod.CDPClient, "connect", classmethod(lambda cls, *a, **k: client))
+
+    page = browser.BrowserPage.connect(9222, instance_dir=tmp_path, isolated=True)
+    assert state.get_active_target(tmp_path) == "T_ISO_NAV"
+    snapshot.save_cached_snapshot(
+        tmp_path,
+        "T_ISO_NAV",
+        snapshot.Snapshot(url="about:blank", title="", nodes=[]),
+    )
+    assert (tmp_path / "cache" / "T_ISO_NAV.json").exists()
+
+    page.discard_isolated()
+    assert disposed == ["CTX_ISO_NAV"]
+    assert state.get_active_target(tmp_path) == "T_ORIG"
+    assert not (tmp_path / "cache" / "T_ISO_NAV.json").exists()
+    # Second call is a no-op.
+    page.discard_isolated()
+    assert disposed == ["CTX_ISO_NAV"]

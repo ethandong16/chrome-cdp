@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import cli, mcp_native, server, session, state, targets
+from chrome_cdp import cli, contexts, mcp_native, server, session, snapshot, state, targets
 from chrome_cdp.cli import common, lifecycle, mcp_cmd, supervisor
 
 
@@ -1015,3 +1015,112 @@ def test_supervisor_argv_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     assert server.owns_supervisor_process(100, "work")
     assert not server.owns_supervisor_process(100, "work2")
     assert not server.owns_supervisor_process(100, "default")
+
+
+def test_tabs_isolated_list_new_close_and_prune(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, _ = _prepare_tabs(tmp_path, monkeypatch)
+    items = [
+        {"id": "aaaa11112222", "url": "https://auth.test", "title": "Auth"},
+        {
+            "id": "bbbb33334444",
+            "url": "https://clean.test",
+            "title": "Clean",
+            "isolated": True,
+            "browserContextId": "CTX_ISO_1",
+        },
+    ]
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_k: list(items))
+    monkeypatch.setattr(contexts, "annotate_targets", lambda raw, *_a, **_k: list(raw))
+
+    # tabs ls marks isolated tabs in text and preserves metadata in --json.
+    assert cli.main(["tabs", "ls"]) == 0
+    out = capsys.readouterr().out
+    assert "aaaa1111  https://auth.test | Auth" in out
+    assert "bbbb3333  [isolated] https://clean.test | Clean" in out
+
+    assert cli.main(["tabs", "ls", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed[1]["isolated"] is True
+    assert listed[1]["browserContextId"] == "CTX_ISO_1"
+
+    # tabs new --isolated calls create_isolated_target and activates the tab.
+    created_calls: list[str] = []
+
+    def fake_create_isolated(
+        _port: int,
+        url: str = "about:blank",
+        bind: str = "127.0.0.1",
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        del bind
+        created_calls.append(url)
+        return {
+            "id": "cccc55556666",
+            "url": url,
+            "isolated": True,
+            "browserContextId": "CTX_ISO_2",
+        }
+
+    monkeypatch.setattr(contexts, "create_isolated_target", fake_create_isolated)
+    assert cli.main(["tabs", "new", "--isolated", "https://ephemeral.test"]) == 0
+    out = capsys.readouterr().out
+    assert "opened tab cccc5555  [isolated] https://ephemeral.test" in out
+    assert created_calls == ["https://ephemeral.test"]
+    assert state.get_active_target(home) == "cccc55556666"
+
+    # tabs close on isolated tab clears cache and disposes empty isolated context.
+    snapshot.save_cached_snapshot(
+        home,
+        "bbbb33334444",
+        snapshot.Snapshot(url="https://clean.test", title="Clean", nodes=[]),
+    )
+    assert (home / "cache" / "bbbb33334444.json").exists()
+    monkeypatch.setattr(server, "close_target", lambda *_a, **_k: True)
+    disposed_calls: list[tuple[set[str] | None, set[str] | None]] = []
+
+    def fake_dispose_empty(
+        _port: int,
+        bind: str = "127.0.0.1",
+        *,
+        candidate_ids: set[str] | None = None,
+        closed_target_ids: set[str] | None = None,
+        **_kw: Any,
+    ) -> list[str]:
+        del bind
+        disposed_calls.append((candidate_ids, closed_target_ids))
+        return ["CTX_ISO_1"]
+
+    monkeypatch.setattr(contexts, "dispose_empty_contexts", fake_dispose_empty)
+    assert cli.main(["tabs", "close", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "closed bbbb3333  [isolated] https://clean.test" in out
+    assert "disposed 1 isolated context(s)" in out
+    assert disposed_calls == [({"CTX_ISO_1"}, {"bbbb33334444"})]
+    assert not (home / "cache" / "bbbb33334444.json").exists()
+
+    # tabs prune --isolated --dry-run reports victims and contexts without mutating.
+    monkeypatch.setattr(contexts, "empty_isolated_contexts", lambda *_a, **_k: ["CTX_ISO_1"])
+    disposed_calls.clear()
+    assert cli.main(["tabs", "prune", "--isolated", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would close bbbb3333  [isolated] https://clean.test" in out
+    assert "would dispose 1 isolated context(s)" in out
+    assert disposed_calls == []
+
+    # tabs prune --isolated closes isolated tabs and disposes all empty contexts.
+    assert cli.main(["tabs", "prune", "--isolated"]) == 0
+    out = capsys.readouterr().out
+    assert "closed bbbb3333  [isolated] https://clean.test" in out
+    assert "disposed 1 isolated context(s)" in out
+    assert disposed_calls == [(None, {"bbbb33334444"})]
+
+    # tabs prune --isolated with no open isolated tabs still disposes orphaned empty contexts.
+    monkeypatch.setattr(targets, "page_targets", lambda *_a, **_k: [items[0]])
+    disposed_calls.clear()
+    assert cli.main(["tabs", "prune", "--isolated"]) == 0
+    assert "disposed 1 isolated context(s)" in capsys.readouterr().out
+    assert disposed_calls == [(None, set())]

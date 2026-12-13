@@ -74,11 +74,13 @@ Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags o
 
 ```bash
 chrome-cdp tabs [ls] [--all] [--json]
-chrome-cdp tabs new [url] [--json]
+chrome-cdp tabs new [url] [--isolated] [--json]
 chrome-cdp tabs focus <index|id|substring>
 chrome-cdp tabs close <target...>
-chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--match REGEX] [--dry-run]
+chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--isolated] [--match REGEX] [--dry-run]
 ```
+
+Pass `--isolated` to `tabs new` (or `open`) to create a fresh CDP `BrowserContext` with separate cookies, storage, and caches while keeping your authenticated default profile untouched. Isolated tabs are marked `[isolated]` in `tabs ls` (with `"isolated": true` and `"browserContextId"` in `--json`). Closing the last open page tab of an isolated context via `tabs close` or `tabs prune` automatically disposes that `BrowserContext` and removes its snapshot cache files. Run `tabs prune --isolated` to close all isolated tabs and dispose any remaining empty isolated contexts.
 
 ## Page interaction
 
@@ -86,6 +88,7 @@ Every page command accepts `--name` and `--target` (tab index, target ID prefix,
 
 ```bash
 chrome-cdp open https://example.com --snap       # Auto-starts Chrome if stopped
+chrome-cdp open https://example.com --isolated --snap  # Fresh isolated BrowserContext (separate cookies/storage)
 chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats]
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp click --selector "#host >>> #shadow-btn"
@@ -126,6 +129,8 @@ chrome-cdp run '[
 
 Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
 
+Pass `--isolated` to execute the pipeline inside a temporary CDP `BrowserContext` (`disposeOnDetach: true`) that does not read or modify the default profile's cookies, storage, or active tab; the context and its temporary snapshot cache files are disposed on exit. `--isolated` cannot be combined with `--target`.
+
 Pass `--mock rules.json` to intercept requests and mock responses via CDP `Fetch` on the driven page session for the duration of the `run` pipeline (`Fetch.disable` runs in a `finally` block on exit). Rules can be a JSON array or a `{url_pattern: spec}` object covering `request`, `response`, and `fail` phases:
 
 ```json
@@ -156,8 +161,8 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 
 `chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
 
-- `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`).
-- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It uses a compact `browser_run` step schema and omits per-parameter descriptions, so its tool list stays small; the server still rejects unknown step options at run time.
+- `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`). `browser_open`, `browser_run`, and `browser_tabs` (`action="new"` and `action="prune"`) accept `isolated: true` to run in or clean up isolated CDP `BrowserContext` instances.
+- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
