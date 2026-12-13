@@ -1477,3 +1477,119 @@ def test_launch_and_record_ephemeral_port_and_cleanup_on_failure(
     with pytest.raises(server.ServerError, match="timed out"):
         common.launch_and_record(settings, directory, state_path, log_path)
     assert stopped == [7171]
+
+
+def test_doctor_uses_running_ephemeral_port_and_warn_ignores_port_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    inst_dir = state.state_dir("ephem")
+    rec = _make_state(inst_dir, name="ephem", pid=6161, port=46369)
+    rec.save(inst_dir / "state.json")
+
+    monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/chrome")
+    monkeypatch.setattr(lifecycle, "probe_chrome_version", lambda _p: "Google Chrome 131")
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 6161)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda port, **_k: (
+            {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint}
+            if port == 46369
+            else None
+        ),
+    )
+
+    assert cli.main(["doctor", "--name", "ephem", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["port"]["port"] == 46369
+    assert payload["port"]["ok"] is True
+
+    # --port 0 should not trigger a mismatch warning against the running ephemeral port.
+    args = cli.build_parser().parse_args(["start", "--name", "ephem", "--port", "0"])
+    common.warn_if_mismatched(rec, common.resolve_settings(args))
+    assert capsys.readouterr().err == ""
+
+
+def test_require_running_reports_active_supervisor_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    inst_dir = state.state_dir("sup")
+    rec = _make_state(inst_dir, name="sup", pid=999999, port=9222, supervisor_pid=77777)
+    rec.save(inst_dir / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 77777)
+    monkeypatch.setattr(server, "endpoint_alive", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        server, "owns_supervisor_process", lambda pid, name: (pid, name) == (77777, "sup")
+    )
+
+    args = cli.build_parser().parse_args(["snap", "--name", "sup"])
+    with pytest.raises(server.ServerError, match="restarting under supervisor"):
+        common.require_running(args, auto_start=False)
+
+
+def test_main_handles_broken_pipe_and_timeout_help_mentions_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        cli.page,
+        "cmd_snap",
+        lambda _args: (_ for _ in ()).throw(BrokenPipeError("broken")),
+    )
+    assert cli.main(["snap"]) == 0
+    assert capsys.readouterr().err == ""
+
+    wait_help = cli.build_parser().format_help()
+    assert "chrome-cdp" in wait_help
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["wait", "--help"])
+    assert "timeout in seconds" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["open", "--help"])
+    assert "navigation timeout in seconds" in capsys.readouterr().out
+
+
+def test_mcp_ensure_warns_at_most_once_per_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    inst_dir = state.state_dir("default")
+    rec = _make_state(inst_dir, name="default", pid=4444, port=9222)
+    rec.save(inst_dir / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 4444)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda *_a, **_k: {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint},
+    )
+
+    captured_ensure: list[Any] = []
+
+    class FakeServer:
+        def __init__(self, ensure_fn: Any, **_kw: Any) -> None:
+            self.ensure_fn = ensure_fn
+
+        def serve(self) -> int:
+            captured_ensure.append(self.ensure_fn)
+            self.ensure_fn()
+            self.ensure_fn()
+            return 0
+
+    from chrome_cdp import mcp_native
+
+    monkeypatch.setattr(mcp_native, "NativeMCPServer", FakeServer)
+    assert cli.main(["mcp", "--native", "--port", "9333"]) == 0
+    err = capsys.readouterr().err
+    assert err.count("warning: reusing existing instance") == 1

@@ -685,8 +685,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         port_bind, port_number = attach_host, attach_port
     else:
         port_bind, port_number = settings.bind, settings.port
-        if settings.port == 0 and current is not None and current.port > 0:
-            # An ephemeral launch recorded the port Chrome actually picked.
+        if (
+            current is not None
+            and current.port > 0
+            and (settings.port == 0 or (live and settings.explicit_port is None))
+        ):
+            # An ephemeral or running launch recorded the port Chrome actually picked.
             port_bind, port_number = current.bind, current.port
         if live or port_number == 0:
             port_ok = True

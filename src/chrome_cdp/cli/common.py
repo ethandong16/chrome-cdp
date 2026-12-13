@@ -375,7 +375,11 @@ def _norm_path(path_or_str: Path | str) -> str:
 def warn_if_mismatched(current: state.State, settings: RunSettings) -> None:
     """Warn on stderr when explicit flags differ from a reused running instance."""
     diffs: list[str] = []
-    if settings.explicit_port is not None and settings.explicit_port != current.port:
+    if (
+        settings.explicit_port is not None
+        and settings.explicit_port != 0
+        and settings.explicit_port != current.port
+    ):
         diffs.append(f"--port {settings.explicit_port} (running: {current.port})")
     if settings.explicit_bind is not None and settings.explicit_bind != current.bind:
         diffs.append(f"--bind {settings.explicit_bind} (running: {current.bind})")
@@ -546,7 +550,9 @@ def launch_and_record(
     return record, info
 
 
-def ensure_attached(settings: RunSettings) -> tuple[state.State, dict[str, str], bool]:
+def ensure_attached(
+    settings: RunSettings, *, warn_mismatch: bool = True
+) -> tuple[state.State, dict[str, str], bool]:
     """Attach to an already running external Chrome instead of launching one."""
     attach_url = settings.attach_url or ""
     warn_if_remote_attach(attach_url)
@@ -569,7 +575,8 @@ def ensure_attached(settings: RunSettings) -> tuple[state.State, dict[str, str],
                     f"instance {settings.name!r} is already managed by chrome-cdp; "
                     "stop it before attaching to an external browser"
                 )
-            warn_if_mismatched(current, settings)
+            if warn_mismatch:
+                warn_if_mismatched(current, settings)
             return current, current_info, True
         if current is not None:
             cleanup_dead_or_hung(current)
@@ -592,10 +599,12 @@ def ensure_attached(settings: RunSettings) -> tuple[state.State, dict[str, str],
         return record, info, False
 
 
-def ensure_detached(settings: RunSettings) -> tuple[state.State, dict[str, str], bool]:
+def ensure_detached(
+    settings: RunSettings, *, warn_mismatch: bool = True
+) -> tuple[state.State, dict[str, str], bool]:
     """Ensure the named instance is running; returns ``(state, info, reused)``."""
     if settings.attach_url:
-        return ensure_attached(settings)
+        return ensure_attached(settings, warn_mismatch=warn_mismatch)
     directory, state_path, log_path = state_paths(settings.name)
     with state.locked(directory) as acquired:
         if not acquired:
@@ -603,7 +612,8 @@ def ensure_detached(settings: RunSettings) -> tuple[state.State, dict[str, str],
         current = state.State.load(state_path)
         live, info = is_live(current)
         if live and current is not None and info is not None:
-            warn_if_mismatched(current, settings)
+            if warn_mismatch:
+                warn_if_mismatched(current, settings)
             return current, info, True
         if current is not None:
             cleanup_dead_or_hung(current)
@@ -713,6 +723,16 @@ def require_running(
     if live and current is not None:
         return current, directory
     if not auto_start:
+        if (
+            current is not None
+            and current.supervisor_pid is not None
+            and server.alive(current.supervisor_pid)
+            and server.owns_supervisor_process(current.supervisor_pid, current.name)
+        ):
+            raise server.ServerError(
+                f"instance {name!r} is restarting under supervisor "
+                f"(pid {current.supervisor_pid}); wait a moment and retry"
+            )
         suffix = f" {name}" if name != state.DEFAULT_INSTANCE else ""
         raise server.ServerError(
             f"instance {name!r} is not running; run `chrome-cdp start{suffix}`"

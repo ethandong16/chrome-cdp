@@ -546,7 +546,9 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         choices=("none", "domcontentloaded", "load", "networkidle"),
         default="load",
     )
-    open_p.add_argument("--timeout", type=float, default=30.0)
+    open_p.add_argument(
+        "--timeout", type=float, default=30.0, help="navigation timeout in seconds (default: 30)"
+    )
     open_p.add_argument("--snap", action="store_true", help="print compressed AX snapshot")
     open_p.add_argument("-i", "--interactive", action="store_true", help="interactive refs only")
     open_p.add_argument(
@@ -734,7 +736,9 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         help="wait until in-flight network requests settle",
     )
     wait_p.add_argument("--gone", action="store_true", help="wait until condition becomes false")
-    wait_p.add_argument("--timeout", type=float, default=15.0)
+    wait_p.add_argument(
+        "--timeout", type=float, default=15.0, help="timeout in seconds (default: 15)"
+    )
     wait_p.set_defaults(func=cmd_wait)
 
     eval_p = sub.add_parser("eval", help="evaluate JavaScript in the page")

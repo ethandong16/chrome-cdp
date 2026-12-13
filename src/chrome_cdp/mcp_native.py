@@ -1500,6 +1500,8 @@ class NativeMCPServer:
             if args.get("files") is not None and action not in ("click", "upload"):
                 return f"browser_act {action} does not support 'files'"
             if args.get("text") is not None and action != "scroll":
+                if action == "fill":
+                    return "browser_act fill does not support 'text' (use 'value')"
                 return f"browser_act {action} does not support 'text'"
             if action in ("click", "dblclick", "rightclick", "hover"):
                 if not self._has_target(args):

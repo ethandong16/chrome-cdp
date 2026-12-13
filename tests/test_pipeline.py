@@ -262,3 +262,14 @@ def test_pipeline_runs_with_mock_rules_and_reports_stats() -> None:
         "failed": 0,
         "passthrough": 0,
     }
+
+
+def test_pipeline_reports_real_action_name_on_step_validation_error() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [{"fill": {"selector": "#q", "text": "hello"}}],
+    )
+    assert report["ok"] is False
+    assert report["steps"][0]["action"] == "fill"
+    assert "unknown option(s)" in report["steps"][0]["error"]

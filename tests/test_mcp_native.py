@@ -1239,3 +1239,20 @@ def test_mcp_tabs_new_waits_for_non_blank_navigation(
     out = srv._handle_tabs({"action": "new", "url": "https://loaded.test"})
     assert waited == ["TABWAIT1"]
     assert "https://loaded.test/" in out["content"][0]["text"]
+
+
+def test_mcp_act_fill_with_text_hints_value(tmp_path: Path) -> None:
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_act",
+                "arguments": {"action": "fill", "ref": "e1", "text": "hello"},
+            },
+        }
+    )
+    assert reply is not None
+    assert "use 'value'" in reply["error"]["message"]

@@ -368,6 +368,10 @@ def run_pipeline(
     with mock_ctx as mock_stats:
         for idx, raw_step in enumerate(steps):
             action = "?"
+            if isinstance(raw_step, dict):
+                action_keys = [k for k in raw_step if k != "save"]
+                if len(action_keys) == 1:
+                    action = str(action_keys[0])
             try:
                 action, payload, save_key = _parse_step(raw_step, idx)
                 summary, out_val, dialog = _exec_action(
