@@ -241,6 +241,8 @@ def cmd_net(args: argparse.Namespace) -> int:
             entries = page.net_logs(
                 wait_ms=int(args.wait_ms),
                 failed_only=bool(args.failed),
+                types=args.types,
+                match=args.match,
             )
         limit = max(0, int(args.limit))
         if limit:
@@ -576,6 +578,13 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     net_p = sub.add_parser("net", help="show resource timings and fetch/XHR requests")
     _add_target_flags(net_p)
     net_p.add_argument("--failed", action="store_true", help="only failed requests (status >= 400)")
+    net_p.add_argument(
+        "--type",
+        action="append",
+        dest="types",
+        help="filter by resource type (comma-separated or repeatable, e.g. fetch,xhr)",
+    )
+    net_p.add_argument("--match", metavar="REGEX", help="filter requests by URL regular expression")
     net_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
     net_p.add_argument("--wait-ms", type=int, default=500, help="collect live events for this long")
     net_p.add_argument("--json", action="store_true")

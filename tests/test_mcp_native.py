@@ -55,8 +55,15 @@ class _FakePage:
             for index in range(60)
         ]
 
-    def net_logs(self, wait_ms: int = 500, *, failed_only: bool = False) -> list[dict[str, Any]]:
-        self.calls.append(("net", wait_ms, failed_only))
+    def net_logs(
+        self,
+        wait_ms: int = 500,
+        *,
+        failed_only: bool = False,
+        types: Any = None,
+        match: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self.calls.append(("net", wait_ms, failed_only, types, match))
         return [
             {
                 "method": "GET",
@@ -1065,3 +1072,26 @@ def test_type_error_inside_tool_execution_does_not_crash_serve(
     reply = json.loads(stdout.getvalue().strip())
     assert reply["result"]["isError"] is True
     assert "unexpected internal type error" in reply["result"]["content"][0]["text"]
+
+
+def test_mcp_net_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_net",
+                "arguments": {"type": "fetch,xhr", "match": "/upload/"},
+            },
+        }
+    )
+    assert reply is not None and "result" in reply
+    net_call = next(c for c in fake.calls if c[0] == "net")
+    assert net_call[3] == "fetch,xhr" and net_call[4] == "/upload/"

@@ -686,6 +686,14 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Only failed requests (status >= 400 or network error)",
                 },
+                "type": {
+                    "type": "string",
+                    "description": "Filter by comma-separated resource types (e.g. fetch,xhr)",
+                },
+                "match": {
+                    "type": "string",
+                    "description": "Filter requests by URL regular expression",
+                },
                 "limit": {
                     "type": "integer",
                     "description": "Return the last N entries (default 50)",
@@ -1258,11 +1266,16 @@ class NativeMCPServer:
             return _diagnostic_result(entries, args)
 
         if name == "browser_net":
+            net_kwargs: dict[str, Any] = {
+                "wait_ms": int(args.get("wait_ms", 500)),
+                "failed_only": bool(args.get("failed", False)),
+            }
+            if args.get("type") is not None:
+                net_kwargs["types"] = str(args["type"])
+            if args.get("match") is not None:
+                net_kwargs["match"] = str(args["match"])
             with self._connect(args) as page:
-                entries = page.net_logs(
-                    wait_ms=int(args.get("wait_ms", 500)),
-                    failed_only=bool(args.get("failed", False)),
-                )
+                entries = page.net_logs(**net_kwargs)
             return _diagnostic_result(entries, args)
 
         if name == "browser_text":

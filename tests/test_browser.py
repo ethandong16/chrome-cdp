@@ -1720,3 +1720,70 @@ def test_hit_test_validation_pointer_ids_selector_query_and_shot_options(
     shot_params = next(p for m, p in client.calls if m == "Page.captureScreenshot")
     assert shot_params["quality"] == 85
     assert shot_params["clip"]["height"] == 2400.0
+
+
+def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            return {
+                "result": {
+                    "value": {
+                        "href": "https://app.test/",
+                        "resources": [
+                            {
+                                "name": "https://app.test/app.js",
+                                "type": "script",
+                                "duration": 10.0,
+                            },
+                            {
+                                "name": "https://app.test/logo.png",
+                                "type": "img",
+                                "duration": 5.0,
+                            },
+                            {
+                                "name": "https://app.test/api/legacy",
+                                "type": "xmlhttprequest",
+                                "duration": 22.0,
+                            },
+                        ],
+                        "requests": [
+                            {
+                                "method": "POST",
+                                "url": "/api/upload",
+                                "status": 201,
+                                "duration": 30.0,
+                                "failed": False,
+                                "type": "fetch",
+                            },
+                            {
+                                "method": "PUT",
+                                "url": "/api/upload/1",
+                                "status": 500,
+                                "duration": 40.0,
+                                "failed": True,
+                                "type": "xhr",
+                            },
+                        ],
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    api_only = page.net_logs(wait_ms=0, types="fetch,xhr")
+    assert [entry["url"] for entry in api_only] == [
+        "https://app.test/api/legacy",
+        "https://app.test/api/upload",
+        "https://app.test/api/upload/1",
+    ]
+
+    imgs = page.net_logs(wait_ms=0, types=["image"])
+    assert [entry["url"] for entry in imgs] == ["https://app.test/logo.png"]
+
+    matched = page.net_logs(wait_ms=0, types="fetch,xhr", match=r"/api/upload/\d+$")
+    assert [entry["url"] for entry in matched] == ["https://app.test/api/upload/1"]
+
+    with pytest.raises(browser.BrowserError, match="invalid --match regex"):
+        page.net_logs(wait_ms=0, match="[unclosed")

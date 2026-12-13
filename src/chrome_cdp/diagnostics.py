@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 # Console levels reported by the Log domain that differ from Runtime.consoleAPICalled.
 CONSOLE_LEVEL_ALIASES = {"warning": "warn", "verbose": "debug"}
+
+# Map PerformanceResourceTiming initiatorType names onto CDP resource types.
+NET_TYPE_ALIASES = {"xmlhttprequest": "xhr", "img": "image"}
 
 NET_LOG_JS = r"""(() => ({
   href: String(location.href || ''),
@@ -205,6 +209,26 @@ def collect_console_logs(
     return merged
 
 
+def canonical_net_type(value: Any) -> str:
+    """Normalize a resource/network type name for case-insensitive filtering."""
+    raw = str(value or "").strip().lower()
+    return NET_TYPE_ALIASES.get(raw, raw)
+
+
+def normalize_net_types(raw: Sequence[str] | str | None) -> set[str]:
+    """Parse comma-separated or repeated resource type filters."""
+    if raw is None:
+        return set()
+    items = [raw] if isinstance(raw, str) else list(raw)
+    result: set[str] = set()
+    for item in items:
+        for token in str(item).split(","):
+            normalized = canonical_net_type(token)
+            if normalized:
+                result.add(normalized)
+    return result
+
+
 def collect_net_logs(
     client: Any,
     enable_fn: Callable[[str], None],
@@ -212,8 +236,15 @@ def collect_net_logs(
     *,
     wait_ms: int = 500,
     failed_only: bool = False,
+    types: Sequence[str] | str | None = None,
+    match: str | None = None,
 ) -> list[dict[str, Any]]:
     """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
+    allowed_types = normalize_net_types(types)
+    try:
+        match_re = re.compile(match) if match is not None else None
+    except re.error as exc:
+        raise ValueError(f"invalid --match regex {match!r}: {exc}") from exc
     live: dict[str, dict[str, Any]] = {}
     live_order: list[str] = []
 
@@ -351,4 +382,10 @@ def collect_net_logs(
     results = [merged[url] for url in url_order]
     if failed_only:
         results = [entry for entry in results if entry["failed"]]
+    if allowed_types:
+        results = [
+            entry for entry in results if canonical_net_type(entry.get("type")) in allowed_types
+        ]
+    if match_re is not None:
+        results = [entry for entry in results if match_re.search(str(entry.get("url") or ""))]
     return results

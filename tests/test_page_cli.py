@@ -639,3 +639,16 @@ def test_cmd_shot_and_eval_formats(
     monkeypatch.setattr(fake_page, "eval_js", lambda *_a, **_k: {"k": 1})
     assert page.cmd_eval(_parse(["eval", "({k: 1})"])) == 0
     assert json.loads(capsys.readouterr().out) == {"k": 1}
+
+
+def test_cmd_net_forwards_type_and_match_filters(fake_page: _FakePage) -> None:
+    assert (
+        page.cmd_net(
+            _parse(["net", "--type", "fetch,xhr", "--type", "document", "--match", "/api/"])
+        )
+        == 0
+    )
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "net_logs"
+    assert kwargs["types"] == ["fetch,xhr", "document"]
+    assert kwargs["match"] == "/api/"

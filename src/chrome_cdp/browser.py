@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1499,15 +1499,27 @@ class BrowserPage:
             wait_ms=wait_ms,
         )
 
-    def net_logs(self, wait_ms: int = 500, *, failed_only: bool = False) -> list[dict[str, Any]]:
+    def net_logs(
+        self,
+        wait_ms: int = 500,
+        *,
+        failed_only: bool = False,
+        types: Sequence[str] | str | None = None,
+        match: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
-        return diagnostics.collect_net_logs(
-            self.client,
-            self.enable,
-            self.eval_js,
-            wait_ms=wait_ms,
-            failed_only=failed_only,
-        )
+        try:
+            return diagnostics.collect_net_logs(
+                self.client,
+                self.enable,
+                self.eval_js,
+                wait_ms=wait_ms,
+                failed_only=failed_only,
+                types=types,
+                match=match,
+            )
+        except ValueError as exc:
+            raise BrowserError(str(exc)) from exc
 
     def _ensure_input_cleared(self, backend_id: int) -> None:
         try:
