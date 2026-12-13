@@ -102,6 +102,7 @@ class _FakePage:
         return "# Example\nHello"
 
     def wait(self, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("wait", kwargs))
         return browser.ActionResult(summary="wait condition satisfied")
 
     def shot(self, path: Path | None = None, **kwargs: Any) -> browser.ShotResult:
@@ -1119,3 +1120,46 @@ def test_mcp_open_forwards_selector_and_max_depth(
     assert "opened https://example.com" in reply["result"]["content"][0]["text"]
     open_call = next(c for c in fake.calls if c[0] == "open")
     assert open_call[2]["selector"] == "main" and open_call[2]["max_depth"] == 3
+
+
+def test_mcp_wait_network_idle_and_scroll_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+
+    def call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": arguments},
+            }
+        )
+        assert reply is not None
+        return reply
+
+    bad_cases: list[tuple[str, dict[str, Any]]] = [
+        ("browser_act", {"action": "click", "ref": "e1", "text": "Hello"}),
+        ("browser_act", {"action": "scroll", "direction": "down", "text": "Hello"}),
+        ("browser_act", {"action": "scroll", "direction": "into-view", "ref": "e1", "text": "Hi"}),
+    ]
+    for tool_name, arguments in bad_cases:
+        reply = call(tool_name, arguments)
+        assert reply["error"]["code"] == -32602
+
+    r_scroll = call(
+        "browser_act",
+        {"action": "scroll", "direction": "into-view", "text": "Social preview"},
+    )
+    assert "scrolled into-view" in r_scroll["result"]["content"][0]["text"]
+    scroll_call = next(c for c in fake.calls if c[0] == "scroll")
+    assert scroll_call[3]["text"] == "Social preview"
+
+    r_wait = call("browser_wait", {"network_idle": True, "timeout": 5})
+    assert "result" in r_wait
+    wait_call = next(c for c in fake.calls if c[0] == "wait")
+    assert wait_call[1]["network_idle"] is True

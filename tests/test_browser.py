@@ -1821,3 +1821,46 @@ def test_open_forwards_selector_and_max_depth_to_snap(
     assert "opened https://x.test/" in ores.summary
     assert snap_calls[-1]["selector"] == "#main"
     assert snap_calls[-1]["max_depth"] == 3
+
+
+def test_wait_network_idle_and_scroll_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(browser, "_NETWORK_IDLE_WINDOW", 0.05)
+    inflight_count = {"n": 2}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "__chrome_cdp_inflight" in expr:
+                val = inflight_count["n"]
+                inflight_count["n"] = max(0, val - 1)
+                return {"result": {"value": val}}
+            if "Social preview" in expr:
+                return {"result": {"value": {"ok": True, "tag": "h2", "text": "Social preview"}}}
+            if "Missing text" in expr:
+                return {"result": {"value": {"ok": False, "reason": "not-found"}}}
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    wres = page.wait(network_idle=True, timeout=2.0)
+    assert wres.summary == "network idle"
+    assert not client._listeners.get("*")
+
+    with pytest.raises(browser.BrowserError, match="--gone cannot be used"):
+        page.wait(network_idle=True, gone=True, timeout=0.5)
+
+    sres = page.scroll(direction="into-view", text="Social preview", diff=False)
+    assert sres.summary == "scrolled text 'Social preview' into view"
+
+    with pytest.raises(browser.BrowserError, match="no visible element found"):
+        page.scroll(direction="into-view", text="Missing text", diff=False)
+    with pytest.raises(browser.BrowserError, match="only supported with direction 'into-view'"):
+        page.scroll(direction="down", text="Social preview", diff=False)
+    with pytest.raises(browser.BrowserError, match="cannot be combined"):
+        page.scroll(direction="into-view", ref="e1", text="Social preview", diff=False)

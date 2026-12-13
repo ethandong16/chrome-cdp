@@ -85,8 +85,8 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "press": frozenset({"key", "diff", "on_dialog", "dialog_prompt"}),
     "select": frozenset({"ref", "selector", "value", "label", "index", "diff"}),
-    "scroll": frozenset({"direction", "amount", "ref", "selector", "xy", "diff"}),
-    "wait": frozenset({"text", "selector", "url", "js", "ms", "gone", "timeout"}),
+    "scroll": frozenset({"direction", "amount", "ref", "selector", "text", "xy", "diff"}),
+    "wait": frozenset({"text", "selector", "url", "js", "ms", "network_idle", "gone", "timeout"}),
     "eval": frozenset({"expr", "expression", "await"}),
     "text": frozenset({"selector", "markdown"}),
     "shot": frozenset({"path", "full_page", "format", "quality", "som", "selector"}),
@@ -253,6 +253,7 @@ def _exec_action(
             amount=int(opts.get("amount", 500)),
             ref=opts.get("ref"),
             selector=opts.get("selector"),
+            text=opts.get("text"),
             xy=_xy_from_spec(opts.get("xy")),
             diff=bool(opts.get("diff", False)),
         )
@@ -267,6 +268,7 @@ def _exec_action(
             url=opts.get("url"),
             js=opts.get("js"),
             ms=int(raw_ms) if raw_ms is not None else None,
+            network_idle=bool(opts.get("network_idle", False)),
             gone=bool(opts.get("gone", False)),
             timeout=float(opts.get("timeout", 15.0)),
         )

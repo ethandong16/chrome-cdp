@@ -51,6 +51,13 @@
       trim(netLog);
     } catch (_) {}
   };
+  window.__chrome_cdp_inflight = window.__chrome_cdp_inflight || 0;
+  const incInflight = () => {
+    window.__chrome_cdp_inflight = (window.__chrome_cdp_inflight || 0) + 1;
+  };
+  const decInflight = () => {
+    window.__chrome_cdp_inflight = Math.max(0, (window.__chrome_cdp_inflight || 0) - 1);
+  };
   if (typeof window.fetch === 'function') {
     const originalFetch = window.fetch;
     window.fetch = function (input, init) {
@@ -62,7 +69,11 @@
         const requested = (init && init.method) || (input && input.method);
         if (requested) method = String(requested).toUpperCase();
       } catch (_) {}
+      let settled = false;
       const finish = (status, ok, failed) => {
+        if (settled) return;
+        settled = true;
+        decInflight();
         recordNet({
           method: method,
           url: url,
@@ -74,7 +85,15 @@
           timestamp: Date.now(),
         });
       };
-      return originalFetch.apply(this, arguments).then(
+      incInflight();
+      let promise;
+      try {
+        promise = originalFetch.apply(this, arguments);
+      } catch (error) {
+        finish(0, false, true);
+        throw error;
+      }
+      return promise.then(
         (response) => {
           finish(response.status, response.ok, !response.ok);
           return response;
@@ -99,19 +118,36 @@
     XMLHttpRequest.prototype.send = function () {
       const request = this.__chrome_cdp_request || { method: 'GET', url: '' };
       const started = performance.now();
-      this.addEventListener('loadend', () => {
-        recordNet({
-          method: request.method,
-          url: request.url,
-          status: this.status,
-          ok: this.status >= 200 && this.status < 400,
-          duration: performance.now() - started,
-          failed: this.status === 0 || this.status >= 400,
-          type: 'xhr',
-          timestamp: Date.now(),
-        });
-      });
-      return originalSend.apply(this, arguments);
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        decInflight();
+      };
+      incInflight();
+      this.addEventListener(
+        'loadend',
+        () => {
+          settle();
+          recordNet({
+            method: request.method,
+            url: request.url,
+            status: this.status,
+            ok: this.status >= 200 && this.status < 400,
+            duration: performance.now() - started,
+            failed: this.status === 0 || this.status >= 400,
+            type: 'xhr',
+            timestamp: Date.now(),
+          });
+        },
+        { once: true }
+      );
+      try {
+        return originalSend.apply(this, arguments);
+      } catch (error) {
+        settle();
+        throw error;
+      }
     };
   }
 })();

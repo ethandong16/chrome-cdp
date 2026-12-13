@@ -339,6 +339,7 @@ def cmd_scroll(args: argparse.Namespace) -> int:
                 amount=int(args.amount),
                 ref=args.ref,
                 selector=args.selector,
+                text=args.text,
                 xy=xy,
                 diff=bool(args.diff),
                 stats=bool(args.stats),
@@ -358,6 +359,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 url=args.url,
                 js=args.js,
                 ms=args.ms,
+                network_idle=bool(args.network_idle),
                 gone=bool(args.gone),
                 timeout=float(args.timeout),
             )
@@ -655,19 +657,31 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     scr_p.add_argument("amount", nargs="?", type=int, default=500)
     scr_p.add_argument("--ref")
     scr_p.add_argument("--selector")
+    scr_p.add_argument(
+        "--text",
+        help="scroll first visible element containing TEXT into view (with into-view)",
+    )
     scr_p.add_argument("--xy")
     scr_p.add_argument("--diff", action="store_true")
     scr_p.add_argument("--stats", action="store_true")
     scr_p.add_argument("--json", action="store_true")
     scr_p.set_defaults(func=cmd_scroll)
 
-    wait_p = sub.add_parser("wait", help="wait for text, selector, URL regex, JS predicate, or ms")
+    wait_p = sub.add_parser(
+        "wait",
+        help="wait for text, selector, URL regex, JS predicate, network idle, or ms",
+    )
     _add_target_flags(wait_p)
     wait_p.add_argument("--text")
     wait_p.add_argument("--selector")
     wait_p.add_argument("--url", help="URL regular expression")
     wait_p.add_argument("--js", help="JavaScript predicate expression")
     wait_p.add_argument("--ms", type=int, help="fixed delay in milliseconds")
+    wait_p.add_argument(
+        "--network-idle",
+        action="store_true",
+        help="wait until in-flight network requests settle",
+    )
     wait_p.add_argument("--gone", action="store_true", help="wait until condition becomes false")
     wait_p.add_argument("--timeout", type=float, default=15.0)
     wait_p.set_defaults(func=cmd_wait)

@@ -687,3 +687,29 @@ def test_cmd_open_forwards_selector_and_max_depth(fake_page: _FakePage) -> None:
     assert report["ok"] is True
     assert fake_page.calls[-1][2]["selector"] == "main"
     assert fake_page.calls[-1][2]["max_depth"] == 2
+
+
+def test_cmd_wait_network_idle_and_scroll_text(fake_page: _FakePage) -> None:
+    assert page.cmd_scroll(_parse(["scroll", "into-view", "--text", "Social preview"])) == 0
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "scroll"
+    assert kwargs["direction"] == "into-view"
+    assert kwargs["text"] == "Social preview"
+
+    assert page.cmd_wait(_parse(["wait", "--network-idle", "--timeout", "7"])) == 0
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "wait"
+    assert kwargs["network_idle"] is True
+    assert kwargs["timeout"] == 7.0
+
+    report = pipeline.run_pipeline(
+        cast(browser.BrowserPage, fake_page),
+        [
+            {"wait": {"network_idle": True, "timeout": 5}},
+            {"scroll": {"direction": "into-view", "text": "Settings"}},
+        ],
+    )
+    assert report["ok"] is True
+    by_name = {call[0]: call for call in fake_page.calls[-2:]}
+    assert by_name["wait"][2]["network_idle"] is True
+    assert by_name["scroll"][2]["text"] == "Settings"

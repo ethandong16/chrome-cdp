@@ -319,6 +319,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "amount": {"type": "integer"},
                         "ref": {"type": "string"},
                         "selector": {"type": "string"},
+                        "text": {"type": "string"},
                         "xy": _STEP_XY_SCHEMA,
                         "diff": {"type": "boolean"},
                     }
@@ -335,6 +336,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "url": {"type": "string"},
                         "js": {"type": "string"},
                         "ms": {"type": "integer"},
+                        "network_idle": {"type": "boolean"},
                         "gone": {"type": "boolean"},
                         "timeout": {"type": "number"},
                     }
@@ -502,6 +504,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "description": "Scroll direction (default down)",
                 },
                 "amount": {"type": "integer", "description": "Scroll delta in px (default 500)"},
+                "text": {
+                    "type": "string",
+                    "description": "Visible text target for scroll direction='into-view'",
+                },
                 "append": {
                     "type": "boolean",
                     "description": "Append without clearing for fill (uses focus if no target)",
@@ -563,7 +569,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_wait",
         "description": (
-            "Wait for visible text, a CSS selector, URL regex, JS predicate, or delay in ms."
+            "Wait for visible text, a CSS selector, URL regex, JS predicate, network idle, or ms."
         ),
         "inputSchema": {
             "type": "object",
@@ -573,6 +579,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "url": {"type": "string", "description": "URL regular expression"},
                 "js": {"type": "string", "description": "JavaScript predicate"},
                 "ms": {"type": "integer", "description": "Fixed delay in milliseconds"},
+                "network_idle": {
+                    "type": "boolean",
+                    "description": "Wait until in-flight network requests settle",
+                },
                 "gone": {"type": "boolean", "description": "Wait until condition becomes false"},
                 "timeout": {"type": "number", "description": "Timeout in seconds (default 15)"},
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
@@ -1023,15 +1033,18 @@ class NativeMCPServer:
                 stats=stats,
             )
         if action == "scroll":
-            return page.scroll(
-                direction=str(args.get("direction", "down")),
-                amount=int(args.get("amount", 500)),
-                ref=ref,
-                selector=selector,
-                xy=xy,
-                diff=bool(args.get("diff", False)),
-                stats=stats,
-            )
+            scroll_kwargs: dict[str, Any] = {
+                "direction": str(args.get("direction", "down")),
+                "amount": int(args.get("amount", 500)),
+                "ref": ref,
+                "selector": selector,
+                "xy": xy,
+                "diff": bool(args.get("diff", False)),
+                "stats": stats,
+            }
+            if args.get("text") is not None:
+                scroll_kwargs["text"] = str(args["text"])
+            return page.scroll(**scroll_kwargs)
         raise browser.BrowserError(f"unknown browser_act action: {action!r}")
 
     def _handle_tabs(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1311,16 +1324,19 @@ class NativeMCPServer:
             return _text_result(json.dumps(val, ensure_ascii=False, indent=2))
 
         if name == "browser_wait":
+            wait_kwargs: dict[str, Any] = {
+                "text": str(args["text"]) if args.get("text") is not None else None,
+                "selector": str(args["selector"]) if args.get("selector") is not None else None,
+                "url": str(args["url"]) if args.get("url") is not None else None,
+                "js": str(args["js"]) if args.get("js") is not None else None,
+                "ms": int(args["ms"]) if args.get("ms") is not None else None,
+                "gone": bool(args.get("gone", False)),
+                "timeout": float(args.get("timeout", 15.0)),
+            }
+            if args.get("network_idle"):
+                wait_kwargs["network_idle"] = True
             with self._connect(args) as page:
-                res = page.wait(
-                    text=str(args["text"]) if args.get("text") is not None else None,
-                    selector=str(args["selector"]) if args.get("selector") is not None else None,
-                    url=str(args["url"]) if args.get("url") is not None else None,
-                    js=str(args["js"]) if args.get("js") is not None else None,
-                    ms=int(args["ms"]) if args.get("ms") is not None else None,
-                    gone=bool(args.get("gone", False)),
-                    timeout=float(args.get("timeout", 15.0)),
-                )
+                res = page.wait(**wait_kwargs)
             return _text_result(res.summary)
 
         if name == "browser_shot":
@@ -1417,6 +1433,8 @@ class NativeMCPServer:
             if not isinstance(raw_action, str) or not raw_action.strip():
                 return "browser_act requires 'action'"
             action = raw_action.strip()
+            if args.get("text") is not None and action != "scroll":
+                return f"browser_act {action} does not support 'text'"
             if action in ("click", "dblclick", "rightclick", "hover"):
                 if not self._has_target(args):
                     return f"browser_act {action} requires a target (ref, selector, or xy)"
@@ -1446,6 +1464,11 @@ class NativeMCPServer:
                     "into-view",
                 ):
                     return f"unknown browser_act scroll direction: {direction!r}"
+                if args.get("text") is not None:
+                    if direction != "into-view":
+                        return "browser_act scroll 'text' requires direction='into-view'"
+                    if self._has_target(args):
+                        return "browser_act scroll cannot combine 'text' with ref, selector, or xy"
             else:
                 return f"unknown browser_act action: {action!r}"
         elif name == "browser_tabs":

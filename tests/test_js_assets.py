@@ -779,3 +779,140 @@ def test_hit_test_detects_off_viewport_occluded_and_ok_targets() -> None:
     assert res["occRes"]["kind"] == "occluded" and "div#modal.overlay" in res["occRes"]["occluder"]
     assert res["offRes"]["kind"] == "off-viewport"
     assert res["zeroRes"]["kind"] == "zero-size"
+
+
+@requires_node
+def test_page_hooks_tracks_inflight_fetch_and_xhr_without_duplicate_xhr_logs() -> None:
+    script = "\n".join(
+        [
+            "globalThis.location = { href: 'https://hooks.local/' };",
+            "globalThis.performance = { now: () => 25 };",
+            "globalThis.console = { log: () => {}, info: () => {}, warn: () => {}, "
+            "error: () => {}, debug: () => {} };",
+            "let resolveFetch;",
+            "globalThis.window = {",
+            "  addEventListener: () => {},",
+            "  fetch: () => new Promise((res) => { resolveFetch = res; }),",
+            "};",
+            "class FakeXHR {",
+            "  constructor() { this._ls = []; this.status = 200; }",
+            "  open() {}",
+            "  send() {}",
+            "  addEventListener(ev, cb, opts) {",
+            "    this._ls.push({ev, cb, once: !!(opts && opts.once)});",
+            "  }",
+            "  finish(status) {",
+            "    this.status = status;",
+            "    const list = this._ls.slice();",
+            "    this._ls = list.filter((item) => !item.once);",
+            "    for (const item of list) item.cb();",
+            "  }",
+            "}",
+            "globalThis.XMLHttpRequest = FakeXHR;",
+            f"eval({json.dumps(_asset('page_hooks.js'))});",
+            "(async () => {",
+            "  const p = window.fetch('https://hooks.local/slow');",
+            "  const duringFetch = window.__chrome_cdp_inflight;",
+            "  const xhr = new XMLHttpRequest();",
+            "  xhr.open('POST', 'https://hooks.local/xhr');",
+            "  xhr.send();",
+            "  const duringBoth = window.__chrome_cdp_inflight;",
+            "  xhr.finish(204);",
+            "  const afterXhr = window.__chrome_cdp_inflight;",
+            "  xhr.open('PUT', 'https://hooks.local/xhr2');",
+            "  xhr.send();",
+            "  xhr.finish(200);",
+            "  resolveFetch({ status: 200, ok: true });",
+            "  await p;",
+            "  const afterAll = window.__chrome_cdp_inflight;",
+            "  process.stdout.write(JSON.stringify({",
+            "    duringFetch, duringBoth, afterXhr, afterAll,",
+            "    netCount: window.__chrome_cdp_net.length,",
+            "  }));",
+            "})();",
+        ]
+    )
+    res = _run_node(script)
+    assert res["duringFetch"] == 1
+    assert res["duringBoth"] == 2
+    assert res["afterXhr"] == 1
+    assert res["afterAll"] == 0
+    assert res["netCount"] == 3
+
+
+@requires_node
+def test_scroll_text_prefers_deepest_visible_match_and_pierces_shadow_and_iframe() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const scrolled = [];",
+            (
+                "FakeElement.prototype.scrollIntoView = function(opts) {"
+                " scrolled.push({id: this.id, opts}); };"
+            ),
+            "const doc = new FakeDocument();",
+            (
+                "const sec = doc.createElement('section', "
+                "{id: 'sec', rect: {left:0, top:0, width:400, height:300}});"
+            ),
+            (
+                "const h2 = doc.createElement('h2', "
+                "{id: 'heading', rect: {left:0, top:50, width:200, height:30}});"
+            ),
+            "h2.appendChild(new FakeText('Social preview'));",
+            (
+                "const hidden = doc.createElement('div', "
+                "{id: 'hidden', style: {display: 'none'}, "
+                "rect: {left:0, top:0, width:100, height:20}});"
+            ),
+            "hidden.appendChild(new FakeText('Social preview'));",
+            "sec.appendChild(h2); sec.appendChild(hidden); doc.body.appendChild(sec);",
+            (
+                "const host = doc.createElement('div', "
+                "{id: 'host', rect: {left:0, top:200, width:200, height:40}});"
+            ),
+            "const sr = new FakeShadowRoot(host);",
+            "host.shadowRoot = sr;",
+            (
+                "const sEl = doc.createElement('span', "
+                "{id: 'shadow-item', rect: {left:0, top:200, width:100, height:20}});"
+            ),
+            "sEl.appendChild(new FakeText('Shadow Target'));",
+            "sr.appendChild(sEl);",
+            (
+                "Object.defineProperty(sr, 'children', "
+                "{ get() { return this.childNodes.filter((n) => n.nodeType === 1); } });"
+            ),
+            "doc.body.appendChild(host);",
+            "const childDoc = new FakeDocument();",
+            (
+                "const inFrame = childDoc.createElement('p', "
+                "{id: 'frame-text', rect: {left:0, top:0, width:120, height:20}});"
+            ),
+            "inFrame.appendChild(new FakeText('Inside Frame Text'));",
+            "childDoc.body.appendChild(inFrame);",
+            (
+                "const iframe = doc.createElement('iframe', "
+                "{id: 'child-frame', rect: {left:0, top:400, width:300, height:150}});"
+            ),
+            "iframe.contentDocument = childDoc;",
+            "iframe.contentWindow = { getComputedStyle: getStyle };",
+            "doc.body.appendChild(iframe);",
+            "setupGlobals(doc, 1280, 800);",
+            f"const fn = eval({json.dumps(_asset('scroll_text.js'))});",
+            "const r1 = fn('Social preview');",
+            "const r2 = fn('shadow target');",
+            "const r3 = fn('Inside Frame');",
+            "const r4 = fn('Does Not Exist');",
+            "const r5 = fn('   ');",
+            "console.log(JSON.stringify({r1, r2, r3, r4, r5, scrolled}));",
+        ]
+    )
+    res = _run_node(script)
+    assert res["r1"] == {"ok": True, "tag": "h2", "text": "Social preview"}
+    assert res["r2"] == {"ok": True, "tag": "span", "text": "Shadow Target"}
+    assert res["r3"] == {"ok": True, "tag": "p", "text": "Inside Frame Text"}
+    assert res["r4"] == {"ok": False, "reason": "not-found"}
+    assert res["r5"] == {"ok": False, "reason": "empty"}
+    ids = [item["id"] for item in res["scrolled"]]
+    assert ids == ["heading", "shadow-item", "child-frame", "frame-text"]

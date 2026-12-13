@@ -17,6 +17,7 @@ from typing import Any
 from . import auth, cdp, contexts, diagnostics, input_events, mock, server, snapshot, state, targets
 
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
+_NETWORK_IDLE_WINDOW = 0.5
 _BUTTON_MASKS = input_events.BUTTON_MASKS
 _CONSOLE_LEVEL_ALIASES = diagnostics.CONSOLE_LEVEL_ALIASES
 _PAGE_HOOKS_JS = snapshot.PAGE_HOOKS_JS
@@ -1826,6 +1827,7 @@ class BrowserPage:
         *,
         ref: str | None = None,
         selector: str | None = None,
+        text: str | None = None,
         xy: tuple[float, float] | None = None,
         diff: bool = False,
         stats: bool = False,
@@ -1834,6 +1836,25 @@ class BrowserPage:
         self.enable("Page")
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
+        if text is not None:
+            if ref is not None or selector is not None or xy is not None:
+                raise BrowserError("scroll --text cannot be combined with ref, selector, or xy")
+            if direction.lower() != "into-view":
+                raise BrowserError("scroll --text is only supported with direction 'into-view'")
+            self.enable("Runtime")
+            outcome = self.eval_js(
+                f"({snapshot.SCROLL_TEXT_JS})({json.dumps(text)})",
+                await_promise=False,
+            )
+            if not isinstance(outcome, dict) or not outcome.get("ok"):
+                raise BrowserError(f"no visible element found containing text: {text!r}")
+            return self._after_action(
+                f"scrolled text {text!r} into view",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                stats=stats,
+            )
         if (ref or selector) and direction == "into-view":
             _, _, backend_id, label = self._resolve_target_point(ref=ref, selector=selector)
             if backend_id is not None:
@@ -1890,64 +1911,128 @@ class BrowserPage:
         url: str | None = None,
         js: str | None = None,
         ms: int | None = None,
+        network_idle: bool = False,
         gone: bool = False,
         timeout: float = 15.0,
     ) -> ActionResult:
-        """Wait for visible text, CSS selector, URL regex, JS predicate, or fixed ms."""
-        if ms is not None and text is None and selector is None and url is None and js is None:
+        """Wait for visible text, selector, URL regex, JS predicate, network idle, or ms."""
+        has_predicate = any(item is not None for item in (text, selector, url, js))
+        if ms is not None and not has_predicate and not network_idle:
             self._pause_or_poll(ms / 1000.0)
             return ActionResult(summary=f"waited {ms}ms")
 
-        if text is None and selector is None and url is None and js is None:
-            raise BrowserError("wait requires --text, --selector, --url, --js, or --ms")
+        if not has_predicate and not network_idle:
+            raise BrowserError(
+                "wait requires --text, --selector, --url, --js, --network-idle, or --ms"
+            )
+        if gone and network_idle and not has_predicate:
+            raise BrowserError("--gone cannot be used with --network-idle alone")
 
         try:
             url_re = re.compile(url) if url is not None else None
         except re.error as exc:
             raise BrowserError(f"invalid --url regex {url!r}: {exc}") from exc
 
-        deadline = time.monotonic() + max(0.1, timeout)
-        while True:
-            matched = True
-            if text is not None:
-                found_text = bool(
-                    self.eval_js(
-                        "((t) => {"
-                        "  function hasText(doc, d) {"
-                        "    if (!doc || d > 4) return false;"
-                        "    if (doc.body && (doc.body.innerText || '').includes(t)) return true;"
-                        "    for (const f of doc.querySelectorAll('iframe')) {"
-                        "      try { if (hasText(f.contentDocument, d + 1)) return true; } "
-                        "catch (_) {}"
-                        "    }"
-                        "    return false;"
-                        "  }"
-                        f"  return hasText(document, 0); }})({json.dumps(text)})",
-                        await_promise=False,
-                    )
-                )
-                matched = matched and (not found_text if gone else found_text)
-            if matched and selector is not None:
-                found_sel = bool(
-                    self.eval_js(
-                        _shadow_query_js(selector, "return Boolean(el);"),
-                        await_promise=False,
-                    )
-                )
-                matched = matched and (not found_sel if gone else found_sel)
-            if matched and url_re is not None:
-                cur_url, _ = self.page_info()
-                found_url = bool(url_re.search(cur_url))
-                matched = matched and (not found_url if gone else found_url)
-            if matched and js is not None:
-                val = bool(self.eval_js(f"Boolean({js})", await_promise=True))
-                matched = matched and (not val if gone else val)
+        inflight: set[str] = set()
+        last_net_change = time.monotonic()
 
-            if matched:
-                return ActionResult(summary="wait condition satisfied")
-            if time.monotonic() >= deadline:
-                raise BrowserError(f"wait timed out after {timeout:.1f}s")
-            self._pause_or_poll(0.12)
+        def _track_net(ev: dict[str, Any]) -> None:
+            nonlocal last_net_change
+            method = ev.get("method")
+            req_id = str(_as_dict(ev.get("params")).get("requestId") or "")
+            if not req_id:
+                return
+            if method == "Network.requestWillBeSent":
+                inflight.add(req_id)
+                last_net_change = time.monotonic()
+            elif method in ("Network.loadingFinished", "Network.loadingFailed"):
+                inflight.discard(req_id)
+                last_net_change = time.monotonic()
+
+        if network_idle:
+            self.enable("Network")
+            self.enable("Runtime")
+            self.client.on("*", _track_net)
+
+        deadline = time.monotonic() + max(0.1, timeout)
+        try:
+            while True:
+                t_loop = time.monotonic()
+                if network_idle:
+                    self.client.poll_events(timeout=min(0.1, max(0.01, deadline - t_loop)))
+                matched = True
+                if text is not None:
+                    found_text = bool(
+                        self.eval_js(
+                            "((t) => {"
+                            "  function hasText(doc, d) {"
+                            "    if (!doc || d > 4) return false;"
+                            "    if (doc.body && (doc.body.innerText || '').includes(t))"
+                            "      return true;"
+                            "    for (const f of doc.querySelectorAll('iframe')) {"
+                            "      try { if (hasText(f.contentDocument, d + 1)) return true; } "
+                            "catch (_) {}"
+                            "    }"
+                            "    return false;"
+                            "  }"
+                            f"  return hasText(document, 0); }})({json.dumps(text)})",
+                            await_promise=False,
+                        )
+                    )
+                    matched = matched and (not found_text if gone else found_text)
+                if matched and selector is not None:
+                    found_sel = bool(
+                        self.eval_js(
+                            _shadow_query_js(selector, "return Boolean(el);"),
+                            await_promise=False,
+                        )
+                    )
+                    matched = matched and (not found_sel if gone else found_sel)
+                if matched and url_re is not None:
+                    cur_url, _ = self.page_info()
+                    found_url = bool(url_re.search(cur_url))
+                    matched = matched and (not found_url if gone else found_url)
+                if matched and js is not None:
+                    val = bool(self.eval_js(f"Boolean({js})", await_promise=True))
+                    matched = matched and (not val if gone else val)
+
+                if network_idle:
+                    try:
+                        raw_inflight = self.eval_js(
+                            "Number(window.__chrome_cdp_inflight || 0)",
+                            await_promise=False,
+                        )
+                    except (cdp.CDPError, BrowserError):
+                        raw_inflight = 0
+                    page_inflight = (
+                        int(raw_inflight) if isinstance(raw_inflight, (int, float)) else 0
+                    )
+                    if inflight or page_inflight > 0:
+                        last_net_change = time.monotonic()
+                    net_ready = (
+                        not inflight
+                        and page_inflight <= 0
+                        and (time.monotonic() - last_net_change) >= _NETWORK_IDLE_WINDOW
+                    )
+                    matched = matched and net_ready
+
+                if matched:
+                    summary = (
+                        "network idle"
+                        if network_idle and not has_predicate
+                        else "wait condition satisfied"
+                    )
+                    return ActionResult(summary=summary)
+                if time.monotonic() >= deadline:
+                    raise BrowserError(f"wait timed out after {timeout:.1f}s")
+                if network_idle:
+                    if (time.monotonic() - t_loop) < 0.02:
+                        time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                else:
+                    self._pause_or_poll(0.12)
+        finally:
+            if network_idle:
+                _remove_event_listener(self.client, "*", _track_net)
 
     def text(self, *, selector: str | None = None, markdown: bool = False) -> str:
         """Extract clean visible text or lightweight structured Markdown."""
