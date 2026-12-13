@@ -105,6 +105,11 @@ class ActionResult:
             handled = self.dialog.get("_handled")
             if handled:
                 parts.append(f"! dialog ({dtype}): {dmsg!r} [{handled}]")
+            elif self.dialog.get("_auto_dismissed"):
+                parts.append(
+                    f"! dialog ({dtype}): {dmsg!r} [auto-dismissed] "
+                    "— re-run with --on-dialog accept|dismiss"
+                )
             else:
                 parts.append(
                     f"! dialog ({dtype}): {dmsg!r} — re-run with --on-dialog accept|dismiss"
@@ -165,17 +170,24 @@ class BrowserPage:
         self._previous_active_target = previous_active_target
         self._enabled_domains: set[str] = set()
         self._last_dialog: dict[str, Any] | None = None
+        self._last_download: dict[str, Any] | None = None
         self._main_doc_status: int | None = None
         self._main_doc_status_url = ""
         self._main_frame_id: str | None = None
         self._hooks_installed = False
         self._fetch_interception_active = False
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
+        self.client.on("Page.downloadWillBegin", self._on_download)
+        self.client.on("Browser.downloadWillBegin", self._on_download)
         self.client.on("Network.responseReceived", self._on_network_response)
 
     def _on_dialog(self, event: dict[str, Any]) -> None:
         params = event.get("params")
         self._last_dialog = params if isinstance(params, dict) else {}
+
+    def _on_download(self, event: dict[str, Any]) -> None:
+        params = event.get("params")
+        self._last_download = params if isinstance(params, dict) else {}
 
     def _on_network_response(self, event: dict[str, Any]) -> None:
         params = _as_dict(event.get("params"))
@@ -379,16 +391,25 @@ class BrowserPage:
         self._hooks_installed = True
         try:
             self.enable("Page")
+            if self._last_dialog is not None:
+                self._hooks_installed = False
+                return
             self.client.send(
                 "Page.addScriptToEvaluateOnNewDocument",
                 {"source": _PAGE_HOOKS_JS},
+                timeout=2.0,
             )
         except cdp.CDPError as exc:
             _debug(f"addScriptToEvaluateOnNewDocument skipped: {exc}")
+            if isinstance(exc, cdp.CDPTimeoutError):
+                self._hooks_installed = False
+                return
         try:
-            self.eval_js(_PAGE_HOOKS_JS, await_promise=False, timeout=5.0)
+            self.eval_js(_PAGE_HOOKS_JS, await_promise=False, timeout=2.0)
         except (BrowserError, cdp.CDPError) as exc:
             _debug(f"page hooks injection skipped: {exc}")
+            if isinstance(exc, cdp.CDPTimeoutError) or self._last_dialog is not None:
+                self._hooks_installed = False
 
     def _load_latest_snapshot(self) -> snapshot.Snapshot | None:
         if self.instance_dir is None:
@@ -847,6 +868,7 @@ class BrowserPage:
         stats: bool = False,
     ) -> tuple[snapshot.Snapshot, str]:
         """Capture a compressed AX tree snapshot (or scoped diff vs previous)."""
+        self._clear_preexisting_dialog()
         self.enable("Accessibility")
         self.enable("Runtime")
         scope = snapshot.make_scope(
@@ -921,16 +943,26 @@ class BrowserPage:
         stats: bool = False,
         dialog: dict[str, Any] | None = None,
     ) -> ActionResult:
+        notices: list[str] = []
         if dialog is not None:
             return ActionResult(summary=summary, dialog=dialog)
         if wait_after > 0:
             self.client.poll_events(timeout=wait_after)
-            if self._last_dialog is not None:
-                dlg = self._last_dialog
-                self._last_dialog = None
-                return ActionResult(summary=summary, dialog=dlg)
+        if self._last_dialog is not None:
+            dlg = self._last_dialog
+            self._last_dialog = None
+            cleared = self._maybe_handle_dialog(dlg, None, None)
+            return ActionResult(summary=summary, dialog=cleared)
+        if self._last_download is not None:
+            dl = self._last_download
+            self._last_download = None
+            fname = str(dl.get("suggestedFilename") or dl.get("url") or "file")
+            notices.append(
+                f"! download triggered ({fname}): "
+                "file downloads are not supported in headless chrome-cdp"
+            )
         if not diff and not full_snap:
-            return ActionResult(summary=summary)
+            return ActionResult(summary=summary, notices=notices)
         try:
             self.enable("Accessibility")
             url, title = self.page_info()
@@ -947,11 +979,12 @@ class BrowserPage:
             self._save_snapshot(curr)
             if full_snap or baseline is None:
                 text = snapshot.format_snapshot(curr, include_stats=stats)
-                return ActionResult(summary=summary, diff=text)
+                return ActionResult(summary=summary, diff=text, notices=notices)
             diff_res = snapshot.diff_snapshots(baseline, curr, include_stats=stats)
             return ActionResult(
                 summary=summary,
                 diff=diff_res.text,
+                notices=notices,
                 stats={
                     "added": diff_res.added,
                     "removed": diff_res.removed,
@@ -963,7 +996,11 @@ class BrowserPage:
             )
         except (cdp.CDPError, BrowserError) as exc:
             _debug(f"post-action snapshot failed: {exc}")
-            return ActionResult(summary=summary, diff=f"# (snapshot unavailable: {exc})")
+            return ActionResult(
+                summary=summary,
+                diff=f"# (snapshot unavailable: {exc})",
+                notices=notices,
+            )
 
     def _center_for_backend_node(self, backend_id: int) -> tuple[float, float]:
         self.enable("DOM")
@@ -1204,24 +1241,57 @@ class BrowserPage:
             dialog=handled_dialog,
         )
 
+    def _dismiss_open_dialog(
+        self,
+        *,
+        accept: bool = False,
+        prompt_text: str | None = None,
+    ) -> bool:
+        params: dict[str, Any] = {"accept": accept}
+        if prompt_text is not None:
+            params["promptText"] = prompt_text
+        try:
+            self.client.send("Page.handleJavaScriptDialog", params, timeout=3.0)
+        except cdp.CDPError as exc:
+            _debug(f"handleJavaScriptDialog failed: {exc}")
+            return False
+        self._last_dialog = None
+        return True
+
+    def _clear_preexisting_dialog(
+        self,
+        *,
+        on_dialog: str | None = None,
+        dialog_prompt: str | None = None,
+    ) -> dict[str, Any] | None:
+        try:
+            self.enable("Page")
+            self.client.poll_events(timeout=0.05)
+        except cdp.CDPError as exc:
+            _debug(f"dialog pre-check skipped: {exc}")
+            return None
+        pending = self._last_dialog
+        if pending is None:
+            return None
+        return self._maybe_handle_dialog(pending, on_dialog, dialog_prompt)
+
     def _maybe_handle_dialog(
         self,
         dialog_event: dict[str, Any] | None,
         on_dialog: str | None,
         dialog_prompt: str | None,
     ) -> dict[str, Any] | None:
-        if dialog_event is None or not on_dialog:
+        if dialog_event is None:
+            return None
+        if not on_dialog:
+            if self._dismiss_open_dialog(accept=False):
+                updated = dict(dialog_event)
+                updated["_auto_dismissed"] = True
+                return updated
             return dialog_event
         accept = on_dialog == "accept"
-        params: dict[str, Any] = {"accept": accept}
-        if dialog_prompt is not None:
-            params["promptText"] = dialog_prompt
-        try:
-            self.client.send("Page.handleJavaScriptDialog", params, timeout=5.0)
-        except cdp.CDPError as exc:
-            _debug(f"handleJavaScriptDialog failed: {exc}")
+        if not self._dismiss_open_dialog(accept=accept, prompt_text=dialog_prompt):
             return dialog_event
-        self._last_dialog = None
         updated = dict(dialog_event)
         updated["_handled"] = "accepted" if accept else "dismissed"
         return updated
@@ -1245,9 +1315,14 @@ class BrowserPage:
         """Navigate to ``url`` and wait according to ``wait`` strategy."""
         target_url = targets.normalize_url(url)
         self.enable("Page")
+        self._clear_preexisting_dialog(
+            on_dialog=on_dialog,
+            dialog_prompt=dialog_prompt,
+        )
         self.enable("Runtime")
         self.enable("Network")
         self._last_dialog = None
+        self._last_download = None
         self._main_doc_status = None
         self._main_doc_status_url = ""
         self.client.drain_events()
@@ -1476,7 +1551,9 @@ class BrowserPage:
             raise BrowserError(f"invalid mouse button {button!r}: expected left, right, or middle")
         abs_upload_files = _resolve_upload_files(upload_files) if upload_files is not None else None
         self.enable("Page")
+        self._clear_preexisting_dialog()
         self._last_dialog = None
+        self._last_download = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
 
@@ -1875,7 +1952,9 @@ class BrowserPage:
     ) -> ActionResult:
         """Press a key or chord such as ``Enter``, ``Escape``, ``Control+a``."""
         self.enable("Page")
+        self._clear_preexisting_dialog()
         self._last_dialog = None
+        self._last_download = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         dialog_event = self._dispatch_key_chord(key)
@@ -2179,6 +2258,7 @@ class BrowserPage:
 
     def text(self, *, selector: str | None = None, markdown: bool = False) -> str:
         """Extract clean visible text or lightweight structured Markdown."""
+        self._clear_preexisting_dialog()
         self.enable("Runtime")
         if markdown:
             expr = f"({snapshot.TEXT_MARKDOWN_JS})({json.dumps(selector)})"

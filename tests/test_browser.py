@@ -1992,5 +1992,93 @@ def test_open_forwards_selector_and_max_depth_to_snap(
         max_depth=3,
     )
     assert "opened https://x.test/" in ores.summary
+    assert "opened https://x.test/" in ores.summary
     assert snap_calls[-1]["selector"] == "#main"
     assert snap_calls[-1]["max_depth"] == 3
+
+
+def test_unhandled_and_preexisting_dialogs_auto_dismiss_without_wedging_tab(
+    tmp_path: Path,
+) -> None:
+    dialog_replies: list[dict[str, Any]] = []
+    holder: dict[str, Any] = {}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseReleased":
+            for cb in list(holder["client"]._listeners.get("Page.javascriptDialogOpening", [])):
+                cb(
+                    {
+                        "method": "Page.javascriptDialogOpening",
+                        "params": {"type": "alert", "message": "I am a JS Alert"},
+                    }
+                )
+            return {}
+        if method == "Page.handleJavaScriptDialog":
+            dialog_replies.append(dict(params))
+            return {}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        if method == "Accessibility.getFullAXTree":
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "X"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Trigger"},
+                        "backendDOMNodeId": 10,
+                    },
+                ]
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.click(xy=(10.0, 20.0), diff=False, wait_after=0.0)
+    assert dialog_replies == [{"accept": False}]
+    assert res.dialog is not None
+    assert res.dialog.get("_auto_dismissed") is True
+    assert "_handled" not in res.dialog
+    assert "[auto-dismissed]" in res.format_text()
+
+    # Delayed dialog already open when snap() runs is also cleared before AX tree fetch.
+    for cb in list(client._listeners.get("Page.javascriptDialogOpening", [])):
+        cb(
+            {
+                "method": "Page.javascriptDialogOpening",
+                "params": {"type": "alert", "message": "Delayed alert"},
+            }
+        )
+    _, snap_text = page.snap(vision_hints=False)
+    assert dialog_replies == [{"accept": False}, {"accept": False}]
+    assert "Trigger" in snap_text
+
+
+def test_click_surfaces_download_notice(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseReleased":
+            for cb in list(holder["client"]._listeners.get("Page.downloadWillBegin", [])):
+                cb(
+                    {
+                        "method": "Page.downloadWillBegin",
+                        "params": {"suggestedFilename": "report.txt", "url": "https://x.test/r"},
+                    }
+                )
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.click(xy=(10.0, 20.0), diff=False, wait_after=0.0)
+    assert any("download triggered (report.txt)" in n for n in res.notices)
+    assert "not supported in headless chrome-cdp" in res.format_text()
