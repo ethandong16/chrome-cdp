@@ -1193,3 +1193,79 @@ def test_mcp_devtools_windows_uses_subprocess_run(
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert cli.main(["mcp", "--devtools"]) == 0
     assert ran == [["npx.cmd", "-y", "chrome-devtools-mcp"]]
+
+
+def test_help_hides_internal_supervise_and_lists_11_native_tools() -> None:
+    parser = cli.build_parser()
+    top_help = parser.format_help()
+    assert "_supervise" not in top_help
+
+    mcp_help = next(
+        action.choices["mcp"].format_help()
+        for action in parser._actions
+        if hasattr(action, "choices")
+        and isinstance(action.choices, dict)
+        and "mcp" in action.choices
+    )
+    assert "11 tools" in mcp_help
+
+
+def test_warn_if_mismatched_covers_supervisor_and_launch_flags(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    current = _make_state(tmp_path, supervisor_pid=None, auto_restart=False, max_memory_mb=None)
+    args = cli.build_parser().parse_args(
+        [
+            "start",
+            "--supervise",
+            "--auto-restart",
+            "--max-memory",
+            "1024",
+            "--user-agent",
+            "CustomUA/1.0",
+            "--extension",
+            str(tmp_path / "ext"),
+            "--extra-arg=--lang=en-US",
+        ]
+    )
+    common.warn_if_mismatched(current, common.resolve_settings(args))
+    err = capsys.readouterr().err
+    for flag in (
+        "--supervise",
+        "--auto-restart",
+        "--max-memory 1024",
+        "--user-agent",
+        "--extension",
+        "--extra-arg",
+    ):
+        assert flag in err
+
+
+def test_cmd_ls_dynamically_aligns_long_names_and_ipv6_endpoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    long_name = "very-long-instance-name"
+    inst_dir = state.state_dir(long_name)
+    record = _make_state(inst_dir, name=long_name, bind="::1", port=19222, pid=77777)
+    record.save(inst_dir / "state.json")
+
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 77777)
+    monkeypatch.setattr(
+        server,
+        "endpoint_alive",
+        lambda *_a, **_k: {"Browser": "Chrome/130.0", "webSocketDebuggerUrl": record.endpoint},
+    )
+    monkeypatch.setattr(server, "process_group_rss_kb", lambda _pid: 102400)
+    monkeypatch.setattr(server, "list_targets", lambda *_a, **_k: [{"type": "page"}])
+
+    assert cli.main(["ls"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert lines[0].index("STATE") == lines[1].index("running")
+    assert lines[0].index("MODE") == lines[1].index("headless")
+    assert "http://[::1]:19222" in lines[1]

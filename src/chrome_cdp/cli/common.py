@@ -399,6 +399,33 @@ def warn_if_mismatched(current: state.State, settings: RunSettings) -> None:
         diffs.append(
             f"--viewport {settings.explicit_viewport} (running: {current.viewport or 'default'})"
         )
+    if (
+        settings.explicit_user_agent is not None
+        and settings.explicit_user_agent != current.user_agent
+    ):
+        diffs.append(
+            f"--user-agent {settings.explicit_user_agent!r} "
+            f"(running: {current.user_agent or 'default'})"
+        )
+    if settings.explicit_extensions and (
+        [_norm_path(ext) for ext in settings.extensions]
+        != [_norm_path(ext) for ext in current.extensions]
+    ):
+        diffs.append("--extension (differs from running instance)")
+    if settings.explicit_extra and settings.extra != current.extra_args:
+        diffs.append("--extra-arg (differs from running instance)")
+    if settings.explicit_auto_restart and not current.auto_restart:
+        diffs.append("--auto-restart (running: disabled)")
+    if (
+        settings.explicit_max_memory_mb is not None
+        and settings.explicit_max_memory_mb != current.max_memory_mb
+    ):
+        diffs.append(
+            f"--max-memory {settings.explicit_max_memory_mb} "
+            f"(running: {current.max_memory_mb or 'none'})"
+        )
+    if settings.supervise and current.supervisor_pid is None:
+        diffs.append("--supervise (running: unsupervised)")
     if settings.attach_url is not None and settings.attach_url != current.attach_url:
         diffs.append(f"--attach {settings.attach_url} (running: {current.attach_url or 'managed'})")
     if diffs:

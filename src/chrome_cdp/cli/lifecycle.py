@@ -139,6 +139,26 @@ def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
     }
 
 
+def _format_ls_table(rows: list[dict[str, Any]]) -> str:
+    headers = ("NAME", "STATE", "PID", "ENDPOINT", "MODE", "MEM", "TABS", "UPTIME")
+    table_rows: list[tuple[str, ...]] = []
+    for row in rows:
+        pid_s = str(row["pid"]) if row["pid"] is not None else "-"
+        url_s = str(row["url"]) if row["url"] else "-"
+        mode_s = str(row["mode"]) if row["mode"] else "-"
+        mem_s = f"{round(row['rss_mb'])}MiB" if row["rss_mb"] is not None else "-"
+        tabs_s = str(row["tabs"]) if row["tabs"] is not None else "-"
+        up_s = server.format_duration(row["uptime_s"]) if row["uptime_s"] is not None else "-"
+        table_rows.append(
+            (str(row["name"]), str(row["state"]), pid_s, url_s, mode_s, mem_s, tabs_s, up_s)
+        )
+    widths = [max(len(head), *(len(r[i]) for r in table_rows)) for i, head in enumerate(headers)]
+    lines = ["  ".join(head.ljust(widths[i]) for i, head in enumerate(headers)).rstrip()]
+    for table_row in table_rows:
+        lines.append("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(table_row)).rstrip())
+    return "\n".join(lines)
+
+
 def cmd_ls(args: argparse.Namespace) -> int:
     rows = [_instance_summary(name, path) for name, path in state.list_instance_dirs()]
     if getattr(args, "json", False):
@@ -147,21 +167,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
     if not rows:
         print("no instances found")
         return 0
-    print(
-        f"{'NAME':<14} {'STATE':<9} {'PID':<8} {'ENDPOINT':<24} "
-        f"{'MODE':<10} {'MEM':<9} {'TABS':<5} {'UPTIME'}"
-    )
-    for row in rows:
-        pid_s = str(row["pid"]) if row["pid"] is not None else "-"
-        url_s = str(row["url"]) if row["url"] else "-"
-        mode_s = str(row["mode"]) if row["mode"] else "-"
-        mem_s = f"{round(row['rss_mb'])}MiB" if row["rss_mb"] is not None else "-"
-        tabs_s = str(row["tabs"]) if row["tabs"] is not None else "-"
-        up_s = server.format_duration(row["uptime_s"]) if row["uptime_s"] is not None else "-"
-        print(
-            f"{row['name']:<14} {row['state']:<9} {pid_s:<8} {url_s:<24} "
-            f"{mode_s:<10} {mem_s:<9} {tabs_s:<5} {up_s}"
-        )
+    print(_format_ls_table(rows))
     return 0
 
 
@@ -253,11 +259,7 @@ def cmd_login(args: argparse.Namespace) -> int:
         settings = common.merge_previous_state(previous, settings)
 
     raw_url = (getattr(args, "url", None) or "").strip()
-    target_url = raw_url or "about:blank"
-    if target_url != "about:blank" and "://" not in target_url:
-        lower = target_url.lower()
-        scheme = "http" if lower.startswith(("localhost", "127.", "[::1]")) else "https"
-        target_url = f"{scheme}://{target_url}"
+    target_url = targets.normalize_url(raw_url) if raw_url else "about:blank"
 
     should_resume = not getattr(args, "no_resume", False)
     keep_headed = bool(getattr(args, "keep_headed", False))

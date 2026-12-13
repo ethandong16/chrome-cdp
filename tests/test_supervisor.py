@@ -596,3 +596,34 @@ def test_launch_detached_supervisor_matches_windows_venv_child_pid(
     assert record.pid == 9100
     assert record.supervisor_pid == 5001
     assert info["Browser"] == "Chrome/Win"
+
+
+def test_launch_detached_supervisor_reuses_winning_supervisor_on_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(name="racer")
+    _directory, state_path, log_path = common.state_paths(settings.name)
+
+    def fake_launch(*_a: object, **_k: object) -> int:
+        # Simulate another concurrent process winning the startup lock before our pid exits.
+        winner = _record(0, log_path, pid=9200)
+        winner.name = "racer"
+        winner.supervisor_pid = 6001
+        winner.started_at = 23456.0
+        winner.save(state_path)
+        return 6002
+
+    monkeypatch.setattr(server, "launch", fake_launch)
+    monkeypatch.setattr(server, "alive", lambda pid: pid in (6001, 9200))
+    monkeypatch.setattr(
+        server,
+        "owns_supervisor_process",
+        lambda pid, name: pid == 6001 and name == "racer",
+    )
+    monkeypatch.setattr(common, "is_live", lambda _state: (True, {"Browser": "Chrome/Winner"}))
+
+    record, info = supervisor.launch_detached_supervisor(settings, timeout=1.0)
+    assert record.pid == 9200
+    assert record.supervisor_pid == 6001
+    assert info["Browser"] == "Chrome/Winner"

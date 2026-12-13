@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode_group.add_argument(
         "--native",
         action="store_true",
-        help="use built-in zero-Node MCP server (9 compact tools)",
+        help="use built-in zero-Node MCP server (11 tools)",
     )
     mode_group.add_argument(
         "--slim",
@@ -190,9 +190,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     page.register_page_parsers(sub)
 
-    sup_p = sub.add_parser("_supervise", help=argparse.SUPPRESS)
+    sup_p = sub.add_parser("_supervise")
     add_run_flags(sup_p)
     sup_p.set_defaults(func=supervisor.cmd_supervise_internal)
+    sub.metavar = "{" + ",".join(name for name in sub.choices if name != "_supervise") + "}"
 
     return parser
 

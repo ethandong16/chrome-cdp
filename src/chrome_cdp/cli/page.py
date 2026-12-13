@@ -671,7 +671,11 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
 
     shot_p = sub.add_parser("shot", help="capture screenshot (supports --som Set-of-Marks overlay)")
     _add_target_flags(shot_p)
-    shot_p.add_argument("path", nargs="?", help="output path (default: chrome-cdp-shot.<fmt>)")
+    shot_p.add_argument(
+        "path",
+        nargs="?",
+        help="output path (default: ./chrome-cdp-shot.<fmt> in cwd unless --base64)",
+    )
     shot_p.add_argument("--som", action="store_true", help="annotate controls with [mN]/[cN] tags")
     shot_p.add_argument("--max-marks", type=int, default=120)
     shot_p.add_argument("--full-page", action="store_true")

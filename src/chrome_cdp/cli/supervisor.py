@@ -79,11 +79,24 @@ def launch_detached_supervisor(
     deadline = time.monotonic() + timeout
     try:
         while time.monotonic() < deadline:
+            current = state.State.load(state_path)
             if not server.alive(sup_pid):
+                if (
+                    current is not None
+                    and current.supervisor_pid is not None
+                    and (
+                        current.supervisor_pid != prev_sup_pid
+                        or current.started_at != prev_started_at
+                    )
+                    and current.supervisor_alive()
+                    and server.owns_supervisor_process(current.supervisor_pid, settings.name)
+                ):
+                    live, info = common.is_live(current)
+                    if live and info is not None:
+                        return current, info
                 raise server.ServerError(
                     f"supervisor (pid {sup_pid}) exited during startup; see {sup_log}"
                 )
-            current = state.State.load(state_path)
             if current is not None and current.supervisor_pid is not None:
                 same_sup = current.supervisor_pid == sup_pid
                 # On Windows, a virtualenv python.exe launcher shim spawns the real
