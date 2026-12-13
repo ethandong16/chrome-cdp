@@ -20,7 +20,7 @@ It is pure Python: the WebSocket client, CDP client, and MCP server are all buil
 
 ## Quick start
 
-Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux or macOS.
+Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux, macOS, or Windows (experimental).
 
 ```bash
 uv tool install chrome-cdp
@@ -84,7 +84,7 @@ A Playwright or Puppeteer script can still drive the same browser through `conne
 - Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
 - Closed shadow roots are not pierced. `snap`, `text`, and `>>>` selectors traverse open shadow roots only; components that attach a `closed` shadow root stay opaque to the accessibility tree.
 - Child frames are stitched up to 24 frames and 4 levels of nesting. Out-of-process (cross-origin) iframes are attached as separate targets, so very deeply nested or heavily framed pages may drop the deepest subtrees from a snapshot.
-- Linux and macOS only (relies on `flock`, POSIX process groups, and `/proc` or `ps`). Windows is not supported.
+- Windows support is experimental. Process lifecycle uses `msvcrt.locking`, Win32 `OpenProcess` / PowerShell CIM (`Get-CimInstance Win32_Process`), and `taskkill /T`, and state lives under `%LOCALAPPDATA%\chrome-cdp` using user-profile NTFS ACLs instead of POSIX `0700`/`0600` mode bits. Log rotation skips renaming an actively open file while `logs -f` follows copy-truncate resets.
 
 ## How snapshots and diffs work
 
@@ -122,7 +122,7 @@ Snapshots stitch both same-origin and out-of-process child iframe AX subtrees un
 - Keep authenticated sessions in a persistent profile while running clean, disposable tasks inside temporary CDP `BrowserContext` instances (`run --isolated`, `open --isolated`, `tabs new --isolated`, `tabs prune --isolated`, and MCP `isolated: true`). Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Session-only cookies created during login are captured in memory and restored after the restart; `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
 - Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 3,401 characters and the 11-tool native schema is 17,931 characters.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
-- Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files, serialize state changes with blocking `flock`, bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
+- Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files on POSIX (or `%LOCALAPPDATA%\chrome-cdp` user-profile ACLs on Windows), serialize state changes with blocking file locks (`flock` on POSIX, `msvcrt.locking` on Windows), bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
 
 ## Documentation
 

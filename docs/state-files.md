@@ -1,10 +1,10 @@
 # State files and security
 
 
-Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700`); named instances live in `~/.local/state/chrome-cdp/instances/<name>/` (mode `0700`):
+Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700` on Linux/macOS) or `%LOCALAPPDATA%\chrome-cdp\` (user-profile NTFS ACLs on Windows, experimental); named instances live under `<state-dir>/instances/<name>/`:
 
-- `state.json` (`0600`): PID, supervisor PID, port, bind address, WebSocket URL, launch flags, profile path, and log path.
-- `lock` (`0600`): exclusive `flock` coordination file.
+- `state.json` (`0600` on POSIX): PID, supervisor PID, port, bind address, WebSocket URL, launch flags, profile path, and log path.
+- `lock` (`0600` on POSIX): exclusive coordination lock (`flock` on POSIX, `msvcrt.locking` on Windows).
 - `active_target` (`0600`): remembered active tab target ID.
 - `chrome.log` (`0600`): browser stdout/stderr, rotated to `chrome.log.1` at 5 MiB.
 - `supervisor.log` (`0600`): supervisor crash-restart and memory watchdog log.

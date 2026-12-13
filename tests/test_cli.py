@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +130,10 @@ def test_warn_mismatch_normalizes_symlink_profile(
     real_prof = tmp_path / "real-prof"
     real_prof.mkdir()
     link_prof = tmp_path / "link-prof"
-    link_prof.symlink_to(real_prof)
+    try:
+        link_prof.symlink_to(real_prof, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
 
     current = _make_state(tmp_path, user_data_dir=str(real_prof))
     args = cli.build_parser().parse_args(["start", "--profile", str(link_prof)])
@@ -943,10 +948,12 @@ def test_doctor_checks_file_modes_and_mcp_tooling(
     home.chmod(0o700)
     state_path = home / "state.json"
     state_path.write_text("{}", encoding="utf-8")
-    state_path.chmod(0o644)
+    if sys.platform != "win32":
+        state_path.chmod(0o644)
     log_path = home / "chrome.log"
     log_path.write_text("", encoding="utf-8")
-    log_path.chmod(0o600)
+    if sys.platform != "win32":
+        log_path.chmod(0o600)
 
     monkeypatch.setattr(server, "find_chrome", lambda _c=None: "/usr/bin/google-chrome")
     monkeypatch.setattr(lifecycle, "probe_chrome_version", lambda _p: "Google Chrome 130.0")
@@ -958,22 +965,23 @@ def test_doctor_checks_file_modes_and_mcp_tooling(
         lambda name: "/usr/bin/npx" if name == "npx" else None,
     )
 
-    assert cli.main(["doctor"]) == 1
-    text = capsys.readouterr().out
-    assert "state_files  WARN (expected 0600: state.json)" in text
-    assert "\u2014" not in text
+    if sys.platform != "win32":
+        assert cli.main(["doctor"]) == 1
+        text = capsys.readouterr().out
+        assert "state_files  WARN (expected 0600: state.json)" in text
+        assert "\u2014" not in text
 
-    assert cli.main(["doctor", "--json"]) == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["state_files"]["state.json"]["ok"] is False
-    assert report["state_files"]["state.json"]["mode"] == "0o644"
-    assert report["state_files"]["chrome.log"]["ok"] is True
-    assert report["state_files"]["lock"]["exists"] is False
-    assert report["mcp"]["ok"] is True
-    assert report["mcp"]["devtools_ok"] is True
-    assert report["mcp"]["npx"] == "/usr/bin/npx"
+        assert cli.main(["doctor", "--json"]) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["state_files"]["state.json"]["ok"] is False
+        assert report["state_files"]["state.json"]["mode"] == "0o644"
+        assert report["state_files"]["chrome.log"]["ok"] is True
+        assert report["state_files"]["lock"]["exists"] is False
+        assert report["mcp"]["ok"] is True
+        assert report["mcp"]["devtools_ok"] is True
+        assert report["mcp"]["npx"] == "/usr/bin/npx"
 
-    state_path.chmod(0o600)
+        state_path.chmod(0o600)
     assert cli.main(["doctor", "--json"]) == 0
     fixed = json.loads(capsys.readouterr().out)
     assert fixed["state_files"]["state.json"]["ok"] is True
@@ -1124,3 +1132,64 @@ def test_tabs_isolated_list_new_close_and_prune(
     assert cli.main(["tabs", "prune", "--isolated"]) == 0
     assert "disposed 1 isolated context(s)" in capsys.readouterr().out
     assert disposed_calls == [(None, set())]
+
+
+def test_doctor_windows_acls_and_version_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    (home / "state.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    monkeypatch.delenv("CHROME_CDP_MCP_BIN", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(server, "find_chrome", lambda _c=None: r"C:\Chrome\chrome.exe")
+    monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    def fake_run(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in argv:
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+        return subprocess.CompletedProcess(
+            args=argv, returncode=0, stdout="131.0.6778.86", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cli.main(["doctor"]) == 0
+    text = capsys.readouterr().out
+    assert "Chrome 131.0.6778.86" in text
+    assert "Windows ACLs" in text
+
+    assert cli.main(["doctor", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["state_dir"]["ok"] is True
+    assert report["state_dir"]["mode"] == "windows-acl"
+    assert report["state_files"]["state.json"]["ok"] is True
+    assert report["state_files"]["state.json"]["mode"] == "windows-acl"
+
+
+def test_mcp_devtools_windows_uses_subprocess_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    monkeypatch.setattr(sys, "platform", "win32")
+    record = _make_state(home, pid=1234)
+    monkeypatch.setattr(mcp_cmd, "_ensure_instance", lambda _s: record)
+    monkeypatch.setattr(
+        mcp_cmd,
+        "build_mcp_argv",
+        lambda _a, _url: ("npx.cmd", ["npx.cmd", "-y", "chrome-devtools-mcp"]),
+    )
+    ran: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        ran.append(argv)
+        return subprocess.CompletedProcess(args=argv, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cli.main(["mcp", "--devtools"]) == 0
+    assert ran == [["npx.cmd", "-y", "chrome-devtools-mcp"]]

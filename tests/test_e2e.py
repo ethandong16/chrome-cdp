@@ -162,6 +162,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
 
     env = os.environ.copy()
     env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    env["PYTHONUTF8"] = "1"
     # Ensure local CDP probes bypass bogus system proxy settings.
     env["HTTP_PROXY"] = "http://127.0.0.1:1"
     env["ALL_PROXY"] = "http://127.0.0.1:1"
@@ -177,6 +178,8 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             input=stdin_text,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=35,
         )
         if check and proc.returncode != 0:
@@ -439,7 +442,10 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         w_st = json.loads(run_cli("status", "worker1", "--json").stdout)
         old_pid = w_st["pid"]
         assert w_st["supervisor_pid"] is not None
-        os.kill(old_pid, signal.SIGKILL)
+        if sys.platform == "win32":
+            server._win_taskkill(old_pid, force=True)
+        else:
+            os.kill(old_pid, signal.SIGKILL)
         restarted = False
         for _ in range(40):
             time.sleep(0.25)
@@ -470,6 +476,7 @@ def test_e2e_isolated_browser_contexts(local_site: str, tmp_path: Path) -> None:
 
     env = os.environ.copy()
     env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    env["PYTHONUTF8"] = "1"
     home = tmp_path / "home"
 
     def run_cli(
@@ -483,6 +490,8 @@ def test_e2e_isolated_browser_contexts(local_site: str, tmp_path: Path) -> None:
             input=stdin_text,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=45,
             check=False,
         )

@@ -593,8 +593,36 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _win_file_version(chrome_path: str) -> str | None:
+    """Read Windows executable ProductVersion via PowerShell when ``--version`` is silent."""
+    env = os.environ.copy()
+    env["CHROME_CDP_PROBE_BIN"] = chrome_path
+    script = (
+        "$v = (Get-Item -LiteralPath $env:CHROME_CDP_PROBE_BIN).VersionInfo; "
+        "if ($v.ProductVersion) { [Console]::Out.Write($v.ProductVersion) }"
+    )
+    try:
+        result = subprocess.run(
+            [server._win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+            creationflags=server._win_no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    version = result.stdout.strip()
+    return f"Chrome {version}" if version else None
+
+
 def probe_chrome_version(chrome_path: str) -> str | None:
-    """Run ``<chrome> --version`` with a short timeout."""
+    """Run ``<chrome> --version`` with a short timeout (with Windows metadata fallback)."""
     try:
         result = subprocess.run(
             [chrome_path, "--version"],
@@ -602,11 +630,16 @@ def probe_chrome_version(chrome_path: str) -> str | None:
             text=True,
             timeout=5.0,
             check=False,
+            creationflags=server._win_no_window_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
     text = (result.stdout or result.stderr).strip()
-    return text.splitlines()[0] if text else None
+    if text:
+        return text.splitlines()[0]
+    if sys.platform == "win32":
+        return _win_file_version(chrome_path)
+    return None
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -647,12 +680,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             port_ok = server.port_available(port_number, port_bind)
 
+    is_windows = sys.platform == "win32"
     dir_mode_ok = True
     dir_mode: str | None = None
     if directory.exists():
-        mode_bits = directory.stat().st_mode & 0o777
-        dir_mode = oct(mode_bits)
-        dir_mode_ok = (mode_bits & 0o077) == 0
+        if is_windows:
+            dir_mode = "windows-acl"
+        else:
+            mode_bits = directory.stat().st_mode & 0o777
+            dir_mode = oct(mode_bits)
+            dir_mode_ok = (mode_bits & 0o077) == 0
 
     state_files: dict[str, Any] = {}
     files_ok = True
@@ -663,6 +700,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "path": str(file_path),
                 "exists": False,
                 "mode": None,
+                "ok": True,
+            }
+            continue
+        if is_windows:
+            state_files[file_name] = {
+                "path": str(file_path),
+                "exists": True,
+                "mode": "windows-acl",
                 "ok": True,
             }
             continue
@@ -751,14 +796,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if settings.attach_url is not None:
         print(f"attach       {'ok' if port_ok else 'FAIL'} ({settings.attach_url})")
     print(f"port         {'ok' if port_ok else 'IN USE'} ({port_bind}:{port_number})")
-    perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
-    if not dir_mode_ok:
-        perm_label = f"WARN ({dir_mode}, expected 0o700)"
+    if dir_mode == "windows-acl":
+        perm_label = "ok (Windows ACLs)"
+    else:
+        perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
+        if not dir_mode_ok:
+            perm_label = f"WARN ({dir_mode}, expected 0o700)"
     print(f"state_dir    {perm_label}  {directory}")
     bad_files = [name for name, meta in state_files.items() if not meta["ok"]]
     present_files = [name for name, meta in state_files.items() if meta["exists"]]
     if bad_files:
         print(f"state_files  WARN (expected 0600: {', '.join(bad_files)})")
+    elif present_files and is_windows:
+        print(f"state_files  ok ({len(present_files)} file(s), Windows ACLs)")
     elif present_files:
         print(f"state_files  ok ({len(present_files)} private file(s))")
     else:

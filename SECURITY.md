@@ -9,7 +9,7 @@ Defaults that limit exposure:
 - Binds to `127.0.0.1` (loopback only).
 - Keeps Chrome's sandbox enabled (never passes `--no-sandbox` by default).
 - Bypasses `HTTP_PROXY` and `ALL_PROXY` for local CDP HTTP probes via `urllib.request.ProxyHandler({})` so loopback traffic does not route through an external proxy.
-- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `active_target`, and snapshot `cache/*.json` files with mode `0600`.
+- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `active_target`, and snapshot `cache/*.json` files with mode `0600` on Linux and macOS. On Windows (experimental), state defaults to `%LOCALAPPDATA%\chrome-cdp` (inheriting user-profile NTFS ACLs) and exclusive state locking uses `msvcrt.locking`.
 - Verifies exact `--user-data-dir=` argument boundaries (and supervisor `--name` arguments) before signaling a PID.
 - Executes only fixed JSON step schemas in `run` pipelines (`open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, `shot`) and never evaluates local scripts with Python `exec` or `eval`.
 - Applies `run --mock` request interception and response mocking only through CDP `Fetch` on the driven browser page session (disabled in a `finally` block when `run` finishes). It never installs a system-wide proxy, modifies OS certificates, or intercepts traffic outside the driven page.

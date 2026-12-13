@@ -40,6 +40,22 @@ MACOS_APP_CANDIDATES = (
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 )
 
+WINDOWS_CANDIDATES = (
+    "chrome.exe",
+    "chromium.exe",
+    "brave.exe",
+    "msedge.exe",
+)
+
+WINDOWS_APP_RELPATHS = (
+    Path("Google") / "Chrome" / "Application" / "chrome.exe",
+    Path("Google") / "Chrome Beta" / "Application" / "chrome.exe",
+    Path("Google") / "Chrome SxS" / "Application" / "chrome.exe",
+    Path("Chromium") / "Application" / "chrome.exe",
+    Path("BraveSoftware") / "Brave-Browser" / "Application" / "brave.exe",
+    Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
+)
+
 _VIEWPORT_RE = re.compile(r"^\s*(\d+)\s*[xX,]\s*(\d+)\s*$")
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -86,7 +102,25 @@ def max_log_bytes_from_env() -> int:
     return max(0, value)
 
 
+def _windows_app_candidates() -> list[str]:
+    roots: list[Path] = []
+    for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        raw = os.environ.get(env_key)
+        if not raw:
+            continue
+        root = Path(raw)
+        if root not in roots:
+            roots.append(root)
+    candidates: list[str] = []
+    for root in roots:
+        for rel in WINDOWS_APP_RELPATHS:
+            candidates.append(str(root / rel))
+    return candidates
+
+
 def _candidate_paths() -> list[str]:
+    if sys.platform == "win32":
+        return [*WINDOWS_CANDIDATES, *_windows_app_candidates()]
     candidates: list[str] = list(LINUX_CANDIDATES)
     if sys.platform == "darwin":
         home = Path.home()
@@ -125,7 +159,8 @@ def find_chrome(explicit: str | None = None) -> str:
 
 def _resolve_executable(candidate: str) -> str | None:
     expanded = os.path.expanduser(candidate)
-    if os.path.sep in expanded or os.path.isabs(expanded):
+    has_sep = os.path.sep in expanded or (bool(os.path.altsep) and str(os.path.altsep) in expanded)
+    if has_sep or os.path.isabs(expanded):
         if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
             return expanded
         return None
@@ -133,12 +168,27 @@ def _resolve_executable(candidate: str) -> str | None:
 
 
 def _which(name: str) -> str | None:
+    names = [name]
+    if sys.platform == "win32":
+        pathext = [
+            ext.strip()
+            for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT;.COM").split(";")
+            if ext.strip()
+        ]
+        lower_name = name.lower()
+        if not any(lower_name.endswith(ext.lower()) for ext in pathext):
+            for ext in pathext:
+                for variant in (ext.lower(), ext):
+                    candidate = f"{name}{variant}"
+                    if candidate not in names:
+                        names.append(candidate)
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         if not directory:
             continue
-        path = Path(directory) / name
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
+        for candidate_name in names:
+            path = Path(directory) / candidate_name
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
     return None
 
 
@@ -182,14 +232,17 @@ def _address_family(bind: str) -> int:
 def port_available(port: int, bind: str = "127.0.0.1") -> bool:
     """Return whether ``(bind, port)`` can currently be bound.
 
-    Uses ``SO_REUSEADDR`` (matching Chrome's own listener) so recently closed
-    ``TIME_WAIT`` connections do not trigger false "port in use" failures on
-    immediate restarts, while still returning ``False`` for active listeners.
+    Uses ``SO_REUSEADDR`` on POSIX (matching Chrome's own listener) so recently
+    closed ``TIME_WAIT`` connections do not trigger false "port in use" failures
+    on immediate restarts while still returning ``False`` for active listeners.
+    Windows omits ``SO_REUSEADDR`` because WinSock allows duplicate binds when
+    both sockets set it.
     """
     clean = bind.strip().strip("[]") or "127.0.0.1"
     family = _address_family(clean)
     with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if sys.platform != "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((clean, port))
         except OSError:
@@ -330,7 +383,8 @@ def rotate_log_inplace(log_path: Path, max_bytes: int = MAX_LOG_BYTES) -> bool:
             suffix=".tmp",
             dir=log_path.parent,
         )
-        os.fchmod(fd, 0o600)
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
         with (
             os.fdopen(fd, "wb") as dst,
             log_path.open("rb") as src,
@@ -401,8 +455,8 @@ def follow_log(
                     stream.flush()
                 try:
                     new_handle = log_path.open("r", encoding="utf-8", errors="replace")
-                except FileNotFoundError:
-                    # Rotation unlinked the old file before the new one
+                except (FileNotFoundError, PermissionError):
+                    # Rotation unlinked or briefly locked the old file before the new one
                     # appeared; keep the previous handle until it exists.
                     time.sleep(poll_interval)
                     continue
@@ -419,6 +473,16 @@ def follow_log(
         handle.close()
 
 
+def _win_no_window_flags() -> int:
+    if sys.platform != "win32":
+        return 0
+    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _win_powershell() -> str:
+    return _which("powershell.exe") or _which("powershell") or _which("pwsh") or "powershell.exe"
+
+
 def launch(
     flags: list[str],
     log_path: Path,
@@ -427,20 +491,27 @@ def launch(
 ) -> int:
     """Start Chrome in its own session/process group, logging to ``log_path``."""
     log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(log_path.parent, 0o700)
+    if sys.platform != "win32":
+        os.chmod(log_path.parent, 0o700)
     rotate_log(log_path, max_bytes=max_log_bytes)
     fd = os.open(log_path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
     try:
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
-        process = subprocess.Popen(
-            flags,
-            stdin=subprocess.DEVNULL,
-            stdout=fd,
-            stderr=fd,
-            start_new_session=True,  # its own session + process group
-            close_fds=True,
-        )
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": fd,
+            "stderr": fd,
+            "close_fds": True,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = (
+                int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) | _win_no_window_flags()
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
+        process = subprocess.Popen(flags, **popen_kwargs)
     finally:
         os.close(fd)
     return process.pid
@@ -638,8 +709,132 @@ def wait_ready(
     return info
 
 
+def _win_alive(process_id: int) -> bool:
+    """Return whether ``process_id`` is running on Windows via Win32 OpenProcess."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    process_query_limited_information = 0x1000
+    error_access_denied = 5
+    still_active = 259
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(process_query_limited_information, False, int(process_id))
+    if not handle:
+        return ctypes.get_last_error() == error_access_denied
+    try:
+        exit_code = ctypes.c_ulong(0)
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        return bool(ok and exit_code.value == still_active)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _win_process_cmdline(process_id: int) -> str | None:
+    """Return the full command line for ``process_id`` on Windows via PowerShell CIM."""
+    script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {int(process_id)}'; "
+        "if ($p -and $p.CommandLine) { [Console]::Out.Write($p.CommandLine) }"
+    )
+    try:
+        result = subprocess.run(
+            [_win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+            creationflags=_win_no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    text = result.stdout.strip()
+    return text or None
+
+
+def _parse_win_process_tree_rss_kb(stdout: str, root_pid: int) -> int | None:
+    """Sum ``WorkingSetSize`` (KiB) for ``root_pid`` and all descendant processes."""
+    children: dict[int, list[int]] = {}
+    ws_by_pid: dict[int, int] = {}
+    for line in stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        try:
+            pid_val = int(parts[0])
+            ppid_val = int(parts[1])
+            ws_bytes = max(0, int(parts[2]))
+        except ValueError:
+            continue
+        ws_by_pid[pid_val] = ws_bytes
+        children.setdefault(ppid_val, []).append(pid_val)
+    if root_pid not in ws_by_pid:
+        return None
+    total_bytes = 0
+    stack = [root_pid]
+    visited: set[int] = set()
+    while stack:
+        curr = stack.pop()
+        if curr in visited:
+            continue
+        visited.add(curr)
+        total_bytes += ws_by_pid.get(curr, 0)
+        stack.extend(children.get(curr, ()))
+    return total_bytes // 1024
+
+
+def _win_process_tree_rss_kb(root_pid: int) -> int | None:
+    """Return total working set (KiB) for ``root_pid`` and its Windows process tree."""
+    script = (
+        "Get-CimInstance Win32_Process | ForEach-Object { "
+        '"$($_.ProcessId) $($_.ParentProcessId) $([int64]$_.WorkingSetSize)" }'
+    )
+    try:
+        result = subprocess.run(
+            [_win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+            creationflags=_win_no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return _parse_win_process_tree_rss_kb(result.stdout, root_pid)
+
+
+def _win_taskkill(process_id: int, *, force: bool = False) -> bool:
+    """Terminate ``process_id`` and its child tree on Windows using ``taskkill /T``."""
+    cmd = ["taskkill", "/T", "/PID", str(int(process_id))]
+    if force:
+        cmd.insert(1, "/F")
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+            creationflags=_win_no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
 def _process_state(process_id: int) -> str | None:
     """Return single-letter process state (e.g. 'Z' for zombie) on Linux/macOS."""
+    if sys.platform == "win32":
+        return None
     proc_stat = Path(f"/proc/{process_id}/stat")
     try:
         return proc_stat.read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[0]
@@ -663,7 +858,9 @@ def _process_state(process_id: int) -> str | None:
 
 
 def _process_cmdline(process_id: int) -> str | None:
-    """Return the space-joined command line for ``process_id`` on Linux/macOS."""
+    """Return the command line for ``process_id`` on Linux, macOS, or Windows."""
+    if sys.platform == "win32":
+        return _win_process_cmdline(process_id)
     proc_cmdline = Path(f"/proc/{process_id}/cmdline")
     try:
         raw = proc_cmdline.read_bytes()
@@ -697,6 +894,8 @@ def alive(process_id: int) -> bool:
     """
     if process_id <= 1:
         return False
+    if sys.platform == "win32":
+        return _win_alive(process_id)
     try:
         os.kill(process_id, 0)
     except ProcessLookupError:
@@ -713,19 +912,31 @@ def _cmdline_has_user_data_dir(cmdline: str, profile: str) -> bool:
     """Match ``--user-data-dir=<profile>`` at exact argument boundaries.
 
     Avoids substring collisions such as ``/tmp/a`` matching ``/tmp/ab`` or
-    ``/tmp/a b --headless=new``, while still supporting profile paths containing spaces.
+    ``/tmp/a b --headless=new``, while still supporting profile paths containing
+    spaces and quoted Windows command-line arguments.
     """
     candidates = [profile]
     resolved = str(Path(profile).expanduser().resolve(strict=False))
     if resolved not in candidates:
         candidates.append(resolved)
+    if sys.platform == "win32":
+        for raw in list(candidates):
+            alt = raw.replace("/", "\\")
+            if alt not in candidates:
+                candidates.append(alt)
 
     boundary_after = r"(?=$|\s+-|\s+(?:about|https?|file|chrome|data):|\s*$)"
+    re_flags = re.IGNORECASE if sys.platform == "win32" else 0
     for candidate in candidates:
         if not candidate:
             continue
-        pattern = rf"(?<!\S)--user-data-dir={re.escape(candidate)}{boundary_after}"
-        if re.search(pattern, cmdline):
+        escaped = re.escape(candidate)
+        patterns = (
+            rf"(?<!\S)--user-data-dir={escaped}{boundary_after}",
+            rf'(?<!\S)"--user-data-dir={escaped}"(?=$|\s)',
+            rf'(?<!\S)--user-data-dir="{escaped}"(?=$|\s)',
+        )
+        if any(re.search(pattern, cmdline, re_flags) for pattern in patterns):
             return True
     return False
 
@@ -748,12 +959,19 @@ def owns_supervisor_process(process_id: int, instance_name: str) -> bool:
         return False
     if "_supervise" not in cmdline or "chrome_cdp" not in cmdline:
         return False
-    pattern = rf"(?<!\S)--name(?:=|\s+){re.escape(instance_name)}(?=\s|$)"
-    return bool(re.search(pattern, cmdline))
+    escaped = re.escape(instance_name)
+    patterns = (
+        rf"(?<!\S)--name(?:=|\s+){escaped}(?=\s|$)",
+        rf'(?<!\S)"--name={escaped}"(?=\s|$)',
+        rf'(?<!\S)--name(?:=|\s+)"{escaped}"(?=\s|$)',
+    )
+    return any(re.search(pattern, cmdline) for pattern in patterns)
 
 
 def process_group_rss_kb(pgid: int) -> int | None:
-    """Return total resident set size (KiB) of all processes in process group ``pgid``."""
+    """Return total resident set size (KiB) of Chrome's process group or tree."""
+    if sys.platform == "win32":
+        return _win_process_tree_rss_kb(pgid)
     proc = Path("/proc")
     if proc.is_dir():
         try:
@@ -812,6 +1030,8 @@ def process_group_rss_kb(pgid: int) -> int | None:
 
 def _other_group_members_alive(pgid: int) -> bool:
     """Return whether any non-zombie process still belongs to process group ``pgid``."""
+    if sys.platform == "win32":
+        return False
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -866,21 +1086,40 @@ def _other_group_members_alive(pgid: int) -> bool:
 
 def _group_alive(process_id: int) -> bool:
     """Return whether ``process_id`` or any non-zombie member of its process group is alive."""
+    if sys.platform == "win32":
+        return alive(process_id)
     return alive(process_id) or _other_group_members_alive(process_id)
 
 
 def kill_group(process_id: int, sig: int) -> None:
-    """Signal the whole process group Chrome was started in."""
+    """Signal the whole process group (POSIX) or process tree (Windows)."""
     if process_id <= 1:
+        return
+    if sys.platform == "win32":
+        _win_taskkill(process_id, force=(sig != signal.SIGTERM))
         return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process_id, sig)
 
 
 def stop(process_id: int, timeout: float = 10.0) -> None:
-    """Stop a detached Chrome by pid: SIGTERM, then SIGKILL, the process group."""
+    """Stop a detached Chrome by pid (process group on POSIX, ``taskkill /T`` on Windows)."""
     if process_id <= 1:
         return
+    if sys.platform == "win32":
+        if not alive(process_id):
+            return
+        if _win_taskkill(process_id, force=False):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and alive(process_id):
+                time.sleep(0.1)
+        if alive(process_id):
+            _win_taskkill(process_id, force=True)
+            kill_deadline = time.monotonic() + min(2.0, max(0.05, timeout))
+            while time.monotonic() < kill_deadline and alive(process_id):
+                time.sleep(0.05)
+        return
+
     if not _group_alive(process_id):
         return
     kill_group(process_id, signal.SIGTERM)

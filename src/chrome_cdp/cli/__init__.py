@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import sys
 
 from .. import __version__
 from . import common, lifecycle, mcp_cmd, page, supervisor, tabs
@@ -194,7 +197,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_windows_stdio() -> None:
+    """Use UTF-8 on Windows stdio streams so Unicode snapshots and MCP JSON-RPC never fail."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            with contextlib.suppress(OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_windows_stdio()
     args = build_parser().parse_args(argv)
     return int(args.func(args))
 

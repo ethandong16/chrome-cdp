@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,5 +99,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    if sys.platform == "win32":
+        return subprocess.run(argv, check=False).returncode
     os.execv(exe, argv)
     return 0

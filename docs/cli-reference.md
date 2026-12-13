@@ -38,7 +38,7 @@ Commands exit with status 0 on success and status 1 when the requested state or 
 - Other command failures, such as an invalid `--attach` URL or a refused operation, print an actionable message to stderr and return 1.
 - Invalid command-line usage handled by `argparse` returns 2.
 
-`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`, and warns when a file is readable by group or others. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
+`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. On Linux and macOS it expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`, and warns when a file is readable by group or others; on Windows (experimental) it reports `windows-acl` for files under `%LOCALAPPDATA%\chrome-cdp`. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
 
 These exit codes make the commands usable in shell conditions, for example `chrome-cdp status --json >/dev/null || chrome-cdp start`.
 
@@ -64,7 +64,7 @@ Run flags apply to `start`, `restart`, `login`, `mcp`, and `doctor` (CLI flags o
 | `--supervise` | - | Run a detached supervisor daemon |
 | `--auto-restart` | `CHROME_CDP_AUTO_RESTART` | Restart Chrome with exponential backoff on crash |
 | `--max-memory MB` | `CHROME_CDP_MAX_MEMORY` | Restart Chrome after two consecutive process-group RSS checks over `MB` |
-| - | `CHROME_CDP_HOME` | Root state directory (default `$XDG_STATE_HOME/chrome-cdp`) |
+| - | `CHROME_CDP_HOME` | Root state directory (default `$XDG_STATE_HOME/chrome-cdp` on POSIX, `%LOCALAPPDATA%\chrome-cdp` on Windows) |
 | - | `CHROME_CDP_LOG_MAX_BYTES` | Log rotation threshold in bytes (default `5242880`, `0` disables) |
 | - | `CHROME_CDP_DEBUG` | Set to `1` to print non-fatal CDP fallback diagnostics to stderr |
 | - | `CHROME_CDP_MCP_BIN` | Executable path for upstream `chrome-devtools-mcp` |

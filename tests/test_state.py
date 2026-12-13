@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -41,8 +42,9 @@ def test_state_save_load_and_permissions(tmp_path: Path) -> None:
     )
     record.save(path)
 
-    assert (directory.stat().st_mode & 0o777) == 0o700
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (directory.stat().st_mode & 0o777) == 0o700
+        assert (path.stat().st_mode & 0o777) == 0o600
     assert state.State.load(path) == record
 
 
@@ -98,6 +100,7 @@ def test_state_endpoint_url_formats_bind(bind: str, port: int, expected_url: str
     assert record.endpoint_url == expected_url
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not enforced on Windows")
 def test_tighten_permissions_upgrades_legacy_files(tmp_path: Path) -> None:
     directory = tmp_path / "legacy"
     directory.mkdir(mode=0o755)
@@ -145,7 +148,8 @@ def test_locked_blocks_until_released_and_times_out(tmp_path: Path) -> None:
 
     thread.join(timeout=2.0)
     assert events == ["holder-acquired", "holder-releasing", "waiter-acquired"]
-    assert ((directory / "lock").stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert ((directory / "lock").stat().st_mode & 0o777) == 0o600
 
 
 def test_multi_instance_dirs_and_validation(
@@ -182,11 +186,17 @@ def test_base_state_dir_resolves_override(tmp_path: Path, monkeypatch: pytest.Mo
     link = tmp_path / "link-home"
     real = tmp_path / "real-home"
     real.mkdir()
-    link.symlink_to(real, target_is_directory=True)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        if sys.platform == "win32":
+            return
+        raise
     monkeypatch.setenv("CHROME_CDP_HOME", str(link))
     assert state.base_state_dir() == real.resolve()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not enforced on Windows")
 def test_ensure_state_dir_tightens_all_parents_under_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,6 +215,7 @@ def test_ensure_state_dir_tightens_all_parents_under_root(
         assert (directory.stat().st_mode & 0o777) == 0o700
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not enforced on Windows")
 def test_ensure_state_dir_reports_chmod_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -266,6 +277,7 @@ def test_state_load_allows_attached_pid_zero(tmp_path: Path) -> None:
     assert loaded.attached is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not enforced on Windows")
 def test_tighten_permissions_includes_rotated_log_and_cache(tmp_path: Path) -> None:
     directory = tmp_path / "legacy"
     directory.mkdir(mode=0o755)
@@ -281,3 +293,37 @@ def test_tighten_permissions_includes_rotated_log_and_cache(tmp_path: Path) -> N
 
     assert (rotated.stat().st_mode & 0o777) == 0o600
     assert (cached.stat().st_mode & 0o777) == 0o600
+
+
+def test_windows_state_dir_and_lock_polling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("CHROME_CDP_HOME", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    local_app = tmp_path / "AppData" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    assert state.base_state_dir() == local_app / "chrome-cdp"
+
+    # Simulate Windows non-blocking lock polling (including timeout=None blocking path).
+    attempts = {"count": 0}
+    released: list[int] = []
+
+    def fake_acquire(_fd: int, *, blocking: bool) -> bool:
+        assert blocking is False
+        attempts["count"] += 1
+        return attempts["count"] >= 2
+
+    monkeypatch.setattr(state, "_acquire_fd_lock", fake_acquire)
+    monkeypatch.setattr(state, "_release_fd_lock", lambda fd: released.append(fd))
+
+    directory = tmp_path / "win-lock"
+    with state.locked(directory, timeout=None, poll_interval=0.001) as acquired:
+        assert acquired is True
+    assert attempts["count"] == 2
+    assert len(released) == 1
+
+    # write_private_text works under win32 without calling os.fchmod.
+    state.write_private_text(directory / "sample.txt", "ok\n")
+    assert (directory / "sample.txt").read_text(encoding="utf-8") == "ok\n"

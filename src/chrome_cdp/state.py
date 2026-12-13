@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -14,6 +14,11 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from . import server
+
+if sys.platform != "win32":
+    import fcntl
+else:
+    import msvcrt
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -34,12 +39,18 @@ def validate_instance_name(name: str) -> str:
 
 
 def base_state_dir() -> Path:
-    """Return the root state directory (``$CHROME_CDP_HOME`` or XDG default)."""
+    """Return the root state directory (``$CHROME_CDP_HOME``, XDG, or ``%LOCALAPPDATA%``)."""
     override = os.environ.get("CHROME_CDP_HOME")
     if override:
         return Path(override).expanduser().resolve()
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "chrome-cdp"
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        return Path(xdg) / "chrome-cdp"
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        return base / "chrome-cdp"
+    return Path.home() / ".local" / "state" / "chrome-cdp"
 
 
 def resolve_instance_name(name: str | None = None) -> str:
@@ -73,9 +84,21 @@ def list_instance_dirs() -> list[tuple[str, Path]]:
     return result
 
 
+def _chmod_if_posix(path: Path, mode: int) -> None:
+    if sys.platform != "win32":
+        os.chmod(path, mode)
+
+
+def _fchmod_if_posix(fd: int, mode: int) -> None:
+    if sys.platform != "win32":
+        os.fchmod(fd, mode)
+
+
 def ensure_state_dir(directory: Path) -> Path:
-    """Create ``directory`` and any parent under the state root with mode 0700."""
+    """Create ``directory`` and any parent under the state root with mode 0700 on POSIX."""
     directory.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
+    if sys.platform == "win32":
+        return directory
     root = base_state_dir()
     targets = [directory]
     if directory != root:
@@ -89,12 +112,14 @@ def ensure_state_dir(directory: Path) -> Path:
                 break
             targets.append(parent)
     for target in targets:
-        os.chmod(target, DIR_MODE)
+        _chmod_if_posix(target, DIR_MODE)
     return directory
 
 
 def tighten_permissions(directory: Path) -> None:
-    """Tighten state files left world-readable by older versions."""
+    """Tighten state files left world-readable by older versions on POSIX."""
+    if sys.platform == "win32":
+        return
     for name in (
         "state.json",
         "chrome.log",
@@ -108,16 +133,16 @@ def tighten_permissions(directory: Path) -> None:
         if not path.exists():
             continue
         with contextlib.suppress(OSError):
-            os.chmod(path, FILE_MODE)
+            _chmod_if_posix(path, FILE_MODE)
     cache_dir = directory / "cache"
     if cache_dir.is_dir():
         for path in cache_dir.glob("*.json"):
             with contextlib.suppress(OSError):
-                os.chmod(path, FILE_MODE)
+                _chmod_if_posix(path, FILE_MODE)
 
 
 def write_private_text(path: Path, content: str) -> None:
-    """Atomically write ``content`` to ``path`` with mode ``0600``."""
+    """Atomically write ``content`` to ``path`` with mode ``0600`` on POSIX."""
     ensure_state_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -125,12 +150,22 @@ def write_private_text(path: Path, content: str) -> None:
         dir=path.parent,
     )
     try:
-        os.fchmod(fd, FILE_MODE)
+        _fchmod_if_posix(fd, FILE_MODE)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
+        if sys.platform == "win32":
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_name, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01)
+        else:
+            os.replace(tmp_name, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
@@ -254,13 +289,44 @@ class State:
         return self.supervisor_pid is not None and server.alive(self.supervisor_pid)
 
 
+def _acquire_fd_lock(fd: int, *, blocking: bool) -> bool:
+    """Acquire an exclusive lock on ``fd`` (``fcntl.flock`` on POSIX, ``msvcrt`` on Windows)."""
+    if sys.platform == "win32":
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    else:
+        if blocking:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def _release_fd_lock(fd: int) -> None:
+    """Release an exclusive lock previously acquired on ``fd``."""
+    if sys.platform == "win32":
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 @contextlib.contextmanager
 def locked(
     directory: Path,
     timeout: float | None = 30.0,
     poll_interval: float = 0.05,
 ) -> Iterator[bool]:
-    """Acquire an exclusive ``flock`` on ``directory/lock``.
+    """Acquire an exclusive file lock on ``directory/lock``.
+
+    Uses ``fcntl.flock`` on POSIX and ``msvcrt.locking`` on Windows:
 
     - ``timeout=None`` blocks indefinitely until the lock is acquired.
     - ``timeout=0`` performs a single non-blocking attempt.
@@ -271,26 +337,29 @@ def locked(
     lock_path = directory / "lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, FILE_MODE)
     with contextlib.suppress(OSError):
-        os.fchmod(fd, FILE_MODE)
+        _fchmod_if_posix(fd, FILE_MODE)
     acquired = False
     try:
         if timeout is None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            acquired = True
+            if sys.platform != "win32":
+                acquired = _acquire_fd_lock(fd, blocking=True)
+            else:
+                while not acquired:
+                    acquired = _acquire_fd_lock(fd, blocking=False)
+                    if not acquired:
+                        time.sleep(poll_interval)
         else:
             deadline = time.monotonic() + max(0.0, timeout)
             while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if _acquire_fd_lock(fd, blocking=False):
                     acquired = True
                     break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(poll_interval)
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(poll_interval)
         yield acquired
     finally:
         if acquired:
             with contextlib.suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                _release_fd_lock(fd)
         os.close(fd)

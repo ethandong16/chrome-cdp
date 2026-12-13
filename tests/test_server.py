@@ -17,6 +17,17 @@ import pytest
 from chrome_cdp import server
 
 
+def _wait_exit(pid: int, timeout: float = 5.0) -> None:
+    """Wait for a launched child process to exit on both POSIX and Windows."""
+    if sys.platform != "win32":
+        os.waitpid(pid, 0)
+        return
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and server.alive(pid):
+        time.sleep(0.02)
+    assert not server.alive(pid), f"child process {pid} did not exit within {timeout}s"
+
+
 def test_switches_use_equals_form() -> None:
     flags = server.compose_flags(
         chrome="chrome",
@@ -26,7 +37,7 @@ def test_switches_use_equals_form() -> None:
     )
     assert "--remote-debugging-port=9222" in flags
     assert "--remote-debugging-address=127.0.0.1" in flags
-    assert "--user-data-dir=/tmp/p" in flags
+    assert f"--user-data-dir={Path('/tmp/p')}" in flags
     assert not any(item in ("--remote-debugging-port", "--user-data-dir") for item in flags)
     assert flags[-1] == "about:blank"
 
@@ -143,6 +154,7 @@ def test_find_chrome_missing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHROME_PATH", raising=False)
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr(server, "MACOS_APP_CANDIDATES", ())
+    monkeypatch.setattr(server, "WINDOWS_APP_RELPATHS", ())
     with pytest.raises(server.ServerError, match="no Chrome/Chromium binary found"):
         server.find_chrome()
 
@@ -159,10 +171,10 @@ def test_rotate_log_and_launch_permissions(tmp_path: Path) -> None:
     assert not log_path.exists()
 
     pid = server.launch([sys.executable, "-c", "print('hello-log')"], log_path)
-    # Wait briefly for short-lived subprocess to finish.
-    os.waitpid(pid, 0)
+    _wait_exit(pid)
     assert log_path.exists()
-    assert (log_path.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (log_path.stat().st_mode & 0o777) == 0o600
     assert "hello-log" in log_path.read_text(encoding="utf-8")
 
 
@@ -170,8 +182,9 @@ def test_alive_and_zombie_detection(monkeypatch: pytest.MonkeyPatch) -> None:
     assert server.alive(os.getpid())
     assert not server.alive(999_999_999)
 
-    monkeypatch.setattr(server, "_process_state", lambda _pid: "Z")
-    assert not server.alive(os.getpid())
+    if sys.platform != "win32":
+        monkeypatch.setattr(server, "_process_state", lambda _pid: "Z")
+        assert not server.alive(os.getpid())
 
 
 def test_owns_process_uses_cmdline_helper(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,6 +198,7 @@ def test_owns_process_uses_cmdline_helper(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_macos_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     # Force fallback path by pretending /proc does not exist.
     orig_is_dir = Path.is_dir
     orig_read_bytes = Path.read_bytes
@@ -227,6 +241,8 @@ def test_macos_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_stop_escalates_to_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("SIGKILL is POSIX-only; Windows uses taskkill /F /T")
     signals_sent: list[int] = []
     monkeypatch.setattr(server, "alive", lambda _pid: True)
     monkeypatch.setattr(server, "kill_group", lambda _pid, sig: signals_sent.append(sig))
@@ -360,9 +376,10 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
         with log.open("a", encoding="utf-8") as fh:
             fh.write("before-rotate\n")
         wait_for("before-rotate")
-        os.replace(log, tmp_path / "chrome.log.1")
-        log.write_text("after-rename\n", encoding="utf-8")
-        wait_for("after-rename")
+        if sys.platform != "win32":
+            os.replace(log, tmp_path / "chrome.log.1")
+            log.write_text("after-rename\n", encoding="utf-8")
+            wait_for("after-rename")
         os.truncate(log, 0)
         log.write_text("after-trunc\n", encoding="utf-8")
         wait_for("after-trunc")
@@ -372,7 +389,8 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
 
     out = stream.getvalue()
     assert "before-rotate" in out
-    assert "after-rename" in out
+    if sys.platform != "win32":
+        assert "after-rename" in out
     assert "after-trunc" in out
 
 
@@ -468,6 +486,7 @@ def test_wait_port_available_waits_for_listener_close() -> None:
 
 
 def test_stop_waits_for_lingering_group_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     signals_sent: list[int] = []
     checks = {"n": 0}
 
@@ -491,8 +510,20 @@ def test_pid_guards_never_signal_init_or_own_group(
 ) -> None:
     kill_calls: list[tuple[object, ...]] = []
     killpg_calls: list[tuple[object, ...]] = []
+    win_calls: list[tuple[object, ...]] = []
+
+    def fake_win_alive(pid: int) -> bool:
+        win_calls.append(("alive", pid))
+        return True
+
+    def fake_win_taskkill(pid: int, *, force: bool = False) -> bool:
+        win_calls.append(("taskkill", pid, force))
+        return True
+
     monkeypatch.setattr(os, "kill", lambda *args: kill_calls.append(args))
-    monkeypatch.setattr(os, "killpg", lambda *args: killpg_calls.append(args))
+    monkeypatch.setattr(os, "killpg", lambda *args: killpg_calls.append(args), raising=False)
+    monkeypatch.setattr(server, "_win_alive", fake_win_alive)
+    monkeypatch.setattr(server, "_win_taskkill", fake_win_taskkill)
 
     assert server.alive(process_id) is False
     server.kill_group(process_id, signal.SIGTERM)
@@ -500,6 +531,7 @@ def test_pid_guards_never_signal_init_or_own_group(
 
     assert kill_calls == []
     assert killpg_calls == []
+    assert win_calls == []
 
 
 def test_compose_flags_strips_ipv6_brackets(tmp_path: Path) -> None:
@@ -535,16 +567,19 @@ def test_address_family_resolves_hostnames() -> None:
 def test_launch_tightens_existing_log_parent(tmp_path: Path) -> None:
     parent = tmp_path / "state"
     parent.mkdir(mode=0o755)
-    parent.chmod(0o755)
+    if sys.platform != "win32":
+        parent.chmod(0o755)
     log_path = parent / "chrome.log"
 
     pid = server.launch([sys.executable, "-c", "pass"], log_path)
-    os.waitpid(pid, 0)
+    _wait_exit(pid)
 
-    assert (parent.stat().st_mode & 0o777) == 0o700
-    assert (log_path.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (parent.stat().st_mode & 0o777) == 0o700
+        assert (log_path.stat().st_mode & 0o777) == 0o600
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot rename an open log file")
 def test_follow_log_survives_missing_file_during_rotation(tmp_path: Path) -> None:
     import io
 
@@ -584,12 +619,13 @@ def _force_no_proc(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_process_group_rss_kb_linux_current_group() -> None:
-    if not Path("/proc").is_dir():
+    if sys.platform == "win32" or not Path("/proc").is_dir():
         pytest.skip("requires /proc")
     assert (server.process_group_rss_kb(os.getpgrp()) or 0) > 0
 
 
 def test_process_group_rss_kb_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     _force_no_proc(monkeypatch)
     stdout = "100 500 1024\n101 500 2048\n200 600 4096\n"
     with mock.patch.object(
@@ -608,8 +644,9 @@ def test_process_group_rss_kb_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_other_group_members_alive_ps_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     _force_no_proc(monkeypatch)
-    monkeypatch.setattr(os, "killpg", lambda *_args: None)
+    monkeypatch.setattr(os, "killpg", lambda *_args: None, raising=False)
 
     with mock.patch.object(
         subprocess,
@@ -629,10 +666,12 @@ def test_other_group_members_alive_ps_fallback(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_other_group_members_alive_missing_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+
     def missing(*_args: object) -> None:
         raise ProcessLookupError
 
-    monkeypatch.setattr(os, "killpg", missing)
+    monkeypatch.setattr(os, "killpg", missing, raising=False)
     assert server._other_group_members_alive(54321) is False
 
 
@@ -681,3 +720,145 @@ def test_close_target_reports_failure_when_both_methods_fail(
 
     monkeypatch.setattr(server, "_local_http_read", fake_read)
     assert server.close_target(41234, "ABC", bind="127.0.0.1") is False
+
+
+def test_find_chrome_windows_candidates_and_pathext(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+
+    pf = tmp_path / "Program Files"
+    chrome_exe = pf / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome_exe.parent.mkdir(parents=True)
+    chrome_exe.write_bytes(b"MZ")
+    chrome_exe.chmod(0o755)
+    monkeypatch.setenv("PROGRAMFILES", str(pf))
+    assert server.find_chrome() == str(chrome_exe)
+
+    # PATHEXT lookup on Windows PATH without explicit .exe suffix.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    edge = bin_dir / "msedge.exe"
+    edge.write_bytes(b"MZ")
+    edge.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD")
+    assert server._which("msedge") == str(edge)
+
+
+def test_windows_cmdline_ownership_and_quotes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    quoted_flag = (
+        '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" '
+        '"--user-data-dir=C:\\Users\\Alice Smith\\chrome-profile" --headless=new'
+    )
+    monkeypatch.setattr(server, "_process_cmdline", lambda _pid: quoted_flag)
+    assert server.owns_process(42, r"C:\Users\Alice Smith\chrome-profile")
+    assert server.owns_process(42, r"c:\users\alice smith\chrome-profile")
+    assert server.owns_process(42, "C:/Users/Alice Smith/chrome-profile")
+    assert not server.owns_process(42, r"C:\Users\Alice")
+    assert not server.owns_process(42, r"C:\Users\Alice Smith\chrome-profile2")
+
+    quoted_val = 'chrome.exe --user-data-dir="C:\\Users\\Alice Smith\\prof" about:blank'
+    monkeypatch.setattr(server, "_process_cmdline", lambda _pid: quoted_val)
+    assert server.owns_process(42, r"C:\Users\Alice Smith\prof")
+    assert not server.owns_process(42, r"C:\Users\Alice")
+
+    sup_cmd = '"C:\\Python312\\python.exe" -m chrome_cdp.cli _supervise --name "work" --port 9444'
+    monkeypatch.setattr(server, "_process_cmdline", lambda _pid: sup_cmd)
+    assert server.owns_supervisor_process(99, "work")
+    assert not server.owns_supervisor_process(99, "work2")
+
+
+def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(
+            args=["powershell.exe"],
+            returncode=0,
+            stdout='chrome.exe "--user-data-dir=C:\\tmp\\prof"\n',
+        ),
+    ):
+        assert server._process_cmdline(42) == 'chrome.exe "--user-data-dir=C:\\tmp\\prof"'
+
+    # Process tree: root 100 -> children 101, 102 -> grandchild 103; unrelated 200.
+    tree_stdout = (
+        "100 10 1048576\n101 100 2097152\n102 100 524288\n103 101 524288\n200 10 9999999\n"
+    )
+    assert server._parse_win_process_tree_rss_kb(tree_stdout, 100) == 4096
+    assert server._parse_win_process_tree_rss_kb(tree_stdout, 999) is None
+
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0, stdout=tree_stdout
+        ),
+    ):
+        assert server.process_group_rss_kb(100) == 4096
+
+
+def test_windows_stop_taskkill_and_launch_creationflags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    # Graceful taskkill succeeds and process exits -> no forced kill.
+    calls: list[bool] = []
+    alive_checks = {"n": 0}
+
+    def fake_alive(_pid: int) -> bool:
+        alive_checks["n"] += 1
+        return alive_checks["n"] == 1
+
+    def fake_taskkill_ok(_pid: int, *, force: bool = False) -> bool:
+        calls.append(force)
+        return True
+
+    def fake_taskkill_force_only(_pid: int, *, force: bool = False) -> bool:
+        calls.append(force)
+        return force
+
+    monkeypatch.setattr(server, "alive", fake_alive)
+    monkeypatch.setattr(server, "_win_taskkill", fake_taskkill_ok)
+    server.stop(400, timeout=0.5)
+    assert calls == [False]
+
+    # Graceful taskkill rejected (e.g. headless process without window) -> immediate force kill.
+    calls.clear()
+    monkeypatch.setattr(server, "alive", lambda _pid: True)
+    monkeypatch.setattr(server, "_win_taskkill", fake_taskkill_force_only)
+    server.stop(400, timeout=0.05)
+    assert calls == [False, True]
+
+    # kill_group dispatches to _win_taskkill.
+    calls.clear()
+    server.kill_group(400, signal.SIGTERM)
+    server.kill_group(400, signal.SIGINT)
+    assert calls == [False, True]
+
+    # launch on Windows passes creationflags instead of start_new_session.
+    popen_kwargs_seen: list[dict[str, object]] = []
+
+    class _FakeProc:
+        pid = 4321
+
+    def fake_popen(_argv: list[str], **kwargs: object) -> _FakeProc:
+        popen_kwargs_seen.append(dict(kwargs))
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    log_path = tmp_path / "win" / "chrome.log"
+    assert server.launch(["chrome.exe"], log_path) == 4321
+    assert "start_new_session" not in popen_kwargs_seen[-1]
+    assert "creationflags" in popen_kwargs_seen[-1]
