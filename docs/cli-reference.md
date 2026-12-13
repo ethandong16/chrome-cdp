@@ -87,12 +87,13 @@ Pass `--isolated` to `tabs new` (or `open`) to create a fresh CDP `BrowserContex
 Every page command accepts `--name` and `--target` (tab index, target ID prefix, or URL/title substring). Action commands dispatch real CDP mouse or keyboard input and print an incremental diff (`--no-diff` to skip, `--full` for a full snapshot, `--stats` for size stats, `--json` for structured output). Selectors support `host >>> inner` to pierce open Shadow DOM.
 
 ```bash
-chrome-cdp open https://example.com --snap       # Auto-starts Chrome if stopped
+chrome-cdp open https://example.com --snap [--selector CSS] [--max-depth N]  # Auto-starts Chrome if stopped
 chrome-cdp open https://example.com --isolated --snap  # Fresh isolated BrowserContext (separate cookies/storage)
 chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats]
-chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
+chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT] [--upload FILE...]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
+chrome-cdp upload e5 avatar.png                  # Or upload --selector "#file" a.png b.png (supports hidden inputs)
 chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
 chrome-cdp hover --selector "#menu"
 chrome-cdp hover --xy 420,310
@@ -101,13 +102,14 @@ chrome-cdp fill --selector "#email" "a@b.com"
 chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
 chrome-cdp press Control+a [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp select e3 --value ops                 # Or --label / --index
-chrome-cdp scroll down 600                       # Or into-view --ref e8
+chrome-cdp scroll down 600                       # Or into-view --ref e8 / --selector CSS / --text "Heading"
 chrome-cdp wait --text "Results" [--gone] [--timeout 15]
+chrome-cdp wait --network-idle [--timeout 15]    # Wait until in-flight fetch/XHR and CDP requests settle
 chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
 chrome-cdp shot [OUT] [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]  # Defaults to ./chrome-cdp-shot.<fmt> unless --base64
 chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
-chrome-cdp net [--failed] [-n 50] [--wait-ms 500] # Resource timings and fetch/XHR requests
+chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 500]  # Resource timings and fetch/XHR requests
 ```
 
 `hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges resource timings with live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
@@ -116,7 +118,7 @@ chrome-cdp net [--failed] [-n 50] [--wait-ms 500] # Resource timings and fetch/X
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `hover`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `upload`, `hover`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[

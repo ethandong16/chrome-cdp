@@ -10,6 +10,10 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Interactive isolated tabs via `open --isolated`, `tabs new --isolated`, and MCP `browser_open` / `browser_tabs`: `tabs ls` marks isolated tabs with `[isolated]` (and includes `isolated` and `browserContextId` in `--json` / MCP structured output), `tabs close` and `tabs prune` automatically dispose an isolated `BrowserContext` when its last page tab closes, and `tabs prune --isolated` clears all isolated tabs and empty isolated contexts.
 - `--on-dialog accept|dismiss` and `--dialog-prompt TEXT` flags on `fill` and `press` (plus `browser_act` and `browser_run` steps).
 - `>>>` open Shadow DOM piercing in `shot --selector` and `text --markdown --selector`, and same-origin iframe offset plus `cursor: pointer` fallback handling in `shot --som`.
+- Native file upload via `chrome-cdp upload` (`DOM.setFileInputFiles`, including hidden `<input type="file">` targets), `click --upload FILE...` (intercepting `Page.fileChooserOpened` via `Page.setInterceptFileChooserDialog`), `run` `upload` / `click.upload` steps, and MCP `browser_act` (`action="upload"` or `action="click"` with `files`).
+- Network log filtering via `net --type TYPES` (comma-separated or repeatable, normalizing `xmlhttprequest`/`xhr` and `img`/`image`) and `net --match REGEX`, plus matching `type` and `match` parameters on MCP `browser_net`.
+- `wait --network-idle` (tracking both live CDP `Network` events and `page_hooks.js` in-flight `fetch`/`XHR` counters across CLI invocations) and `scroll into-view --text TEXT` (`js/scroll_text.js`, supporting open Shadow DOM and same-origin iframes), across CLI, `run`, and MCP.
+- `open --selector` and `open --max-depth` snapshot scoping across CLI, `run`, and MCP `browser_open`.
 
 ### Fixed
 - Snapshot description diffs now render `old.description` under `(was: desc:...)`, and StaticText deduplication no longer drops short tokens such as `"No"` or `"on"` when they match inside longer words of an ancestor name.
