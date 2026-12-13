@@ -65,6 +65,11 @@ def _format_upload_label(abs_files: Sequence[str]) -> str:
     return f"{len(abs_files)} files"
 
 
+def _is_stale_node_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "no node with given id" in msg or "could not find node" in msg
+
+
 def _shadow_selector_parts(selector: str) -> list[str]:
     parts = [part.strip() for part in selector.split(">>>") if part.strip()]
     if not parts:
@@ -1115,6 +1120,40 @@ class BrowserPage:
                 notices=notices,
             )
 
+    def _scroll_backend_node_to_center(self, backend_id: int) -> None:
+        self.enable("DOM")
+        with contextlib.suppress(cdp.CDPError):
+            self.client.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id})
+        try:
+            resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        except cdp.CDPError as exc:
+            if _is_stale_node_error(exc):
+                raise
+            return
+        object_id = _as_dict(resolved.get("object")).get("objectId")
+        if not object_id:
+            return
+        try:
+            self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  const el = this.nodeType === 3 ? this.parentElement : this;"
+                        "  if (el && el.scrollIntoView) {"
+                        "    el.scrollIntoView({block:'center', inline:'center'});"
+                        "  }"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+        except cdp.CDPError as exc:
+            _debug(f"scrollIntoView center fallback for node {backend_id}: {exc}")
+        finally:
+            self._release_object(object_id)
+
     def _center_for_backend_node(self, backend_id: int) -> tuple[float, float]:
         self.enable("DOM")
         with contextlib.suppress(cdp.CDPError):
@@ -1273,7 +1312,15 @@ class BrowserPage:
                 )
             if isinstance(item, snapshot.SnapshotNode):
                 if item.backend_node_id is not None:
-                    cx, cy = self._center_for_backend_node(item.backend_node_id)
+                    try:
+                        cx, cy = self._center_for_backend_node(item.backend_node_id)
+                    except cdp.CDPError as exc:
+                        if _is_stale_node_error(exc):
+                            raise BrowserError(
+                                f"ref {ref!r} is stale (element no longer in DOM); "
+                                "run `chrome-cdp snap` to refresh"
+                            ) from exc
+                        raise
                     label = f"[{item.ref}] {item.role}"
                     if item.name:
                         label += f' "{item.name[:40]}"'
@@ -1602,6 +1649,8 @@ class BrowserPage:
                 data=data,
                 notices=notices,
             )
+        if not snap_after and self.instance_dir is not None:
+            snapshot.clear_cached_snapshot(self.instance_dir, self.target_id)
         return ActionResult(
             summary=summary,
             dialog=dialog_event,
@@ -1628,10 +1677,18 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         backend_id, label = self._resolve_backend_node_id(ref=ref, selector=selector)
-        self.client.send(
-            "DOM.setFileInputFiles",
-            {"files": abs_files, "backendNodeId": backend_id},
-        )
+        try:
+            self.client.send(
+                "DOM.setFileInputFiles",
+                {"files": abs_files, "backendNodeId": backend_id},
+            )
+        except cdp.CDPError as exc:
+            if ref is not None and _is_stale_node_error(exc):
+                raise BrowserError(
+                    f"ref {ref!r} is stale (element no longer in DOM); "
+                    "run `chrome-cdp snap` to refresh"
+                ) from exc
+            raise
         return self._after_action(
             f"uploaded {_format_upload_label(abs_files)} to {label}",
             baseline=baseline,
@@ -2193,8 +2250,7 @@ class BrowserPage:
         if (ref or selector) and direction == "into-view":
             _, _, backend_id, label = self._resolve_target_point(ref=ref, selector=selector)
             if backend_id is not None:
-                self.enable("DOM")
-                self.client.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id})
+                self._scroll_backend_node_to_center(backend_id)
             return self._after_action(
                 f"scrolled {label} into view",
                 baseline=baseline,

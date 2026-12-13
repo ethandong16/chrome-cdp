@@ -2175,3 +2175,80 @@ def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
     _, full_text = page.snap(vision_hints=False)
     assert "This is a sample page" in full_text
     assert page.text() == "LEFT\n\nRIGHT"
+
+
+def test_open_without_snap_clears_stale_cache_and_stale_node_error_is_actionable(
+    tmp_path: Path,
+) -> None:
+    scroll_calls: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": "https://two.test/", "title": "Two"}}}
+        if method == "DOM.resolveNode":
+            raise cdp.CDPCommandError("DOM.resolveNode", -32000, "No node with given id found")
+        if method == "Runtime.callFunctionOn":
+            scroll_calls.append(str(params.get("functionDeclaration", "")))
+            return {"result": {"value": None}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snapshot.save_cached_snapshot(
+        tmp_path,
+        "T1",
+        snapshot.Snapshot(
+            url="https://one.test/",
+            title="One",
+            nodes=[snapshot.SnapshotNode(ref="e1", role="button", name="Old", backend_node_id=999)],
+        ),
+    )
+
+    page.open("https://two.test/", wait="none", snap_after=False)
+    assert snapshot.load_cached_snapshot(tmp_path, "T1") is None
+
+    # Simulate stale cached ref whose backendNodeId no longer exists in DOM.
+    snapshot.save_cached_snapshot(
+        tmp_path,
+        "T1",
+        snapshot.Snapshot(
+            url="https://two.test/",
+            title="Two",
+            nodes=[
+                snapshot.SnapshotNode(ref="e1", role="button", name="Gone", backend_node_id=999)
+            ],
+        ),
+    )
+    with pytest.raises(browser.BrowserError, match=r"ref 'e1' is stale.*chrome-cdp snap"):
+        page.click(ref="e1")
+
+
+def test_scroll_into_view_centers_element_in_viewport(tmp_path: Path) -> None:
+    fn_decls: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-scroll"}}
+        if method == "Runtime.callFunctionOn":
+            fn_decls.append(str(params.get("functionDeclaration", "")))
+            return {"result": {"value": None}}
+        if method == "DOM.getContentQuads":
+            return {"quads": [[10, 20, 50, 20, 50, 40, 10, 40]]}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snapshot.save_cached_snapshot(
+        tmp_path,
+        "T1",
+        snapshot.Snapshot(
+            url="https://x.test/",
+            title="X",
+            nodes=[
+                snapshot.SnapshotNode(ref="e1", role="textbox", name="Date", backend_node_id=42)
+            ],
+        ),
+    )
+    res = page.scroll(direction="into-view", ref="e1", diff=False)
+    assert "scrolled" in res.summary
+    assert any("block:'center'" in decl for decl in fn_decls)

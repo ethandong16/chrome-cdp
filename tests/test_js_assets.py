@@ -782,6 +782,39 @@ def test_hit_test_detects_off_viewport_occluded_and_ok_targets() -> None:
 
 
 @requires_node
+def test_hit_test_includes_ancestor_context_for_bare_tag_occluder() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const doc = new FakeDocument();",
+            (
+                "const btn = doc.createElement('button', {id: 'behind', "
+                "rect: {left: 10, top: 10, width: 40, height: 20}});"
+            ),
+            (
+                "const modal = doc.createElement('div', {id: 'modal', className: 'modal-body', "
+                "rect: {left: 0, top: 0, width: 200, height: 200}});"
+            ),
+            (
+                "const para = doc.createElement('p', "
+                "{rect: {left: 0, top: 0, width: 200, height: 100}});"
+            ),
+            "modal.appendChild(para);",
+            "doc.body.appendChild(btn);",
+            "doc.body.appendChild(modal);",
+            "setupGlobals(doc, 1280, 800);",
+            "doc.elementFromPoint = () => para;",
+            f"eval({json.dumps(_asset('hit_test.js'))});",
+            "const res = validateHitTarget.call(btn);",
+            "console.log(JSON.stringify(res));",
+        ]
+    )
+    res = _run_node(script)
+    assert res["kind"] == "occluded"
+    assert res["occluder"] == "div#modal.modal-body > p"
+
+
+@requires_node
 def test_page_hooks_tracks_inflight_fetch_and_xhr_without_duplicate_xhr_logs() -> None:
     script = "\n".join(
         [

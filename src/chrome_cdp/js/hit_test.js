@@ -48,11 +48,28 @@ function validateHitTarget() {
     return false;
   };
   if (!within(hit, el) && !within(el, hit)) {
-    const tag = (hit.tagName || '').toLowerCase();
-    const id = hit.id ? '#' + hit.id : '';
-    const clsText = typeof hit.className === 'string' ? hit.className.trim() : '';
-    const cls = clsText ? '.' + clsText.replaceAll(' ', '.') : '';
-    const occluder = tag + id + cls;
+    const describeNode = (node) => {
+      const tag = (node.tagName || '').toLowerCase();
+      const id = node.id ? '#' + node.id : '';
+      const clsText = typeof node.className === 'string' ? node.className.trim() : '';
+      const cls = clsText ? '.' + clsText.split(/\s+/).join('.') : '';
+      return tag + id + cls;
+    };
+    let occluder = describeNode(hit);
+    if (!hit.id && !(typeof hit.className === 'string' && hit.className.trim())) {
+      let anc = hit.parentElement;
+      for (let step = 0; step < 3 && anc; step += 1) {
+        const hasCls = typeof anc.className === 'string' && anc.className.trim();
+        const role = typeof anc.getAttribute === 'function' ? anc.getAttribute('role') : '';
+        if (anc.id || hasCls || role) {
+          let ancDesc = describeNode(anc);
+          if (!anc.id && !hasCls && role) ancDesc += '[role="' + role + '"]';
+          occluder = ancDesc + ' > ' + occluder;
+          break;
+        }
+        anc = anc.parentElement;
+      }
+    }
     return {
       ok: false,
       kind: 'occluded',
