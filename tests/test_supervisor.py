@@ -561,3 +561,38 @@ def test_launch_detached_supervisor_times_out_and_cleans_up(
     with pytest.raises(server.ServerError, match="did not become ready"):
         supervisor.launch_detached_supervisor(settings, timeout=0.2)
     assert stops == [4444]
+
+
+def test_launch_detached_supervisor_matches_windows_venv_child_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    settings = _settings(name="worker1")
+    _directory, state_path, log_path = common.state_paths(settings.name)
+
+    # Simulate Windows venv launcher shim PID 5000 spawning child supervisor PID 5001.
+    def fake_launch(*_a: object, **_k: object) -> int:
+        ready = _record(0, log_path, pid=9100)
+        ready.name = "worker1"
+        ready.supervisor_pid = 5001
+        ready.started_at = 12345.0
+        ready.save(state_path)
+        return 5000
+
+    monkeypatch.setattr(server, "launch", fake_launch)
+    monkeypatch.setattr(server, "alive", lambda pid: pid in (5000, 5001, 9100))
+    monkeypatch.setattr(
+        server,
+        "owns_supervisor_process",
+        lambda pid, name: pid == 5001 and name == "worker1",
+    )
+    monkeypatch.setattr(common, "is_live", lambda _state: (True, {"Browser": "Chrome/Win"}))
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    record, info = supervisor.launch_detached_supervisor(settings, timeout=1.0)
+    assert record.pid == 9100
+    assert record.supervisor_pid == 5001
+    assert info["Browser"] == "Chrome/Win"

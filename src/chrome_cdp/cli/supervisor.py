@@ -70,6 +70,9 @@ def launch_detached_supervisor(
     """Launch a background supervisor daemon and wait until Chrome is ready."""
     directory, state_path, _ = common.state_paths(settings.name)
     sup_log = directory / "supervisor.log"
+    prev = state.State.load(state_path)
+    prev_sup_pid = prev.supervisor_pid if prev is not None else None
+    prev_started_at = prev.started_at if prev is not None else None
     argv = settings_to_supervisor_argv(settings)
     sup_pid = server.launch(argv, sup_log, max_log_bytes=server.max_log_bytes_from_env())
 
@@ -81,10 +84,26 @@ def launch_detached_supervisor(
                     f"supervisor (pid {sup_pid}) exited during startup; see {sup_log}"
                 )
             current = state.State.load(state_path)
-            if current is not None and current.supervisor_pid == sup_pid:
-                live, info = common.is_live(current)
-                if live and info is not None:
-                    return current, info
+            if current is not None and current.supervisor_pid is not None:
+                same_sup = current.supervisor_pid == sup_pid
+                # On Windows, a virtualenv python.exe launcher shim spawns the real
+                # Python child under a different PID, so os.getpid() inside _supervise
+                # differs from the shim PID returned by server.launch().
+                if (
+                    not same_sup
+                    and sys.platform == "win32"
+                    and (
+                        current.supervisor_pid != prev_sup_pid
+                        or current.started_at != prev_started_at
+                    )
+                    and server.alive(current.supervisor_pid)
+                    and server.owns_supervisor_process(current.supervisor_pid, settings.name)
+                ):
+                    same_sup = True
+                if same_sup:
+                    live, info = common.is_live(current)
+                    if live and info is not None:
+                        return current, info
             time.sleep(0.15)
         raise server.ServerError(
             f"supervised Chrome for {settings.name!r} did not become ready within {timeout:.0f}s"

@@ -192,7 +192,18 @@ def cmd_rm(args: argparse.Namespace) -> int:
             )
             return 1
         common.stop_instance(name)
-    shutil.rmtree(directory)
+    if sys.platform == "win32":
+        # Stopped Chrome/venv-shim processes may take a short moment to release handles.
+        for attempt in range(20):
+            try:
+                shutil.rmtree(directory)
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.1)
+    else:
+        shutil.rmtree(directory)
     print(f"removed instance {name!r}")
     return 0
 
