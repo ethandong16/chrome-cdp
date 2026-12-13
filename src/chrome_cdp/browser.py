@@ -70,6 +70,49 @@ def _is_stale_node_error(exc: Exception) -> bool:
     return "no node with given id" in msg or "could not find node" in msg
 
 
+def wait_for_target_ready(
+    port: int,
+    target: dict[str, Any],
+    *,
+    bind: str = "127.0.0.1",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Wait until a newly created tab finishes its initial non-blank navigation."""
+    raw_ws = str(target.get("webSocketDebuggerUrl") or "")
+    if not raw_ws:
+        return target
+    ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+    deadline = time.monotonic() + max(0.2, timeout)
+    updated = dict(target)
+    try:
+        with cdp.CDPClient.connect(ws_url, timeout=min(timeout, 5.0)) as client:
+            client.send("Runtime.enable")
+            while time.monotonic() < deadline:
+                res = client.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "({url: String(location.href || ''), "
+                            "title: String(document.title || ''), "
+                            "ready: String(document.readyState || '')})"
+                        ),
+                        "returnByValue": True,
+                    },
+                    timeout=min(3.0, max(0.2, deadline - time.monotonic())),
+                )
+                val = _as_dict(_as_dict(res.get("result")).get("value"))
+                cur_url = str(val.get("url") or "")
+                ready = str(val.get("ready") or "")
+                if cur_url and cur_url != "about:blank" and ready in ("interactive", "complete"):
+                    updated["url"] = cur_url
+                    updated["title"] = str(val.get("title") or "")
+                    break
+                time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+    except (cdp.CDPError, OSError) as exc:
+        _debug(f"wait_for_target_ready skipped: {exc}")
+    return updated
+
+
 def _shadow_selector_parts(selector: str) -> list[str]:
     parts = [part.strip() for part in selector.split(">>>") if part.strip()]
     if not parts:

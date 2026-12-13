@@ -59,6 +59,18 @@ def test_match_target_and_prune() -> None:
     with pytest.raises(targets.TargetError, match="ambiguous"):
         targets.match_target(items, "aaaa")
 
+    # All-digit target ID prefixes (including leading-zero prefixes) resolve as IDs.
+    hex_items = [
+        {"id": "AAAA1111", "type": "page", "url": "https://a.com", "title": "Alpha"},
+        {"id": "04677D0F", "type": "page", "url": "https://httpbin.org/html", "title": "Html"},
+        {"id": "9988AABB", "type": "page", "url": "https://b.com", "title": "Beta"},
+    ]
+    assert targets.match_target(hex_items, "0")["id"] == "AAAA1111"
+    assert targets.match_target(hex_items, "0467")["id"] == "04677D0F"
+    assert targets.match_target(hex_items, "9988")["id"] == "9988AABB"
+    with pytest.raises(targets.TargetError, match="out of range"):
+        targets.match_target(hex_items, "77")
+
     # Default prune removes blank + duplicate URL while preferring active tab.
     victims = targets.select_targets_to_prune(items, active_id="BBBB3333")
     assert {v["id"] for v in victims} == {"AAAA2222", "AAAA1111"}

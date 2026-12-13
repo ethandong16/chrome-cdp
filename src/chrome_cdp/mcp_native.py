@@ -1159,6 +1159,8 @@ class NativeMCPServer:
                 if isolated
                 else server.new_target(st.port, url, bind=st.bind)
             )
+            if url != "about:blank" and created.get("webSocketDebuggerUrl"):
+                created = browser.wait_for_target_ready(st.port, created, bind=st.bind)
             tid = str(created.get("id", ""))
             raw_url = created.get("url")
             resolved_url = str(raw_url) if raw_url is not None else url

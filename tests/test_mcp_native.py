@@ -1211,3 +1211,31 @@ def test_mcp_open_forwards_selector_and_max_depth(
     assert "opened https://example.com" in reply["result"]["content"][0]["text"]
     open_call = next(c for c in fake.calls if c[0] == "open")
     assert open_call[2]["selector"] == "main" and open_call[2]["max_depth"] == 3
+
+
+def test_mcp_tabs_new_waits_for_non_blank_navigation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    srv = _make_server(tmp_path)
+    waited: list[str] = []
+    monkeypatch.setattr(
+        server,
+        "new_target",
+        lambda _port, url, bind="127.0.0.1": {
+            "id": "TABWAIT1",
+            "url": url,
+            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/TABWAIT1",
+        },
+    )
+
+    def fake_wait(_port: int, target: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        waited.append(str(target["id"]))
+        return {**target, "url": "https://loaded.test/"}
+
+    monkeypatch.setattr(browser, "wait_for_target_ready", fake_wait)
+    monkeypatch.setattr(state, "set_active_target", lambda *_a, **_k: None)
+
+    out = srv._handle_tabs({"action": "new", "url": "https://loaded.test"})
+    assert waited == ["TABWAIT1"]
+    assert "https://loaded.test/" in out["content"][0]["text"]

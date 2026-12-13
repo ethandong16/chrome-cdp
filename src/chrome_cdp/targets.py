@@ -103,8 +103,20 @@ def match_target(targets: list[dict[str, Any]], spec: str) -> dict[str, Any]:
         raise TargetError("no matching browser tabs found")
     if cleaned.isdigit():
         idx = int(cleaned)
-        if 0 <= idx < len(targets):
+        is_leading_zero = len(cleaned) > 1 and cleaned.startswith("0")
+        if not is_leading_zero and 0 <= idx < len(targets):
             return targets[idx]
+        lower_num = cleaned.lower()
+        for item in targets:
+            if str(item.get("id", "")).lower() == lower_num:
+                return item
+        num_prefix_hits = [
+            item for item in targets if str(item.get("id", "")).lower().startswith(lower_num)
+        ]
+        if len(num_prefix_hits) == 1:
+            return num_prefix_hits[0]
+        if len(num_prefix_hits) > 1:
+            raise TargetError(f"ambiguous tab ID prefix {spec!r} ({len(num_prefix_hits)} matches)")
         raise TargetError(f"tab index {idx} out of range (0..{len(targets) - 1})")
 
     lower = cleaned.lower()

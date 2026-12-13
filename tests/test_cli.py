@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import cli, contexts, mcp_native, server, session, snapshot, state, targets
+from chrome_cdp import browser, cli, contexts, mcp_native, server, session, snapshot, state, targets
 from chrome_cdp.cli import common, lifecycle, mcp_cmd, supervisor
 
 
@@ -798,6 +798,28 @@ def test_tabs_new_focus_close_and_prune(
     assert "opened tab cccc5555  https://new.test" in out
     assert opened == [("https://new.test", "127.0.0.1")]
     assert state.get_active_target(home) == "cccc55556666"
+
+    # Non-blank target with webSocketDebuggerUrl waits for initial navigation readiness.
+    waited: list[str] = []
+    monkeypatch.setattr(
+        server,
+        "new_target",
+        lambda _p, target_url="about:blank", **_k: {
+            "id": "dddd77778888",
+            "url": target_url,
+            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/dddd",
+        },
+    )
+
+    def fake_wait_ready(port: int, target: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        del port
+        waited.append(str(target["id"]))
+        return {**target, "url": "https://ready.test/"}
+
+    monkeypatch.setattr(browser, "wait_for_target_ready", fake_wait_ready)
+    assert cli.main(["tabs", "new", "https://ready.test"]) == 0
+    assert waited == ["dddd77778888"]
+    assert "https://ready.test/" in capsys.readouterr().out
 
     activated: list[str] = []
 

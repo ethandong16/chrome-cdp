@@ -7,7 +7,7 @@ import json
 import sys
 from typing import Any
 
-from .. import contexts, server, snapshot, state, targets
+from .. import browser, contexts, server, snapshot, state, targets
 from . import common
 
 
@@ -55,6 +55,12 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                 if isolated
                 else server.new_target(current.port, url, bind=current.bind)
             )
+            if url != "about:blank" and created.get("webSocketDebuggerUrl"):
+                created = browser.wait_for_target_ready(
+                    current.port,
+                    created,
+                    bind=current.bind,
+                )
             tid = str(created.get("id", ""))
             if tid:
                 state.set_active_target(directory, tid)
