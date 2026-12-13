@@ -455,3 +455,72 @@ def test_statictext_dedup_preserves_short_words_inside_labeled_containers() -> N
     assert '"No"' in text
     assert '"on"' in text
     assert text.count("Go") == 1
+
+
+def test_pointer_cursor_generic_icon_with_title_gets_clickable_ref() -> None:
+    raw = [
+        _ax("1", "RootWebArea", "Table", children=["2", "3"]),
+        _ax("2", "generic", "Edit", backend_id=601, children=["2a"]),
+        _ax("2a", "image", "", backend_id=602),
+        _ax("3", "generic", "Actions", backend_id=603, children=["3a"]),
+        _ax("3a", "button", "Delete", backend_id=604),
+    ]
+    snap = snapshot.build_snapshot_from_ax_tree(
+        raw,
+        url="https://table.local",
+        title="Table",
+        clickable_backend_ids={601, 603},
+    )
+    text = snapshot.format_snapshot(snap)
+    assert '[e1] clickable "Edit"' in text
+    assert 'clickable "Actions"' not in text
+
+
+def test_collapsed_combobox_prunes_large_option_lists_but_keeps_small_ones() -> None:
+    many_options = [
+        {
+            "nodeId": f"opt-{year}",
+            "role": {"value": "option"},
+            "name": {"value": str(year)},
+            "properties": (
+                [{"name": "selected", "value": {"type": "boolean", "value": True}}]
+                if year == 2026
+                else []
+            ),
+        }
+        for year in range(1900, 2101)
+    ]
+    raw_large: list[dict[str, Any]] = [
+        _ax("1", "RootWebArea", "Datepicker", children=["2"]),
+        {
+            "nodeId": "2",
+            "role": {"value": "combobox"},
+            "name": {"value": "Year"},
+            "value": {"value": "2026"},
+            "properties": [{"name": "expanded", "value": {"type": "boolean", "value": False}}],
+            "childIds": [opt["nodeId"] for opt in many_options],
+        },
+        *many_options,
+    ]
+    snap_large = snapshot.build_snapshot_from_ax_tree(raw_large)
+    text_large = snapshot.format_snapshot(snap_large)
+    assert 'option "2026" selected' in text_large
+    assert 'option "1900"' not in text_large
+    assert 'option "2100"' not in text_large
+
+    small_options = [_ax(f"s-{i}", "option", f"Opt {i}") for i in range(4)]
+    raw_small: list[dict[str, Any]] = [
+        _ax("1", "RootWebArea", "Small", children=["2"]),
+        {
+            "nodeId": "2",
+            "role": {"value": "combobox"},
+            "name": {"value": "Choice"},
+            "properties": [{"name": "expanded", "value": {"type": "boolean", "value": False}}],
+            "childIds": [opt["nodeId"] for opt in small_options],
+        },
+        *small_options,
+    ]
+    snap_small = snapshot.build_snapshot_from_ax_tree(raw_small)
+    text_small = snapshot.format_snapshot(snap_small)
+    for i in range(4):
+        assert f'option "Opt {i}"' in text_small

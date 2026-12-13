@@ -2082,3 +2082,96 @@ def test_click_surfaces_download_notice(tmp_path: Path) -> None:
     res = page.click(xy=(10.0, 20.0), diff=False, wait_after=0.0)
     assert any("download triggered (report.txt)" in n for n in res.notices)
     assert "not supported in headless chrome-cdp" in res.format_text()
+
+
+def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
+    tmp_path: Path,
+) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://wiki.test/", "title": "Wiki"}}}
+            if "querySelectorAll('iframe, frame')" in expr:
+                return {"result": {"value": "LEFT\n\nRIGHT"}}
+            return {"result": {"objectId": "obj-container"}}
+        if method == "DOM.describeNode":
+            if params.get("objectId") == "obj-container":
+                return {"node": {"backendNodeId": 100}}
+            return {
+                "node": {
+                    "backendNodeId": 100,
+                    "children": [{"backendNodeId": 101}, {"backendNodeId": 102}],
+                }
+            }
+        if method == "Page.getFrameTree":
+            return {
+                "frameTree": {
+                    "frame": {"id": "MAIN"},
+                    "childFrames": [{"frame": {"id": "CHILD_FRAME"}}],
+                }
+            }
+        if method == "DOM.getFrameOwner":
+            return {"backendNodeId": 50}
+        if method == "Accessibility.getFullAXTree":
+            if params.get("frameId") == "CHILD_FRAME":
+                return {
+                    "nodes": [
+                        {
+                            "nodeId": "c1",
+                            "role": {"value": "RootWebArea"},
+                            "childIds": ["c2"],
+                        },
+                        {
+                            "nodeId": "c2",
+                            "role": {"value": "heading"},
+                            "name": {"value": "This is a sample page"},
+                            "parentId": "c1",
+                        },
+                    ]
+                }
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "childIds": ["2", "3", "4"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "heading"},
+                        "name": {"value": "Outside Heading"},
+                        "backendDOMNodeId": 10,
+                    },
+                    {
+                        "nodeId": "3",
+                        "role": {"value": "heading"},
+                        "name": {"value": "Inside Article"},
+                        "backendDOMNodeId": 101,
+                    },
+                    {
+                        "nodeId": "4",
+                        "role": {"value": "button"},
+                        "name": {"value": "Edit Section"},
+                        "backendDOMNodeId": 102,
+                    },
+                    {
+                        "nodeId": "5",
+                        "role": {"value": "Iframe"},
+                        "backendDOMNodeId": 50,
+                    },
+                ]
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    _, scoped_text = page.snap(selector="#mw-content-text", vision_hints=False)
+    assert "Inside Article" in scoped_text
+    assert "Edit Section" in scoped_text
+    assert "Outside Heading" not in scoped_text
+
+    _, full_text = page.snap(vision_hints=False)
+    assert "This is a sample page" in full_text
+    assert page.text() == "LEFT\n\nRIGHT"

@@ -615,7 +615,7 @@ class BrowserPage:
             frame_idx: int,
             owner_node: dict[str, Any] | None,
         ) -> None:
-            if len(child_nodes) <= 2:
+            if len(child_nodes) <= 1:
                 return
             prefix = f"f{frame_idx}:"
             remapped: list[dict[str, Any]] = []
@@ -641,6 +641,10 @@ class BrowserPage:
             child_roots = [n["nodeId"] for n in remapped if n["nodeId"] not in referenced]
             if not child_roots:
                 child_roots = [remapped[0]["nodeId"]]
+            root_set = set(child_roots)
+            for node in remapped:
+                if node["nodeId"] in root_set:
+                    node.pop("parentId", None)
 
             attach_target = owner_node if owner_node is not None else main_root
             existing_children = list(attach_target.get("childIds") or [])
@@ -854,6 +858,112 @@ class BrowserPage:
                         pointer_ids.add(bids[ni])
         return pointer_ids
 
+    def _descendant_backend_ids(self, backend_id: int) -> set[int]:
+        """Collect ``backendNodeId``s for ``backend_id`` and all its DOM descendants."""
+        try:
+            self.enable("DOM")
+            described = self.client.send(
+                "DOM.describeNode",
+                {"backendNodeId": backend_id, "depth": -1, "pierce": True},
+            )
+        except cdp.CDPError as exc:
+            _debug(f"DOM.describeNode subtree lookup skipped: {exc}")
+            return {backend_id}
+
+        collected: set[int] = set()
+
+        def _visit(node: Any) -> None:
+            if not isinstance(node, dict):
+                return
+            bid = node.get("backendNodeId")
+            if isinstance(bid, int):
+                collected.add(bid)
+            for child in node.get("children") or ():
+                _visit(child)
+            for shadow in node.get("shadowRoots") or ():
+                _visit(shadow)
+            if "contentDocument" in node:
+                _visit(node["contentDocument"])
+
+        _visit(described.get("node"))
+        collected.add(backend_id)
+        return collected
+
+    def _extract_ax_subtree(
+        self,
+        full_nodes: list[dict[str, Any]],
+        backend_id: int,
+    ) -> list[dict[str, Any]]:
+        """Extract the AX subtree rooted at ``backend_id`` from ``full_nodes``."""
+        if not full_nodes:
+            return []
+        by_id = {str(n["nodeId"]): n for n in full_nodes if isinstance(n, dict) and n.get("nodeId")}
+        root_ids: list[str] = [
+            str(n["nodeId"])
+            for n in full_nodes
+            if isinstance(n, dict) and n.get("nodeId") and n.get("backendDOMNodeId") == backend_id
+        ]
+        if not root_ids:
+            descendant_bids = self._descendant_backend_ids(backend_id)
+            matching_ids = {
+                str(n["nodeId"])
+                for n in full_nodes
+                if isinstance(n, dict)
+                and n.get("nodeId")
+                and isinstance(n.get("backendDOMNodeId"), int)
+                and n["backendDOMNodeId"] in descendant_bids
+            }
+            parent_of: dict[str, str] = {}
+            for node in full_nodes:
+                if not isinstance(node, dict) or not node.get("nodeId"):
+                    continue
+                pid = str(node["nodeId"])
+                for cid in node.get("childIds") or ():
+                    parent_of[str(cid)] = pid
+
+            def _has_matching_ancestor(nid: str) -> bool:
+                cur = parent_of.get(nid)
+                seen_anc: set[str] = set()
+                while cur and cur not in seen_anc:
+                    seen_anc.add(cur)
+                    if cur in matching_ids:
+                        return True
+                    cur = parent_of.get(cur)
+                return False
+
+            root_ids = [
+                str(n["nodeId"])
+                for n in full_nodes
+                if isinstance(n, dict)
+                and str(n.get("nodeId", "")) in matching_ids
+                and not _has_matching_ancestor(str(n["nodeId"]))
+            ]
+
+        if not root_ids:
+            return []
+
+        root_set = set(root_ids)
+        subtree: list[dict[str, Any]] = []
+        visited: set[str] = set()
+
+        def _collect(nid: str) -> None:
+            if nid in visited:
+                return
+            visited.add(nid)
+            raw = by_id.get(nid)
+            if raw is None:
+                return
+            copied = dict(raw)
+            if nid in root_set:
+                copied.pop("parentId", None)
+            subtree.append(copied)
+            for cid in raw.get("childIds") or ():
+                _collect(str(cid))
+
+        for rid in root_ids:
+            _collect(rid)
+        return subtree
+
     def snap(
         self,
         *,
@@ -887,12 +997,15 @@ class BrowserPage:
         url, title = self.page_info()
         if selector:
             backend_id = self._query_backend_node_id(selector)
-            self.enable("DOM")
-            ax_res = self.client.send(
-                "Accessibility.getPartialAXTree",
-                {"backendNodeId": backend_id, "fetchRelatives": False},
-            )
-            raw_nodes = ax_res.get("nodes") or []
+            full_nodes = self._collect_full_ax_tree()
+            raw_nodes = self._extract_ax_subtree(full_nodes, backend_id)
+            if not raw_nodes:
+                self.enable("DOM")
+                ax_res = self.client.send(
+                    "Accessibility.getPartialAXTree",
+                    {"backendNodeId": backend_id, "fetchRelatives": True},
+                )
+                raw_nodes = ax_res.get("nodes") or []
         else:
             raw_nodes = self._collect_full_ax_tree(max_depth=max_depth)
 
@@ -2191,7 +2304,7 @@ class BrowserPage:
                             "    if (!doc || d > 4) return false;"
                             "    if (doc.body && (doc.body.innerText || '').includes(t))"
                             "      return true;"
-                            "    for (const f of doc.querySelectorAll('iframe')) {"
+                            "    for (const f of doc.querySelectorAll('iframe, frame')) {"
                             "      try { if (hasText(f.contentDocument, d + 1)) return true; } "
                             "catch (_) {}"
                             "    }"
@@ -2285,7 +2398,7 @@ class BrowserPage:
             "    const t = (doc.body ? doc.body.innerText"
             "      : (doc.documentElement ? doc.documentElement.innerText : '') || '').trim();"
             "    if (t) chunks.push(t);"
-            "    for (const f of doc.querySelectorAll('iframe')) {"
+            "    for (const f of doc.querySelectorAll('iframe, frame')) {"
             "      try { if (f.contentDocument) collect(f.contentDocument, d + 1); } catch (_) {}"
             "    }"
             "  }"

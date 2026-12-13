@@ -44,6 +44,8 @@ INTERACTIVE_ROLES: frozenset[str] = frozenset(
     }
 )
 
+_MAX_COLLAPSED_OPTIONS = 15
+
 HOIST_ROLES: frozenset[str] = frozenset(
     {
         "none",
@@ -493,11 +495,48 @@ def build_snapshot_from_ax_tree(
     effective_all_refs = all_refs and not interactive_only
     clickable_set = clickable_backend_ids or set()
 
+    def _count_options(root_ids: list[str]) -> int:
+        stack = list(root_ids)
+        seen_ids: set[str] = set()
+        count = 0
+        while stack:
+            cur_id = stack.pop()
+            if cur_id in seen_ids:
+                continue
+            seen_ids.add(cur_id)
+            node = by_id.get(cur_id)
+            if node is None:
+                continue
+            r = (_ax_str(node.get("role")) or "generic").lower()
+            if r == "option":
+                count += 1
+            stack.extend(str(c) for c in (node.get("childIds") or ()))
+        return count
+
+    def _has_interactive_descendant(root_ids: list[str], *, limit: int = 32) -> bool:
+        stack = list(root_ids)
+        seen_ids: set[str] = set()
+        while stack and len(seen_ids) < limit:
+            cur_id = stack.pop()
+            if cur_id in seen_ids:
+                continue
+            seen_ids.add(cur_id)
+            node = by_id.get(cur_id)
+            if node is None:
+                continue
+            r = (_ax_str(node.get("role")) or "generic").lower()
+            if r in INTERACTIVE_ROLES:
+                return True
+            stack.extend(str(c) for c in (node.get("childIds") or ()))
+        return False
+
     def _walk(
         node_id: str,
         depth: int,
         ancestor_names: tuple[str, ...],
         inside_interactive: bool = False,
+        *,
+        skip_unselected_options: bool = False,
     ) -> None:
         if node_id in visited:
             return
@@ -514,7 +553,13 @@ def build_snapshot_from_ax_tree(
             if _is_hidden_ignored(raw):
                 return
             for cid in children:
-                _walk(cid, depth, ancestor_names, inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    ancestor_names,
+                    inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         role_raw = _ax_str(raw.get("role")) or "generic"
@@ -522,7 +567,13 @@ def build_snapshot_from_ax_tree(
 
         if role_lower in ("rootwebarea", "webarea"):
             for cid in children:
-                _walk(cid, depth, ancestor_names, inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    ancestor_names,
+                    inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         name = _ax_str(raw.get("name"))
@@ -535,6 +586,8 @@ def build_snapshot_from_ax_tree(
         states = _format_states(props, role_lower)
         if not include_urls:
             states = [st for st in states if not st.startswith("href=")]
+        if skip_unselected_options and role_lower == "option" and "selected" not in states:
+            return
 
         is_focusable = props.get("focusable") is True
         is_editable = props.get("editable") in ("plaintext", "richtext", True)
@@ -593,10 +646,42 @@ def build_snapshot_from_ax_tree(
 
         next_inside_interactive = inside_interactive or is_interactive
 
+        # Promote cursor:pointer elements with a label/title (e.g. <span title="Edit"><svg/></span>)
+        # when they do not wrap other interactive controls.
+        clickable_label = name or description
+        if (
+            role_lower in HOIST_ROLES
+            and not is_interactive
+            and not inside_interactive
+            and backend_id is not None
+            and backend_id in clickable_set
+            and clickable_label
+            and len(clickable_label) <= 80
+            and not _has_interactive_descendant(children)
+        ):
+            result_nodes.append(
+                SnapshotNode(
+                    ref=_next_ref(backend_id),
+                    role="clickable",
+                    name=_truncate(clickable_label, max_text * 2),
+                    depth=depth if not interactive_only else 0,
+                    backend_node_id=backend_id,
+                    interactive=True,
+                    states=states,
+                )
+            )
+            return
+
         # Drop purely decorative / unnamed layout containers while hoisting children.
         if role_lower in HOIST_ROLES and not is_interactive:
             for cid in children:
-                _walk(cid, depth, ancestor_names, next_inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    ancestor_names,
+                    next_inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         if role_lower in ("inlinetextbox", "linebreak"):
@@ -606,7 +691,13 @@ def build_snapshot_from_ax_tree(
             # In interactive-only mode, hoist all non-interactive containers cleanly.
             next_anc = (*ancestor_names, name) if name else ancestor_names
             for cid in children:
-                _walk(cid, depth, next_anc, next_inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    next_anc,
+                    next_inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         # Skip unnamed structural containers with no useful state.
@@ -619,7 +710,13 @@ def build_snapshot_from_ax_tree(
             and not states
         ):
             for cid in children:
-                _walk(cid, depth, ancestor_names, next_inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    ancestor_names,
+                    next_inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         # Skip unnamed empty images/SVGs.
@@ -629,7 +726,13 @@ def build_snapshot_from_ax_tree(
         # Landmarks without names only add noise; hoist their children.
         if role_lower in LANDMARK_ROLES and not name and not states and not is_interactive:
             for cid in children:
-                _walk(cid, depth, ancestor_names, next_inside_interactive)
+                _walk(
+                    cid,
+                    depth,
+                    ancestor_names,
+                    next_inside_interactive,
+                    skip_unselected_options=skip_unselected_options,
+                )
             return
 
         normalized_role = "img" if role_lower == "image" else role_lower
@@ -661,8 +764,19 @@ def build_snapshot_from_ax_tree(
         # only recurse if children themselves might contain interactive controls.
         next_anc = (*ancestor_names, name) if name else ancestor_names
         next_depth = depth + 1 if not interactive_only else 0
+        child_skip_options = skip_unselected_options or (
+            role_lower == "combobox"
+            and "collapsed" in states
+            and _count_options(children) > _MAX_COLLAPSED_OPTIONS
+        )
         for cid in children:
-            _walk(cid, next_depth, next_anc, next_inside_interactive)
+            _walk(
+                cid,
+                next_depth,
+                next_anc,
+                next_inside_interactive,
+                skip_unselected_options=child_skip_options,
+            )
 
     for root_id in roots:
         _walk(root_id, 0, ())
