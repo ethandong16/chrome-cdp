@@ -282,6 +282,8 @@ def cmd_fill(args: argparse.Namespace) -> int:
                 diff=not bool(args.no_diff),
                 full_snap=bool(args.full),
                 stats=bool(args.stats),
+                on_dialog=args.on_dialog,
+                dialog_prompt=args.dialog_prompt,
             )
         _print_action(res, as_json=bool(args.json))
         return 0
@@ -297,6 +299,8 @@ def cmd_press(args: argparse.Namespace) -> int:
                 diff=not bool(args.no_diff),
                 full_snap=bool(args.full),
                 stats=bool(args.stats),
+                on_dialog=args.on_dialog,
+                dialog_prompt=args.dialog_prompt,
             )
         _print_action(res, as_json=bool(args.json))
         return 0
@@ -590,6 +594,12 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     )
     fill_p.add_argument("--delay-ms", type=int, default=0, help="per-character typing delay (ms)")
     fill_p.add_argument("--submit", action="store_true", help="press Enter after inserting text")
+    fill_p.add_argument(
+        "--on-dialog",
+        choices=("accept", "dismiss"),
+        help="auto-handle JS alert/confirm/prompt opened by fill",
+    )
+    fill_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
     fill_p.add_argument("--no-diff", action="store_true")
     fill_p.add_argument("--full", action="store_true")
     fill_p.add_argument("--stats", action="store_true")
@@ -599,6 +609,12 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     press_p = sub.add_parser("press", help="press a key or chord (e.g. Enter, Control+a)")
     _add_target_flags(press_p)
     press_p.add_argument("key")
+    press_p.add_argument(
+        "--on-dialog",
+        choices=("accept", "dismiss"),
+        help="auto-handle JS alert/confirm/prompt opened by press",
+    )
+    press_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
     press_p.add_argument("--no-diff", action="store_true")
     press_p.add_argument("--full", action="store_true")
     press_p.add_argument("--stats", action="store_true")

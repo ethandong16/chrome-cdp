@@ -472,6 +472,36 @@ def test_text_markdown_tables_lists_links_and_hidden_nodes() -> None:
 
 
 @requires_node
+def test_text_markdown_supports_shadow_pierce_selector() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const doc = new FakeDocument();",
+            "const outside = doc.createElement('p');",
+            "outside.appendChild(new FakeText('Outside text'));",
+            "const host = doc.createElement('div', {id: 'host'});",
+            "const shadow = new FakeShadowRoot(host);",
+            "host.shadowRoot = shadow;",
+            "const panel = doc.createElement('section', {className: 'panel'});",
+            "const h2 = doc.createElement('h2');",
+            "h2.appendChild(new FakeText('Shadow Section'));",
+            "panel.appendChild(h2);",
+            "shadow.appendChild(panel);",
+            "doc.body.appendChild(outside);",
+            "doc.body.appendChild(host);",
+            "setupGlobals(doc);",
+            (
+                f"const result = runAsset({json.dumps(_asset('text_markdown.js'))}, "
+                "['#host >>> .panel']);"
+            ),
+            "console.log(JSON.stringify(result));",
+        ]
+    )
+    text = _run_node(script)
+    assert text == "## Shadow Section"
+
+
+@requires_node
 def test_auth_probe_shadow_iframe_otp_and_honeypots() -> None:
     script = "\n".join(
         [

@@ -1,6 +1,22 @@
 ((selector) => {
+  function queryShadowSelector(spec) {
+    const parts = String(spec)
+      .split('>>>')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (!parts.length) return null;
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root ? root.querySelector(parts[i]) : null;
+      if (!el) return null;
+      if (i < parts.length - 1) root = el.shadowRoot || null;
+    }
+    return el;
+  }
+
   const root = selector
-    ? document.querySelector(selector)
+    ? queryShadowSelector(selector)
     : (document.body || document.documentElement);
   if (!root) return null;
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);

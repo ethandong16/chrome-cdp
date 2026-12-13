@@ -1468,3 +1468,184 @@ def test_discard_isolated_restores_previous_active_target_and_disposes(
     # Second call is a no-op.
     page.discard_isolated()
     assert disposed == ["CTX_ISO_NAV"]
+
+
+def test_oopif_ignores_foreign_tabs_and_contexts_while_stitching_nested_frames(
+    tmp_path: Path,
+) -> None:
+    main_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Host"},
+            "childIds": ["2"],
+        },
+        {"nodeId": "2", "role": {"value": "Iframe"}, "backendDOMNodeId": 79},
+    ]
+    outer_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Outer"},
+            "childIds": ["2", "3"],
+        },
+        {"nodeId": "2", "role": {"value": "Iframe"}, "backendDOMNodeId": 179},
+        {
+            "nodeId": "3",
+            "role": {"value": "button"},
+            "name": {"value": "Outer Btn"},
+            "backendDOMNodeId": 180,
+        },
+    ]
+    inner_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Inner"},
+            "childIds": ["2", "3"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "button"},
+            "name": {"value": "Inner Btn"},
+            "backendDOMNodeId": 280,
+        },
+        {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": "Nested"}},
+    ]
+    foreign_nodes: list[dict[str, Any]] = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Foreign"},
+            "childIds": ["2", "3"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "button"},
+            "name": {"value": "Secret Other Tab"},
+            "backendDOMNodeId": 999,
+        },
+        {"nodeId": "3", "role": {"value": "StaticText"}, "name": {"value": "Leak"}},
+    ]
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        sid = client.last_session_id
+        if method == "Page.getFrameTree":
+            if sid == "S_OUTER":
+                return {"frameTree": {"frame": {"id": "F_OUTER"}}}
+            if sid == "S_INNER":
+                return {"frameTree": {"frame": {"id": "F_INNER"}}}
+            if sid == "S_OTHER_TAB":
+                return {"frameTree": {"frame": {"id": "F_OTHER_TAB"}}}
+            return {"frameTree": {"frame": {"id": "F_MAIN"}}}
+        if method == "Target.getTargets":
+            return {
+                "targetInfos": [
+                    {"targetId": "T_MAIN", "type": "page", "browserContextId": "CTX_A"},
+                    # Reverse order (inner before outer) plus foreign-tab/context targets.
+                    {"targetId": "T_INNER", "type": "iframe", "browserContextId": "CTX_A"},
+                    {"targetId": "T_OTHER_TAB", "type": "iframe", "browserContextId": "CTX_A"},
+                    {"targetId": "T_ISOLATED_CTX", "type": "iframe", "browserContextId": "CTX_B"},
+                    {"targetId": "T_OUTER", "type": "iframe", "browserContextId": "CTX_A"},
+                ]
+            }
+        if method == "Target.attachToTarget":
+            tid = params["targetId"]
+            assert tid != "T_ISOLATED_CTX"
+            return {
+                "sessionId": {
+                    "T_INNER": "S_INNER",
+                    "T_OUTER": "S_OUTER",
+                    "T_OTHER_TAB": "S_OTHER_TAB",
+                }[tid]
+            }
+        if method == "Target.detachFromTarget":
+            return {}
+        if method == "DOM.getFrameOwner":
+            fid = params.get("frameId")
+            if fid == "F_OUTER" and sid is None:
+                return {"backendNodeId": 79}
+            if fid == "F_INNER" and sid == "S_OUTER":
+                return {"backendNodeId": 179}
+            raise cdp.CDPCommandError(method, -32000, "No frame with given id found")
+        if method == "Accessibility.getFullAXTree":
+            if sid == "S_OUTER":
+                return {"nodes": outer_nodes}
+            if sid == "S_INNER":
+                return {"nodes": inner_nodes}
+            if sid == "S_OTHER_TAB":
+                return {"nodes": foreign_nodes}
+            return {"nodes": main_nodes}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T_MAIN", instance_dir=tmp_path, browser_context_id="CTX_A")
+    nodes = page._collect_full_ax_tree()
+
+    names = [n.get("name", {}).get("value") for n in nodes]
+    assert "Outer Btn" in names
+    assert "Inner Btn" in names
+    assert "Secret Other Tab" not in names
+    assert not any(
+        method == "Accessibility.getFullAXTree" and sid == "S_OTHER_TAB"
+        for method, _, sid in client.sessions
+    )
+    detached = {p["sessionId"] for m, p in client.calls if m == "Target.detachFromTarget"}
+    assert {"S_INNER", "S_OUTER", "S_OTHER_TAB"} <= detached
+
+
+def test_shot_supports_shadow_pierce_selector_and_fill_stops_on_focus_dialog(
+    tmp_path: Path,
+) -> None:
+    seen_evals: list[str] = []
+    inserted: list[str] = []
+    handled: list[dict[str, Any]] = []
+
+    def shot_handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            seen_evals.append(expr)
+            if "getBoundingClientRect" in expr:
+                return {
+                    "result": {"value": {"x": 5, "y": 6, "width": 50, "height": 20, "scale": 1}}
+                }
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        if method == "Page.captureScreenshot":
+            assert params["clip"] == {"x": 5, "y": 6, "width": 50, "height": 20, "scale": 1}
+            return {"data": base64.b64encode(b"\x89PNG").decode("ascii")}
+        return {}
+
+    shot_client: Any = _MockCDP(shot_handler)
+    shot_page = browser.BrowserPage(shot_client, "T1", instance_dir=tmp_path)
+    shot_res = shot_page.shot(selector="#host >>> #card")
+    assert shot_res.data == b"\x89PNG"
+    assert any(
+        "shadowRoot" in expr and '"#host"' in expr and '"#card"' in expr for expr in seen_evals
+    )
+
+    def dialog_on_fill_handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mousePressed":
+            return None, {
+                "method": "Page.javascriptDialogOpening",
+                "params": {"type": "alert", "message": "Focus blocked"},
+            }
+        if method == "Page.handleJavaScriptDialog":
+            handled.append(params)
+            return {}
+        if method == "Input.insertText":
+            inserted.append(str(params.get("text", "")))
+            return {}
+        return {}
+
+    fill_client: Any = _MockCDP(dialog_on_fill_handler)
+    fill_page = browser.BrowserPage(fill_client, "T2", instance_dir=tmp_path)
+    fill_res = fill_page.fill(
+        "should-not-type",
+        xy=(10.0, 20.0),
+        diff=False,
+        wait_after=0.0,
+        on_dialog="accept",
+    )
+    assert inserted == []
+    assert handled == [{"accept": True}]
+    assert "[accepted]" in fill_res.format_text()

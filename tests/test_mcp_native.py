@@ -444,8 +444,26 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     assert fake.calls[-1][0] == "click"
     assert fake.calls[-1][1]["button"] == "right"
 
-    srv._handle_act(page, {"action": "press", "key": "Enter"})
+    srv._handle_act(
+        page, {"action": "press", "key": "Enter", "on_dialog": "dismiss", "prompt": "no"}
+    )
     assert fake.calls[-1][0:2] == ("press", "Enter")
+    assert fake.calls[-1][2]["on_dialog"] == "dismiss"
+    assert fake.calls[-1][2]["dialog_prompt"] == "no"
+
+    srv._handle_act(
+        page,
+        {
+            "action": "fill",
+            "ref": "e1",
+            "value": "hi",
+            "on_dialog": "accept",
+            "prompt": "ok",
+        },
+    )
+    assert fake.calls[-1][0:2] == ("fill", "hi")
+    assert fake.calls[-1][2]["on_dialog"] == "accept"
+    assert fake.calls[-1][2]["dialog_prompt"] == "ok"
 
     srv._handle_act(page, {"action": "select", "ref": "e1", "value": "v1"})
     assert fake.calls[-1][0] == "select"

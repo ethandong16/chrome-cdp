@@ -933,9 +933,18 @@ class NativeMCPServer:
                 diff=diff,
                 full_snap=full,
                 stats=stats,
+                on_dialog=on_dialog,
+                dialog_prompt=dialog_prompt,
             )
         if action == "press":
-            return page.press(str(args["key"]), diff=diff, full_snap=full, stats=stats)
+            return page.press(
+                str(args["key"]),
+                diff=diff,
+                full_snap=full,
+                stats=stats,
+                on_dialog=on_dialog,
+                dialog_prompt=dialog_prompt,
+            )
         if action == "select":
             return page.select(
                 ref=ref,

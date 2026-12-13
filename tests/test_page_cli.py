@@ -547,3 +547,37 @@ def test_cmd_run_isolated_uses_ephemeral_context_and_rejects_target(
 
     assert page.cmd_run(_parse(["run", "--isolated", "--target", "0", '[{"text": true}]'])) == 1
     assert "--isolated cannot be combined with --target" in capsys.readouterr().err
+
+
+def test_cmd_fill_and_press_forward_on_dialog_options(fake_page: _FakePage) -> None:
+    assert (
+        page.cmd_fill(
+            _parse(
+                [
+                    "fill",
+                    "e1",
+                    "hello",
+                    "--on-dialog",
+                    "accept",
+                    "--dialog-prompt",
+                    "yes",
+                ]
+            )
+        )
+        == 0
+    )
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "fill"
+    assert kwargs["on_dialog"] == "accept"
+    assert kwargs["dialog_prompt"] == "yes"
+
+    assert (
+        page.cmd_press(
+            _parse(["press", "Enter", "--on-dialog", "dismiss", "--dialog-prompt", "no"])
+        )
+        == 0
+    )
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "press"
+    assert kwargs["on_dialog"] == "dismiss"
+    assert kwargs["dialog_prompt"] == "no"

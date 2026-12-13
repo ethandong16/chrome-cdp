@@ -407,6 +407,29 @@ def _is_benign_redirect(requested: str, final: str) -> bool:
     return old_path == new_path and old.query == new.query
 
 
+def _shadow_selector_parts(selector: str) -> list[str]:
+    parts = [part.strip() for part in selector.split(">>>") if part.strip()]
+    if not parts:
+        raise BrowserError(f"empty selector: {selector!r}")
+    return parts
+
+
+def _shadow_query_js(selector: str, action_body: str) -> str:
+    parts = _shadow_selector_parts(selector)
+    return (
+        "((parts) => {"
+        "  let root = document;"
+        "  let el = null;"
+        "  for (let i = 0; i < parts.length; i++) {"
+        "    el = root ? root.querySelector(parts[i]) : null;"
+        "    if (!el) return null;"
+        "    if (i < parts.length - 1) root = el.shadowRoot || null;"
+        "  }"
+        f"  {action_body}"
+        f"}})({json.dumps(parts)})"
+    )
+
+
 def _remove_event_listener(client: Any, method: str, callback: Any) -> None:
     """Detach a callback, supporting clients with or without an explicit ``off`` API."""
     off = getattr(client, "off", None)
@@ -914,21 +937,7 @@ class BrowserPage:
         """Resolve a CSS selector (supporting ``host >>> inner`` shadow pierce)."""
         self.enable("DOM")
         self.enable("Runtime")
-        parts = [part.strip() for part in selector.split(">>>") if part.strip()]
-        if not parts:
-            raise BrowserError(f"empty selector: {selector!r}")
-        js = (
-            "((parts) => {"
-            "  let root = document;"
-            "  let el = null;"
-            "  for (let i = 0; i < parts.length; i++) {"
-            "    el = root ? root.querySelector(parts[i]) : null;"
-            "    if (!el) return null;"
-            "    if (i < parts.length - 1) root = el.shadowRoot || null;"
-            "  }"
-            "  return el;"
-            f"}})({json.dumps(parts)})"
-        )
+        js = _shadow_query_js(selector, "return el;")
         res = self.client.send(
             "Runtime.evaluate",
             {"expression": js, "returnByValue": False},
@@ -973,11 +982,30 @@ class BrowserPage:
         depth_param = max_depth + 6 if max_depth is not None else None
         stitched_frames: set[str] = set()
 
+        def _resolve_owner(
+            fid: str,
+            owner_session_ids: list[str | None],
+        ) -> tuple[bool, dict[str, Any] | None]:
+            for session_id in owner_session_ids:
+                try:
+                    owner_res = self.client.send(
+                        "DOM.getFrameOwner",
+                        {"frameId": fid},
+                        session_id=session_id,
+                    )
+                except cdp.CDPError as exc:
+                    _debug(f"DOM.getFrameOwner({fid}) skipped: {exc}")
+                    continue
+                owner_bid = owner_res.get("backendNodeId")
+                owner_node = by_backend.get(owner_bid) if isinstance(owner_bid, int) else None
+                return True, owner_node
+            return False, None
+
         def _stitch(
             child_nodes: list[dict[str, Any]],
             fid: str,
             frame_idx: int,
-            owner_session_ids: list[str | None],
+            owner_node: dict[str, Any] | None,
         ) -> None:
             if len(child_nodes) <= 2:
                 return
@@ -1005,23 +1033,6 @@ class BrowserPage:
             child_roots = [n["nodeId"] for n in remapped if n["nodeId"] not in referenced]
             if not child_roots:
                 child_roots = [remapped[0]["nodeId"]]
-
-            owner_node: dict[str, Any] | None = None
-            for session_id in owner_session_ids:
-                try:
-                    owner_res = self.client.send(
-                        "DOM.getFrameOwner",
-                        {"frameId": fid},
-                        session_id=session_id,
-                    )
-                except cdp.CDPError as exc:
-                    _debug(f"DOM.getFrameOwner({fid}) skipped: {exc}")
-                    continue
-                owner_bid = owner_res.get("backendNodeId")
-                if isinstance(owner_bid, int):
-                    owner_node = by_backend.get(owner_bid)
-                if owner_node is not None:
-                    break
 
             attach_target = owner_node if owner_node is not None else main_root
             existing_children = list(attach_target.get("childIds") or [])
@@ -1055,6 +1066,7 @@ class BrowserPage:
                 _gather_frames(ch, depth + 1)
 
         _gather_frames(root_ft, 0)
+        known_page_frame_ids = set(child_frame_ids)
 
         try:
             self.enable("DOM")
@@ -1076,10 +1088,12 @@ class BrowserPage:
             except cdp.CDPError as exc:
                 _debug(f"child frame {fid} AX tree skipped: {exc}")
                 continue
-            _stitch(child_nodes, fid, frame_count, [None])
+            _, owner_node = _resolve_owner(fid, [None])
+            _stitch(child_nodes, fid, frame_count, owner_node)
 
-        # Out-of-process iframes live in separate targets. Attach to each target with a
-        # flattened session so its AX tree can be fetched and stitched into the same map.
+        # Out-of-process iframes live in separate targets. Attach only to targets in
+        # the same BrowserContext and verify ownership via DOM.getFrameOwner from this
+        # page (or its verified OOPIFs) so other tabs' iframes never bleed in.
         attached_sessions: list[str] = []
         try:
             try:
@@ -1087,16 +1101,37 @@ class BrowserPage:
             except cdp.CDPError as exc:
                 _debug(f"Target.getTargets unavailable: {exc}")
                 return merged
+            target_infos = [
+                item for item in (target_res.get("targetInfos") or ()) if isinstance(item, dict)
+            ]
+            current_ctx = self.browser_context_id
+            if not current_ctx:
+                for item in target_infos:
+                    if item.get("targetId") == self.target_id:
+                        raw_ctx = item.get("browserContextId")
+                        if isinstance(raw_ctx, str) and raw_ctx:
+                            current_ctx = raw_ctx
+                        break
+
             oopif_target_ids: list[str] = []
-            for item in target_res.get("targetInfos") or ():
-                if not isinstance(item, dict) or item.get("type") != "iframe":
+            for item in target_infos:
+                if item.get("type") != "iframe":
+                    continue
+                item_ctx = item.get("browserContextId")
+                if (
+                    current_ctx
+                    and isinstance(item_ctx, str)
+                    and item_ctx
+                    and item_ctx != current_ctx
+                ):
                     continue
                 tid = item.get("targetId")
                 if isinstance(tid, str) and tid:
                     oopif_target_ids.append(tid)
 
+            pending_oopifs: list[tuple[str, str, str]] = []
             for tid in oopif_target_ids:
-                if frame_count >= 24:
+                if frame_count >= 24 or len(pending_oopifs) >= 48:
                     break
                 try:
                     attach_res = self.client.send(
@@ -1124,26 +1159,41 @@ class BrowserPage:
                     continue
                 if oopif_fid in stitched_frames:
                     continue
-                if frame_count >= 24:
-                    break
+                pending_oopifs.append((tid, session_id, oopif_fid))
 
-                child_params = {}
-                if depth_param is not None:
-                    child_params["depth"] = depth_param
-                try:
-                    child_nodes = list(
-                        self.client.send(
-                            "Accessibility.getFullAXTree",
-                            child_params,
-                            session_id=session_id,
-                        ).get("nodes")
-                        or []
-                    )
-                except cdp.CDPError as exc:
-                    _debug(f"OOPIF frame {oopif_fid} AX tree skipped: {exc}")
-                    continue
-                frame_count += 1
-                _stitch(child_nodes, oopif_fid, frame_count, [None, *attached_sessions])
+            verified_sessions: list[str | None] = [None]
+            while pending_oopifs and frame_count < 24:
+                progressed = False
+                remaining_oopifs: list[tuple[str, str, str]] = []
+                for tid, session_id, oopif_fid in pending_oopifs:
+                    if frame_count >= 24:
+                        break
+                    owned, owner_node = _resolve_owner(oopif_fid, verified_sessions)
+                    if not owned and oopif_fid not in known_page_frame_ids:
+                        remaining_oopifs.append((tid, session_id, oopif_fid))
+                        continue
+                    progressed = True
+                    verified_sessions.append(session_id)
+                    child_params = {}
+                    if depth_param is not None:
+                        child_params["depth"] = depth_param
+                    try:
+                        child_nodes = list(
+                            self.client.send(
+                                "Accessibility.getFullAXTree",
+                                child_params,
+                                session_id=session_id,
+                            ).get("nodes")
+                            or []
+                        )
+                    except cdp.CDPError as exc:
+                        _debug(f"OOPIF frame {oopif_fid} AX tree skipped: {exc}")
+                        continue
+                    frame_count += 1
+                    _stitch(child_nodes, oopif_fid, frame_count, owner_node)
+                if not progressed:
+                    break
+                pending_oopifs = remaining_oopifs
         finally:
             for session_id in attached_sessions:
                 try:
@@ -1555,6 +1605,44 @@ class BrowserPage:
         finally:
             self._release_object(object_id)
 
+    def _finish_dialog_action(
+        self,
+        summary: str,
+        *,
+        baseline: snapshot.Snapshot | None,
+        latest: snapshot.Snapshot | None,
+        diff: bool,
+        full_snap: bool,
+        wait_after: float,
+        stats: bool,
+        dialog_event: dict[str, Any] | None,
+        on_dialog: str | None,
+        dialog_prompt: str | None,
+    ) -> ActionResult:
+        handled_dialog = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
+        if handled_dialog is not None and handled_dialog.get("_handled"):
+            res = self._after_action(
+                summary,
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                full_snap=full_snap,
+                wait_after=wait_after,
+                stats=stats,
+            )
+            res.dialog = handled_dialog
+            return res
+        return self._after_action(
+            summary,
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+            dialog=handled_dialog,
+        )
+
     def _maybe_handle_dialog(
         self,
         dialog_event: dict[str, Any] | None,
@@ -1849,20 +1937,7 @@ class BrowserPage:
                 break
 
         verb = "double-clicked" if double else ("right-clicked" if button == "right" else "clicked")
-        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
-        if dialog_event is not None and dialog_event.get("_handled"):
-            res = self._after_action(
-                f"{verb} {label}",
-                baseline=baseline,
-                latest=latest,
-                diff=diff,
-                full_snap=full_snap,
-                wait_after=wait_after,
-                stats=stats,
-            )
-            res.dialog = dialog_event
-            return res
-        return self._after_action(
+        return self._finish_dialog_action(
             f"{verb} {label}",
             baseline=baseline,
             latest=latest,
@@ -1870,7 +1945,9 @@ class BrowserPage:
             full_snap=full_snap,
             wait_after=wait_after,
             stats=stats,
-            dialog=dialog_event,
+            dialog_event=dialog_event,
+            on_dialog=on_dialog,
+            dialog_prompt=dialog_prompt,
         )
 
     def hover(
@@ -2257,6 +2334,7 @@ class BrowserPage:
         latest = self._load_latest_snapshot()
 
         has_target = ref is not None or selector is not None or xy is not None
+        dialog_event: dict[str, Any] | None = None
         if has_target:
             cx, cy, backend_id, label = self._resolve_target_point(
                 ref=ref, selector=selector, xy=xy
@@ -2267,7 +2345,7 @@ class BrowserPage:
                 "Input.dispatchMouseEvent",
                 {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
             )
-            self.client.send(
+            _, ev = self.client.send_or_event(
                 "Input.dispatchMouseEvent",
                 {
                     "type": "mousePressed",
@@ -2277,19 +2355,26 @@ class BrowserPage:
                     "buttons": 1,
                     "clickCount": 1,
                 },
+                interrupt_events=set(_DIALOG_EVENTS),
             )
-            self.client.send(
-                "Input.dispatchMouseEvent",
-                {
-                    "type": "mouseReleased",
-                    "x": cx,
-                    "y": cy,
-                    "button": "left",
-                    "buttons": 0,
-                    "clickCount": 1,
-                },
-            )
-            if backend_id is not None:
+            if ev is not None:
+                dialog_event = _as_dict(ev.get("params"))
+            else:
+                _, ev = self.client.send_or_event(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseReleased",
+                        "x": cx,
+                        "y": cy,
+                        "button": "left",
+                        "buttons": 0,
+                        "clickCount": 1,
+                    },
+                    interrupt_events=set(_DIALOG_EVENTS),
+                )
+                if ev is not None:
+                    dialog_event = _as_dict(ev.get("params"))
+            if dialog_event is None and backend_id is not None:
                 with contextlib.suppress(cdp.CDPError):
                     self.client.send("DOM.focus", {"backendNodeId": backend_id})
         elif append:
@@ -2300,14 +2385,15 @@ class BrowserPage:
                 "fill requires a ref, --selector, or --xy (or pass --append to type into focus)"
             )
 
-        if not append:
+        if dialog_event is None and not append:
             select_all = "Meta+a" if sys.platform == "darwin" else "Control+a"
-            self._dispatch_key_chord(select_all)
-            self._dispatch_key_chord("Backspace")
-            if backend_id is not None:
+            dialog_event = self._dispatch_key_chord(select_all)
+            if dialog_event is None:
+                dialog_event = self._dispatch_key_chord("Backspace")
+            if dialog_event is None and backend_id is not None:
                 self._ensure_input_cleared(backend_id)
 
-        if value:
+        if dialog_event is None and value:
             if delay_ms > 0:
                 delay_s = delay_ms / 1000.0
                 for ch in value:
@@ -2316,31 +2402,20 @@ class BrowserPage:
             else:
                 self.client.send("Input.insertText", {"text": value})
 
-        dialog_event = self._dispatch_key_chord("Enter") if submit else None
-        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
+        if dialog_event is None and submit:
+            dialog_event = self._dispatch_key_chord("Enter")
         verb = "typed into" if append and not has_target else "filled"
-        summary = f"{verb} {label}"
-        if dialog_event is not None and dialog_event.get("_handled"):
-            res = self._after_action(
-                summary,
-                baseline=baseline,
-                latest=latest,
-                diff=diff,
-                full_snap=full_snap,
-                wait_after=wait_after,
-                stats=stats,
-            )
-            res.dialog = dialog_event
-            return res
-        return self._after_action(
-            summary,
+        return self._finish_dialog_action(
+            f"{verb} {label}",
             baseline=baseline,
             latest=latest,
             diff=diff,
             full_snap=full_snap,
             wait_after=wait_after,
             stats=stats,
-            dialog=dialog_event,
+            dialog_event=dialog_event,
+            on_dialog=on_dialog,
+            dialog_prompt=dialog_prompt,
         )
 
     def press(
@@ -2360,29 +2435,17 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         dialog_event = self._dispatch_key_chord(key)
-        dialog_event = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
-        summary = f"pressed {key}"
-        if dialog_event is not None and dialog_event.get("_handled"):
-            res = self._after_action(
-                summary,
-                baseline=baseline,
-                latest=latest,
-                diff=diff,
-                full_snap=full_snap,
-                wait_after=wait_after,
-                stats=stats,
-            )
-            res.dialog = dialog_event
-            return res
-        return self._after_action(
-            summary,
+        return self._finish_dialog_action(
+            f"pressed {key}",
             baseline=baseline,
             latest=latest,
             diff=diff,
             full_snap=full_snap,
             wait_after=wait_after,
             stats=stats,
-            dialog=dialog_event,
+            dialog_event=dialog_event,
+            on_dialog=on_dialog,
+            dialog_prompt=dialog_prompt,
         )
 
     def select(
@@ -2565,18 +2628,9 @@ class BrowserPage:
                 )
                 matched = matched and (not found_text if gone else found_text)
             if matched and selector is not None:
-                parts = [p.strip() for p in selector.split(">>>") if p.strip()]
                 found_sel = bool(
                     self.eval_js(
-                        "((parts) => {"
-                        "  let r = document, el = null;"
-                        "  for (let i = 0; i < parts.length; i++) {"
-                        "    el = r ? r.querySelector(parts[i]) : null;"
-                        "    if (!el) return false;"
-                        "    if (i < parts.length - 1) r = el.shadowRoot || null;"
-                        "  }"
-                        "  return Boolean(el);"
-                        f"}})({json.dumps(parts)})",
+                        _shadow_query_js(selector, "return Boolean(el);"),
                         await_promise=False,
                     )
                 )
@@ -2605,19 +2659,11 @@ class BrowserPage:
                 raise BrowserError(f"element not found for selector: {selector!r}")
             return str(out or "")
         if selector:
-            parts = [part.strip() for part in selector.split(">>>") if part.strip()]
-            if not parts:
-                raise BrowserError(f"empty selector: {selector!r}")
             out = self.eval_js(
-                "((parts) => {"
-                "  let root = document, el = null;"
-                "  for (let i = 0; i < parts.length; i++) {"
-                "    el = root ? root.querySelector(parts[i]) : null;"
-                "    if (!el) return null;"
-                "    if (i < parts.length - 1) root = el.shadowRoot || null;"
-                "  }"
-                "  return el ? (el.innerText || el.textContent || '').trim() : null;"
-                f"}})({json.dumps(parts)})",
+                _shadow_query_js(
+                    selector,
+                    "return (el.innerText || el.textContent || '').trim();",
+                ),
                 await_promise=False,
             )
             if out is None:
@@ -2690,13 +2736,13 @@ class BrowserPage:
                 params["quality"] = max(0, min(100, int(quality)))
             if selector:
                 clip = self.eval_js(
-                    "((s) => { const el = document.querySelector(s); "
-                    "if (!el) return null; "
-                    "el.scrollIntoView({block:'center', inline:'center'}); "
-                    "const r = el.getBoundingClientRect(); "
-                    "return {x: r.left + window.scrollX, y: r.top + window.scrollY, "
-                    "width: Math.max(1, r.width), height: Math.max(1, r.height), scale: 1}; "
-                    f"}})({json.dumps(selector)})",
+                    _shadow_query_js(
+                        selector,
+                        "el.scrollIntoView({block:'center', inline:'center'}); "
+                        "const r = el.getBoundingClientRect(); "
+                        "return {x: r.left + window.scrollX, y: r.top + window.scrollY, "
+                        "width: Math.max(1, r.width), height: Math.max(1, r.height), scale: 1};",
+                    ),
                     await_promise=False,
                 )
                 if not isinstance(clip, dict):
