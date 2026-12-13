@@ -8,6 +8,9 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - `chrome-cdp run --mock PATH` intercepts network requests via CDP `Fetch` on the driven page session, supporting `request` (fulfill or modify/continue), `response` (override status, headers, or body), and `fail` (`Fetch.failRequest`) phases from a JSON rule array or URL-pattern map.
 - Native MCP server now negotiates protocol version `2025-06-18` in `initialize` (falling back to `2025-03-26`) and adds `outputSchema` and `structuredContent` alongside `content` for `browser_snap` (metadata only, without repeating full snapshot text), `browser_tabs`, and `browser_run` alongside `browser_console` and `browser_net`. `--slim` omits `outputSchema` and `structuredContent` to preserve its compact schema size.
 
+### Changed
+- `README.md`, `SECURITY.md`, and `docs/integration.md` now state that `--attach` discovers an endpoint over HTTP, that a `ws://` argument is shorthand for discovery at the same host and port with the path and query dropped, and that a hosted browser-level `wss://` URL belongs to a direct CDP client such as Playwright. The SSH guide shows the local attach command instead of only naming the address.
+
 ## [0.6.3] - 2026-12-10
 
 ### Fixed

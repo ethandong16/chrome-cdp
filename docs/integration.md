@@ -186,6 +186,10 @@ chrome-cdp stop   # clears state only; the external Chrome keeps running
 
 `--attach` cannot be combined with `--supervise`, `--auto-restart`, or `--max-memory`, and `login` cannot open a window on an attached browser. Use a dedicated profile rather than your daily browser profile.
 
+`--attach` discovers the browser and its tabs over HTTP. A plain `ws://` argument is normalized to an HTTP base URL at the same host and port, using port 80 when the port is omitted, and dropping the path, query, and fragment. A page-level URL such as `ws://127.0.0.1:9222/devtools/page/<id>` therefore becomes browser-level discovery, so select the tab with `chrome-cdp tabs focus <id>` or per command with `--target` instead of encoding it in the URL.
+
+`--attach` does not speak TLS. A hosted browser usually exposes only a browser-level `wss://` URL, which belongs to a client that supports TLS, such as Playwright's `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python). Pass that URL whole, keep any path and query intact, and treat it as a credential. To drive a TLS endpoint through `chrome-cdp`, terminate TLS locally, for example by forwarding a plain-HTTP port over SSH as shown below.
+
 ## Remote Chrome over SSH
 
 Keep Chrome bound to `127.0.0.1` on the remote host and forward the port with OpenSSH:
@@ -198,14 +202,12 @@ chrome-cdp start --port 9222
 ssh -N -T -o ExitOnForwardFailure=yes -L 9222:127.0.0.1:9222 user@remote-host
 ```
 
-Attach to the forwarded HTTP discovery endpoint from your local machine.
+Attach to the forwarded port from your local machine. Playwright and Puppeteer reach the same address.
 
 ```bash
 chrome-cdp start --attach http://127.0.0.1:9222
 chrome-cdp tabs
 ```
-
-`--attach` discovers the browser and its tabs over HTTP. A plain `ws://` argument is normalized to an HTTP base URL at the same host and port, dropping the path and query. Pass a hosted browser-level `wss://` URL directly to a client that supports it, such as Playwright's `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python). Keep any path and query intact and treat the URL as a credential.
 
 ## Running as an OS service
 
