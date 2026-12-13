@@ -189,7 +189,7 @@ def _step_object(
 _RUN_STEP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
-        "One action key (open, snap, click, hover, fill, press, select, scroll, wait, "
+        "One action key (open, snap, click, upload, hover, fill, press, select, scroll, wait, "
         "eval, text, shot) plus an optional 'save' key."
     ),
     "properties": {
@@ -251,10 +251,39 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "diff": {"type": "boolean"},
                         "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
                         "dialog_prompt": {"type": "string"},
+                        "upload": {
+                            "oneOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "minItems": 1,
+                                },
+                            ]
+                        },
                     }
                 ),
             ]
         },
+        "upload": _step_object(
+            {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "files": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                        },
+                    ]
+                },
+                "wait_after": {"type": "number"},
+                "diff": {"type": "boolean"},
+            },
+            required=["files"],
+        ),
         "hover": {
             "oneOf": [
                 {"type": "string", "description": "Ref to hover"},
@@ -460,7 +489,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Interact using real CDP mouse/keyboard input and return an incremental AX diff. "
             "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
-            "Actions are click, dblclick, rightclick, hover, fill, press, select, and scroll."
+            "Actions are click, dblclick, rightclick, upload, hover, fill, press, select, "
+            "and scroll."
         ),
         "inputSchema": {
             "type": "object",
@@ -471,6 +501,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                         "click",
                         "dblclick",
                         "rightclick",
+                        "upload",
                         "hover",
                         "fill",
                         "press",
@@ -507,6 +538,14 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "text": {
                     "type": "string",
                     "description": "Visible text target for scroll direction='into-view'",
+                },
+                "files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "description": (
+                        "Local file path(s) for upload, or to intercept a file chooser on click"
+                    ),
                 },
                 "append": {
                     "type": "boolean",
@@ -644,8 +683,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_run",
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, hover, fill, press, select, scroll, wait, eval, text, shot. "
-            "Attach save:'key' to collect outputs."
+            "Steps: open, snap, click, upload, hover, fill, press, select, scroll, wait, eval, "
+            "text, shot. Attach save:'key' to collect outputs."
         ),
         "inputSchema": {
             "type": "object",
@@ -740,6 +779,7 @@ _SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
         "open": {"type": ["string", "object"]},
         "snap": {"type": ["boolean", "object"]},
         "click": {"type": ["string", "object"]},
+        "upload": {"type": "object"},
         "hover": {"type": ["string", "object"]},
         "fill": {"type": "object"},
         "press": {"type": ["string", "object"]},
@@ -889,10 +929,16 @@ def _validate_schema_value(name: str, key: str, value: Any, schema: dict[str, An
         if isinstance(max_items, int) and len(value) > max_items:
             return f"{name} '{key}' allows at most {max_items} item(s)"
         items_schema = schema.get("items")
-        if isinstance(items_schema, dict) and items_schema.get("type") == "number":
-            for item in value:
-                if isinstance(item, bool) or not isinstance(item, (int, float)):
-                    return f"{name} '{key}' items must be numbers"
+        if isinstance(items_schema, dict):
+            item_type = items_schema.get("type")
+            if item_type == "number":
+                for item in value:
+                    if isinstance(item, bool) or not isinstance(item, (int, float)):
+                        return f"{name} '{key}' items must be numbers"
+            elif item_type == "string":
+                for item in value:
+                    if not isinstance(item, str):
+                        return f"{name} '{key}' items must be strings"
     if "enum" in schema and value not in schema["enum"]:
         return f"{name} '{key}' must be one of {schema['enum']!r}, got {value!r}"
     return None
@@ -953,15 +999,31 @@ class NativeMCPServer:
         dialog_prompt = str(args["prompt"]) if args.get("prompt") is not None else None
 
         if action == "click":
-            return page.click(
+            click_kwargs: dict[str, Any] = {
+                "ref": ref,
+                "selector": selector,
+                "xy": xy,
+                "diff": diff,
+                "full_snap": full,
+                "stats": stats,
+                "on_dialog": on_dialog,
+                "dialog_prompt": dialog_prompt,
+            }
+            raw_files = args.get("files")
+            if isinstance(raw_files, list):
+                click_kwargs["upload_files"] = list(raw_files)
+            return page.click(**click_kwargs)
+        if action == "upload":
+            raw_files = args.get("files")
+            if not isinstance(raw_files, list) or not raw_files:
+                raise browser.BrowserError("browser_act upload requires non-empty 'files'")
+            return page.upload(
+                list(raw_files),
                 ref=ref,
                 selector=selector,
-                xy=xy,
                 diff=diff,
                 full_snap=full,
                 stats=stats,
-                on_dialog=on_dialog,
-                dialog_prompt=dialog_prompt,
             )
         if action == "dblclick":
             return page.click(
@@ -1433,6 +1495,8 @@ class NativeMCPServer:
             if not isinstance(raw_action, str) or not raw_action.strip():
                 return "browser_act requires 'action'"
             action = raw_action.strip()
+            if args.get("files") is not None and action not in ("click", "upload"):
+                return f"browser_act {action} does not support 'files'"
             if args.get("text") is not None and action != "scroll":
                 return f"browser_act {action} does not support 'text'"
             if action in ("click", "dblclick", "rightclick", "hover"):
@@ -1454,6 +1518,14 @@ class NativeMCPServer:
                     return "browser_act select requires 'ref' or 'selector'"
                 if all(args.get(key) is None for key in ("value", "label", "index")):
                     return "browser_act select requires 'value', 'label', or 'index'"
+            elif action == "upload":
+                if not isinstance(args.get("ref"), str) and not isinstance(
+                    args.get("selector"), str
+                ):
+                    return "browser_act upload requires 'ref' or 'selector'"
+                files = args.get("files")
+                if not isinstance(files, list) or not files:
+                    return "browser_act upload requires a non-empty 'files' array"
             elif action == "scroll":
                 direction = args.get("direction")
                 if direction is not None and direction not in (

@@ -1722,6 +1722,136 @@ def test_hit_test_validation_pointer_ids_selector_query_and_shot_options(
     assert shot_params["clip"]["height"] == 2400.0
 
 
+def test_upload_sets_files_via_selector_and_cached_ref_without_visibility(
+    tmp_path: Path,
+) -> None:
+    sample = tmp_path / "avatar.png"
+    sample.write_bytes(b"\x89PNG")
+    sample2 = tmp_path / "extra.txt"
+    sample2.write_text("hi", encoding="utf-8")
+
+    set_calls: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://up.test/", "title": "Upload"}}}
+            return {"result": {"objectId": "obj-file-input"}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 77}}
+        if method == "DOM.setFileInputFiles":
+            set_calls.append(dict(params))
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.upload([sample], selector="#hidden-file", diff=False, wait_after=0.0)
+    assert res.summary == "uploaded avatar.png to selector '#hidden-file'"
+    assert set_calls[-1] == {"files": [str(sample.resolve())], "backendNodeId": 77}
+
+    # Hidden ref with backend_node_id works without needing bbox or hit-test.
+    cached = snapshot.Snapshot(
+        url="https://up.test/",
+        title="Upload",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e4",
+                role="button",
+                name="Choose File",
+                backend_node_id=91,
+                bbox=None,
+            )
+        ],
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T1", cached)
+    res2 = page.upload([sample, sample2], ref="e4", diff=False, wait_after=0.0)
+    assert res2.summary == 'uploaded 2 files to [e4] button "Choose File"'
+    assert set_calls[-1] == {
+        "files": [str(sample.resolve()), str(sample2.resolve())],
+        "backendNodeId": 91,
+    }
+
+    with pytest.raises(browser.BrowserError, match="at least one file"):
+        page.upload([], selector="#hidden-file")
+    with pytest.raises(browser.BrowserError, match="upload file not found"):
+        page.upload([tmp_path / "missing.png"], selector="#hidden-file")
+    with pytest.raises(browser.BrowserError, match="not a regular file"):
+        page.upload([tmp_path], selector="#hidden-file")
+    with pytest.raises(browser.BrowserError, match="requires a ref"):
+        page.upload([sample])
+
+
+def test_click_with_upload_intercepts_file_chooser_and_cleans_up(tmp_path: Path) -> None:
+    sample = tmp_path / "doc.pdf"
+    sample.write_bytes(b"%PDF")
+    sample2 = tmp_path / "doc2.pdf"
+    sample2.write_bytes(b"%PDF2")
+
+    holder: dict[str, Any] = {}
+    intercept_states: list[bool] = []
+    set_calls: list[dict[str, Any]] = []
+    chooser_mode = {"mode": "selectSingle", "emit": True}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.setInterceptFileChooserDialog":
+            intercept_states.append(bool(params.get("enabled")))
+            return {}
+        if method == "DOM.setFileInputFiles":
+            set_calls.append(dict(params))
+            return {}
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseReleased":
+            if chooser_mode["emit"]:
+                client = holder["client"]
+                for cb in list(client._listeners.get("Page.fileChooserOpened", [])):
+                    cb(
+                        {
+                            "method": "Page.fileChooserOpened",
+                            "params": {
+                                "frameId": "F1",
+                                "mode": chooser_mode["mode"],
+                                "backendNodeId": 55,
+                            },
+                        }
+                    )
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.click(
+        xy=(10.0, 20.0),
+        upload_files=[sample],
+        diff=False,
+        wait_after=0.0,
+    )
+    assert res.summary == "clicked (10,20) (uploaded doc.pdf)"
+    assert set_calls == [{"files": [str(sample.resolve())], "backendNodeId": 55}]
+    assert intercept_states == [True, False]
+    assert not client._listeners.get("Page.fileChooserOpened")
+
+    # Single-file chooser rejects multiple files and still disables interception.
+    with pytest.raises(browser.BrowserError, match="only accepts a single file"):
+        page.click(xy=(10.0, 20.0), upload_files=[sample, sample2], diff=False, wait_after=0.0)
+    assert intercept_states[-2:] == [True, False]
+
+    # Click that does not open a chooser fails cleanly and disables interception.
+    chooser_mode["emit"] = False
+    with pytest.raises(browser.BrowserError, match="did not open a file chooser"):
+        page.click(
+            xy=(10.0, 20.0),
+            upload_files=[sample],
+            upload_timeout=0.05,
+            diff=False,
+            wait_after=0.0,
+        )
+    assert intercept_states[-2:] == [True, False]
+
+
 def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
     def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "Runtime.evaluate":
@@ -1789,40 +1919,6 @@ def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
         page.net_logs(wait_ms=0, match="[unclosed")
 
 
-def test_open_forwards_selector_and_max_depth_to_snap(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if method == "Runtime.evaluate" and "location.href" in str(params.get("expression", "")):
-            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
-        return {}
-
-    client: Any = _MockCDP(handler)
-    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
-    snap_calls: list[dict[str, Any]] = []
-
-    def fake_snap(**kwargs: Any) -> tuple[snapshot.Snapshot, str]:
-        snap_calls.append(kwargs)
-        return snapshot.Snapshot(
-            url="https://x.test/",
-            title="X",
-            nodes=[snapshot.SnapshotNode(ref="e1", role="button", name="Go")],
-        ), '@ https://x.test/\n[e1] button "Go"'
-
-    monkeypatch.setattr(page, "snap", fake_snap)
-    ores = page.open(
-        "https://x.test/",
-        wait="none",
-        snap_after=True,
-        selector="#main",
-        max_depth=3,
-    )
-    assert "opened https://x.test/" in ores.summary
-    assert snap_calls[-1]["selector"] == "#main"
-    assert snap_calls[-1]["max_depth"] == 3
-
-
 def test_wait_network_idle_and_scroll_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1864,3 +1960,37 @@ def test_wait_network_idle_and_scroll_text(
         page.scroll(direction="down", text="Social preview", diff=False)
     with pytest.raises(browser.BrowserError, match="cannot be combined"):
         page.scroll(direction="into-view", ref="e1", text="Social preview", diff=False)
+
+
+def test_open_forwards_selector_and_max_depth_to_snap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate" and "location.href" in str(params.get("expression", "")):
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snap_calls: list[dict[str, Any]] = []
+
+    def fake_snap(**kwargs: Any) -> tuple[snapshot.Snapshot, str]:
+        snap_calls.append(kwargs)
+        return snapshot.Snapshot(
+            url="https://x.test/",
+            title="X",
+            nodes=[snapshot.SnapshotNode(ref="e1", role="button", name="Go")],
+        ), '@ https://x.test/\n[e1] button "Go"'
+
+    monkeypatch.setattr(page, "snap", fake_snap)
+    ores = page.open(
+        "https://x.test/",
+        wait="none",
+        snap_after=True,
+        selector="#main",
+        max_depth=3,
+    )
+    assert "opened https://x.test/" in ores.summary
+    assert snap_calls[-1]["selector"] == "#main"
+    assert snap_calls[-1]["max_depth"] == 3

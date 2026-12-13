@@ -44,6 +44,27 @@ def _debug(msg: str) -> None:
         print(f"[chrome-cdp debug] {msg}", file=sys.stderr)
 
 
+def _resolve_upload_files(files: Sequence[str | Path]) -> list[str]:
+    """Validate and resolve local file paths to absolute strings for CDP upload."""
+    if not files:
+        raise BrowserError("upload requires at least one file path")
+    resolved: list[str] = []
+    for raw in files:
+        path = Path(raw).expanduser().resolve()
+        if not path.exists():
+            raise BrowserError(f"upload file not found: {raw!r}")
+        if not path.is_file():
+            raise BrowserError(f"upload path is not a regular file: {raw!r}")
+        resolved.append(str(path))
+    return resolved
+
+
+def _format_upload_label(abs_files: Sequence[str]) -> str:
+    if len(abs_files) == 1:
+        return Path(abs_files[0]).name
+    return f"{len(abs_files)} files"
+
+
 def _shadow_selector_parts(selector: str) -> list[str]:
     parts = [part.strip() for part in selector.split(">>>") if part.strip()]
     if not parts:
@@ -1047,6 +1068,35 @@ class BrowserPage:
         if kind == "zero-size":
             raise BrowserError("target has zero size or is not visible on the page")
 
+    def _resolve_backend_node_id(
+        self,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+    ) -> tuple[int, str]:
+        """Resolve a DOM backendNodeId without requiring visibility or non-zero size."""
+        if selector is not None:
+            backend_id = self._query_backend_node_id(selector)
+            return backend_id, f"selector {selector!r}"
+        if ref is not None:
+            cached = self._load_latest_snapshot()
+            if cached is None:
+                raise BrowserError(
+                    f"no cached snapshot found for ref {ref!r}; run `chrome-cdp snap` first"
+                )
+            item = cached.find_ref(ref)
+            if item is None:
+                raise BrowserError(
+                    f"ref {ref!r} not found in cached snapshot; run `chrome-cdp snap` to refresh"
+                )
+            if isinstance(item, snapshot.SnapshotNode) and item.backend_node_id is not None:
+                label = f"[{item.ref}] {item.role}"
+                if item.name:
+                    label += f' "{item.name[:40]}"'
+                return item.backend_node_id, label
+            raise BrowserError(f"ref {ref!r} does not map to a DOM node")
+        raise BrowserError("upload requires a ref (e.g. e1) or --selector")
+
     def _resolve_target_point(
         self,
         *,
@@ -1371,6 +1421,39 @@ class BrowserPage:
             notices=notices,
         )
 
+    def upload(
+        self,
+        files: Sequence[str | Path],
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        wait_after: float = 0.15,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Assign local file(s) to an ``<input type="file">`` via ``DOM.setFileInputFiles``."""
+        abs_files = _resolve_upload_files(files)
+        self.enable("Page")
+        self.enable("DOM")
+        self._last_dialog = None
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        backend_id, label = self._resolve_backend_node_id(ref=ref, selector=selector)
+        self.client.send(
+            "DOM.setFileInputFiles",
+            {"files": abs_files, "backendNodeId": backend_id},
+        )
+        return self._after_action(
+            f"uploaded {_format_upload_label(abs_files)} to {label}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+        )
+
     def click(
         self,
         ref: str | None = None,
@@ -1385,10 +1468,13 @@ class BrowserPage:
         stats: bool = False,
         on_dialog: str | None = None,
         dialog_prompt: str | None = None,
+        upload_files: Sequence[str | Path] | None = None,
+        upload_timeout: float = 5.0,
     ) -> ActionResult:
         """Click an element via real CDP mouse events and return an incremental AX diff."""
         if button not in _BUTTON_MASKS:
             raise BrowserError(f"invalid mouse button {button!r}: expected left, right, or middle")
+        abs_upload_files = _resolve_upload_files(upload_files) if upload_files is not None else None
         self.enable("Page")
         self._last_dialog = None
         baseline = self._load_baseline_snapshot()
@@ -1396,7 +1482,8 @@ class BrowserPage:
 
         cx, cy, backend_id, label = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
         if (
-            not double
+            abs_upload_files is None
+            and not double
             and button == "left"
             and backend_id is not None
             and self._try_select_native_option(backend_id)
@@ -1414,48 +1501,104 @@ class BrowserPage:
         if backend_id is not None:
             self._validate_hit_target(backend_id)
 
-        mask = _BUTTON_MASKS[button]
-        self.client.send(
-            "Input.dispatchMouseEvent",
-            {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
-        )
-        clicks = 2 if double else 1
+        chooser_event: dict[str, Any] | None = None
+
+        def _on_chooser(ev: dict[str, Any]) -> None:
+            nonlocal chooser_event
+            if chooser_event is None:
+                chooser_event = _as_dict(ev.get("params"))
+
+        intercept_enabled = False
+        if abs_upload_files is not None:
+            self.enable("DOM")
+            self.client.on("Page.fileChooserOpened", _on_chooser)
+            self.client.send("Page.setInterceptFileChooserDialog", {"enabled": True})
+            intercept_enabled = True
+
         dialog_event: dict[str, Any] | None = None
-        for idx in range(1, clicks + 1):
-            _, ev = self.client.send_or_event(
+        upload_suffix = ""
+        try:
+            mask = _BUTTON_MASKS[button]
+            self.client.send(
                 "Input.dispatchMouseEvent",
-                {
-                    "type": "mousePressed",
-                    "x": cx,
-                    "y": cy,
-                    "button": button,
-                    "buttons": mask,
-                    "clickCount": idx,
-                },
-                interrupt_events=set(_DIALOG_EVENTS),
+                {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
             )
-            if ev is not None:
-                dialog_event = _as_dict(ev.get("params"))
-                break
-            _, ev = self.client.send_or_event(
-                "Input.dispatchMouseEvent",
-                {
-                    "type": "mouseReleased",
-                    "x": cx,
-                    "y": cy,
-                    "button": button,
-                    "buttons": 0,
-                    "clickCount": idx,
-                },
-                interrupt_events=set(_DIALOG_EVENTS),
-            )
-            if ev is not None:
-                dialog_event = _as_dict(ev.get("params"))
-                break
+            clicks = 2 if double else 1
+            for idx in range(1, clicks + 1):
+                _, ev = self.client.send_or_event(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mousePressed",
+                        "x": cx,
+                        "y": cy,
+                        "button": button,
+                        "buttons": mask,
+                        "clickCount": idx,
+                    },
+                    interrupt_events=set(_DIALOG_EVENTS),
+                )
+                if ev is not None:
+                    dialog_event = _as_dict(ev.get("params"))
+                    break
+                _, ev = self.client.send_or_event(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseReleased",
+                        "x": cx,
+                        "y": cy,
+                        "button": button,
+                        "buttons": 0,
+                        "clickCount": idx,
+                    },
+                    interrupt_events=set(_DIALOG_EVENTS),
+                )
+                if ev is not None:
+                    dialog_event = _as_dict(ev.get("params"))
+                    break
+
+            if abs_upload_files is not None and dialog_event is None:
+                deadline = time.monotonic() + max(0.2, upload_timeout)
+                while (
+                    chooser_event is None
+                    and self._last_dialog is None
+                    and time.monotonic() < deadline
+                ):
+                    t_poll = time.monotonic()
+                    self.client.poll_events(timeout=min(0.1, max(0.01, deadline - t_poll)))
+                    if (
+                        chooser_event is None
+                        and self._last_dialog is None
+                        and (time.monotonic() - t_poll) < 0.02
+                    ):
+                        time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                if chooser_event is None and self._last_dialog is not None:
+                    dialog_event = self._last_dialog
+                    self._last_dialog = None
+                elif chooser_event is None:
+                    raise BrowserError("click did not open a file chooser dialog")
+                else:
+                    mode = str(chooser_event.get("mode") or "")
+                    if mode == "selectSingle" and len(abs_upload_files) > 1:
+                        raise BrowserError(
+                            f"file chooser only accepts a single file (got {len(abs_upload_files)})"
+                        )
+                    chooser_bid = chooser_event.get("backendNodeId")
+                    if not isinstance(chooser_bid, int):
+                        raise BrowserError("file chooser opened without a target DOM node")
+                    self.client.send(
+                        "DOM.setFileInputFiles",
+                        {"files": abs_upload_files, "backendNodeId": chooser_bid},
+                    )
+                    upload_suffix = f" (uploaded {_format_upload_label(abs_upload_files)})"
+        finally:
+            if intercept_enabled:
+                _remove_event_listener(self.client, "Page.fileChooserOpened", _on_chooser)
+                with contextlib.suppress(cdp.CDPError):
+                    self.client.send("Page.setInterceptFileChooserDialog", {"enabled": False})
 
         verb = "double-clicked" if double else ("right-clicked" if button == "right" else "clicked")
         return self._finish_dialog_action(
-            f"{verb} {label}",
+            f"{verb} {label}{upload_suffix}",
             baseline=baseline,
             latest=latest,
             diff=diff,

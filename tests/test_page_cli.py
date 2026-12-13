@@ -53,6 +53,10 @@ class _FakePage:
         self._record("click", *args, **kwargs)
         return browser.ActionResult(summary="clicked")
 
+    def upload(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("upload", *args, **kwargs)
+        return browser.ActionResult(summary="uploaded")
+
     def fill(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("fill", *args, **kwargs)
         return browser.ActionResult(summary="filled")
@@ -644,6 +648,50 @@ def test_cmd_shot_and_eval_formats(
     assert json.loads(capsys.readouterr().out) == {"k": 1}
 
 
+def test_cmd_upload_and_click_upload(
+    fake_page: _FakePage,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert page.cmd_upload(_parse(["upload", "e3", "a.png", "b.png"])) == 0
+    name, args, kwargs = _last_call(fake_page)
+    assert name == "upload"
+    assert args == (["a.png", "b.png"],)
+    assert kwargs["ref"] == "e3" and kwargs["selector"] is None
+
+    assert page.cmd_upload(_parse(["upload", "--selector", "#file", "a.png"])) == 0
+    name, args, kwargs = _last_call(fake_page)
+    assert name == "upload"
+    assert args == (["a.png"],)
+    assert kwargs["ref"] is None and kwargs["selector"] == "#file"
+
+    assert page.cmd_upload(_parse(["upload", "only-one-arg"])) == 1
+    assert "usage: chrome-cdp upload" in capsys.readouterr().err
+
+    assert page.cmd_click(_parse(["click", "e4", "--upload", "a.png", "b.png"])) == 0
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "click"
+    assert kwargs["upload_files"] == ["a.png", "b.png"]
+
+    report = pipeline.run_pipeline(
+        cast(browser.BrowserPage, fake_page),
+        [
+            {"upload": {"selector": "#f", "files": ["a.png", "b.png"]}},
+            {"click": {"ref": "e1", "upload": "a.png"}},
+        ],
+    )
+    assert report["ok"] is True
+    by_name = {call[0]: call for call in fake_page.calls[-2:]}
+    assert by_name["upload"][1] == (["a.png", "b.png"],)
+    assert by_name["click"][2]["upload_files"] == ["a.png"]
+
+    bad = pipeline.run_pipeline(
+        cast(browser.BrowserPage, fake_page),
+        [{"upload": {"selector": "#f", "files": []}}],
+    )
+    assert bad["ok"] is False
+    assert "invalid files value" in bad["steps"][0]["error"]
+
+
 def test_cmd_net_forwards_type_and_match_filters(fake_page: _FakePage) -> None:
     assert (
         page.cmd_net(
@@ -655,6 +703,32 @@ def test_cmd_net_forwards_type_and_match_filters(fake_page: _FakePage) -> None:
     assert name == "net_logs"
     assert kwargs["types"] == ["fetch,xhr", "document"]
     assert kwargs["match"] == "/api/"
+
+
+def test_cmd_wait_network_idle_and_scroll_text(fake_page: _FakePage) -> None:
+    assert page.cmd_scroll(_parse(["scroll", "into-view", "--text", "Social preview"])) == 0
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "scroll"
+    assert kwargs["direction"] == "into-view"
+    assert kwargs["text"] == "Social preview"
+
+    assert page.cmd_wait(_parse(["wait", "--network-idle", "--timeout", "7"])) == 0
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "wait"
+    assert kwargs["network_idle"] is True
+    assert kwargs["timeout"] == 7.0
+
+    report = pipeline.run_pipeline(
+        cast(browser.BrowserPage, fake_page),
+        [
+            {"wait": {"network_idle": True, "timeout": 5}},
+            {"scroll": {"direction": "into-view", "text": "Settings"}},
+        ],
+    )
+    assert report["ok"] is True
+    by_name = {call[0]: call for call in fake_page.calls[-2:]}
+    assert by_name["wait"][2]["network_idle"] is True
+    assert by_name["scroll"][2]["text"] == "Settings"
 
 
 def test_cmd_open_forwards_selector_and_max_depth(fake_page: _FakePage) -> None:
@@ -687,29 +761,3 @@ def test_cmd_open_forwards_selector_and_max_depth(fake_page: _FakePage) -> None:
     assert report["ok"] is True
     assert fake_page.calls[-1][2]["selector"] == "main"
     assert fake_page.calls[-1][2]["max_depth"] == 2
-
-
-def test_cmd_wait_network_idle_and_scroll_text(fake_page: _FakePage) -> None:
-    assert page.cmd_scroll(_parse(["scroll", "into-view", "--text", "Social preview"])) == 0
-    name, _args, kwargs = _last_call(fake_page)
-    assert name == "scroll"
-    assert kwargs["direction"] == "into-view"
-    assert kwargs["text"] == "Social preview"
-
-    assert page.cmd_wait(_parse(["wait", "--network-idle", "--timeout", "7"])) == 0
-    name, _args, kwargs = _last_call(fake_page)
-    assert name == "wait"
-    assert kwargs["network_idle"] is True
-    assert kwargs["timeout"] == 7.0
-
-    report = pipeline.run_pipeline(
-        cast(browser.BrowserPage, fake_page),
-        [
-            {"wait": {"network_idle": True, "timeout": 5}},
-            {"scroll": {"direction": "into-view", "text": "Settings"}},
-        ],
-    )
-    assert report["ok"] is True
-    by_name = {call[0]: call for call in fake_page.calls[-2:]}
-    assert by_name["wait"][2]["network_idle"] is True
-    assert by_name["scroll"][2]["text"] == "Settings"

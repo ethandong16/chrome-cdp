@@ -38,6 +38,10 @@ class _FakePage:
         self.calls.append(("click", kwargs))
         return browser.ActionResult(summary="clicked [e1]", diff='+ "done"')
 
+    def upload(self, files: list[str], **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("upload", files, kwargs))
+        return browser.ActionResult(summary=f"uploaded {len(files)} file(s)", diff='+ "uploaded"')
+
     def hover(self, **kwargs: Any) -> browser.ActionResult:
         self.calls.append(("hover", kwargs))
         return browser.ActionResult(summary="hovered [e1]", diff='~ "menu"')
@@ -1075,6 +1079,50 @@ def test_type_error_inside_tool_execution_does_not_crash_serve(
     assert "unexpected internal type error" in reply["result"]["content"][0]["text"]
 
 
+def test_mcp_upload_and_click_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+
+    def call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": arguments},
+            }
+        )
+        assert reply is not None
+        return reply
+
+    bad_cases: list[tuple[str, dict[str, Any]]] = [
+        ("browser_act", {"action": "upload", "files": ["a.png"]}),
+        ("browser_act", {"action": "upload", "selector": "#f"}),
+        ("browser_act", {"action": "upload", "selector": "#f", "files": [123]}),
+        ("browser_act", {"action": "fill", "ref": "e1", "value": "x", "files": ["a.png"]}),
+    ]
+    for tool_name, arguments in bad_cases:
+        reply = call(tool_name, arguments)
+        assert reply["error"]["code"] == -32602, f"expected -32602 for {tool_name} {arguments}"
+
+    r_up = call("browser_act", {"action": "upload", "selector": "#f", "files": ["a.png"]})
+    assert "uploaded 1 file(s)" in r_up["result"]["content"][0]["text"]
+    assert (
+        "upload",
+        ["a.png"],
+        {"ref": None, "selector": "#f", "diff": True, "full_snap": False, "stats": False},
+    ) in fake.calls
+
+    r_click = call("browser_act", {"action": "click", "ref": "e1", "files": ["a.png"]})
+    assert "clicked" in r_click["result"]["content"][0]["text"]
+    click_call = next(c for c in fake.calls if c[0] == "click")
+    assert click_call[1]["upload_files"] == ["a.png"]
+
+
 def test_mcp_net_filters(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1096,30 +1144,6 @@ def test_mcp_net_filters(
     assert reply is not None and "result" in reply
     net_call = next(c for c in fake.calls if c[0] == "net")
     assert net_call[3] == "fetch,xhr" and net_call[4] == "/upload/"
-
-
-def test_mcp_open_forwards_selector_and_max_depth(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake = _FakePage()
-    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
-    srv = _make_server(tmp_path)
-    reply = srv.handle_message(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "browser_open",
-                "arguments": {"url": "https://example.com", "selector": "main", "max_depth": 3},
-            },
-        }
-    )
-    assert reply is not None
-    assert "opened https://example.com" in reply["result"]["content"][0]["text"]
-    open_call = next(c for c in fake.calls if c[0] == "open")
-    assert open_call[2]["selector"] == "main" and open_call[2]["max_depth"] == 3
 
 
 def test_mcp_wait_network_idle_and_scroll_text(
@@ -1163,3 +1187,27 @@ def test_mcp_wait_network_idle_and_scroll_text(
     assert "result" in r_wait
     wait_call = next(c for c in fake.calls if c[0] == "wait")
     assert wait_call[1]["network_idle"] is True
+
+
+def test_mcp_open_forwards_selector_and_max_depth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": {"url": "https://example.com", "selector": "main", "max_depth": 3},
+            },
+        }
+    )
+    assert reply is not None
+    assert "opened https://example.com" in reply["result"]["content"][0]["text"]
+    open_call = next(c for c in fake.calls if c[0] == "open")
+    assert open_call[2]["selector"] == "main" and open_call[2]["max_depth"] == 3

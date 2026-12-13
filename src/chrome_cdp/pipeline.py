@@ -13,6 +13,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "open",
         "snap",
         "click",
+        "upload",
         "hover",
         "fill",
         "press",
@@ -66,8 +67,10 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
             "diff",
             "on_dialog",
             "dialog_prompt",
+            "upload",
         }
     ),
+    "upload": frozenset({"ref", "selector", "files", "wait_after", "diff"}),
     "hover": frozenset({"ref", "selector", "xy", "diff"}),
     "fill": frozenset(
         {
@@ -101,6 +104,20 @@ def _xy_from_spec(raw: Any) -> tuple[float, float] | None:
     if isinstance(raw, str):
         return browser.parse_xy(raw)
     raise browser.BrowserError(f"invalid xy value: {raw!r} (expected [x, y] or 'x,y')")
+
+
+def _files_from_spec(raw: Any) -> list[str]:
+    if isinstance(raw, str) and raw.strip():
+        return [raw]
+    if (
+        isinstance(raw, list)
+        and raw
+        and all(isinstance(item, str) and item.strip() for item in raw)
+    ):
+        return list(raw)
+    raise browser.BrowserError(
+        f"invalid files value: {raw!r} (expected a file path or non-empty list of paths)"
+    )
 
 
 def _parse_step(step: Any, index: int) -> tuple[str, Any, str | None]:
@@ -193,6 +210,22 @@ def _exec_action(
             diff=bool(opts.get("diff", default_diff)),
             on_dialog=opts.get("on_dialog"),
             dialog_prompt=opts.get("dialog_prompt"),
+            upload_files=(
+                _files_from_spec(opts["upload"]) if opts.get("upload") is not None else None
+            ),
+        )
+        return res.summary, res.format_text(), res.dialog
+
+    if action == "upload":
+        opts = dict(payload)
+        if opts.get("files") is None:
+            raise browser.BrowserError("upload step requires 'files'")
+        res = page.upload(
+            _files_from_spec(opts["files"]),
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            wait_after=float(opts.get("wait_after", 0.15)),
+            diff=bool(opts.get("diff", default_diff)),
         )
         return res.summary, res.format_text(), res.dialog
 

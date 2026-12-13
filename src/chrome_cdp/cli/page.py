@@ -156,6 +156,34 @@ def cmd_click(args: argparse.Namespace) -> int:
                 stats=bool(args.stats),
                 on_dialog=args.on_dialog,
                 dialog_prompt=args.dialog_prompt,
+                upload_files=args.upload,
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_upload(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        if args.selector:
+            ref: str | None = None
+            files = list(args.target_or_files)
+        elif len(args.target_or_files) >= 2:
+            ref = args.target_or_files[0]
+            files = list(args.target_or_files[1:])
+        else:
+            raise browser.BrowserError(
+                "usage: chrome-cdp upload <ref> <file>... or upload --selector CSS <file>..."
+            )
+        with _open_page(args, auto_start=False) as page:
+            res = page.upload(
+                files,
+                ref=ref,
+                selector=args.selector,
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
             )
         _print_action(res, as_json=bool(args.json))
         return 0
@@ -560,9 +588,32 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         help="auto-handle JS alert/confirm/prompt opened by click",
     )
     click_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
+    click_p.add_argument(
+        "--upload",
+        nargs="+",
+        metavar="FILE",
+        help="intercept a file chooser opened by click and upload FILE(s)",
+    )
     click_p.add_argument("--stats", action="store_true")
     click_p.add_argument("--json", action="store_true")
     click_p.set_defaults(func=cmd_click)
+
+    upload_p = sub.add_parser("upload", help="assign local file(s) to a file input via CDP")
+    _add_target_flags(upload_p)
+    upload_p.add_argument(
+        "target_or_files",
+        nargs="+",
+        help="ref followed by file path(s), or file path(s) when using --selector",
+    )
+    upload_p.add_argument(
+        "--selector",
+        help="CSS selector for <input type=file> (supports >>> shadow pierce)",
+    )
+    upload_p.add_argument("--no-diff", action="store_true")
+    upload_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
+    upload_p.add_argument("--stats", action="store_true")
+    upload_p.add_argument("--json", action="store_true")
+    upload_p.set_defaults(func=cmd_upload)
 
     hover_p = sub.add_parser("hover", help="move the mouse over a ref, CSS selector, or X,Y")
     _add_target_flags(hover_p)
