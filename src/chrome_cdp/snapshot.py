@@ -405,6 +405,28 @@ def _is_icon_glyph_only(text: str) -> bool:
     return has_char
 
 
+def _is_redundant_static_text(
+    name: str,
+    ancestor_names: tuple[str, ...],
+    *,
+    inside_interactive: bool,
+) -> bool:
+    """Return True when StaticText duplicates an immediate ancestor's label."""
+    recent = ancestor_names[-2:]
+    if any(name == anc for anc in recent):
+        return True
+    if len(name) < 2:
+        return False
+    if name.isascii() and re.fullmatch(r"[A-Za-z0-9_]+", name):
+        if not inside_interactive and len(name) < 3:
+            return False
+        pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+        return any(pattern.search(anc) is not None for anc in recent)
+    if inside_interactive or len(name) >= 4 or any(ord(ch) > 127 for ch in name):
+        return any(name in anc for anc in recent)
+    return False
+
+
 def build_snapshot_from_ax_tree(
     raw_nodes: list[dict[str, Any]],
     *,
@@ -531,7 +553,9 @@ def build_snapshot_from_ax_tree(
         if role_lower == "statictext":
             if not name:
                 return
-            if any(name == anc or (len(name) >= 2 and name in anc) for anc in ancestor_names[-2:]):
+            if _is_redundant_static_text(
+                name, ancestor_names, inside_interactive=inside_interactive
+            ):
                 return
             is_pointer_clickable = (
                 not inside_interactive
@@ -734,7 +758,7 @@ def _describe_delta(old: SnapshotNode, new: SnapshotNode) -> str:
     if old.value != new.value:
         changes.append(f"val:{_quote(_truncate(old.value, 40))}")
     if old.description != new.description:
-        changes.append(f"desc:{_quote(_truncate(new.description, 40))}")
+        changes.append(f"desc:{_quote(_truncate(old.description, 40))}")
     if old.states != new.states:
         removed_s = [s for s in old.states if s not in new.states]
         added_s = [s for s in new.states if s not in old.states]

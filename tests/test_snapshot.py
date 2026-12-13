@@ -364,7 +364,8 @@ def test_diff_includes_description_and_avoids_colliding_removed_refs() -> None:
         ],
     )
     diff = snapshot.diff_snapshots(prev, curr, fallback_to_full=False)
-    assert 'desc:"new hint"' in diff.text
+    assert 'desc="new hint"' in diff.text
+    assert '(was: desc:"old hint")' in diff.text
 
     replaced = snapshot.Snapshot(
         url="https://demo.local",
@@ -437,3 +438,20 @@ def test_format_snapshot_truncates_long_urls() -> None:
     assert long_url not in header
     assert header.endswith("…")
     assert len(header) < 200
+
+
+def test_statictext_dedup_preserves_short_words_inside_labeled_containers() -> None:
+    raw = [
+        _ax("1", "RootWebArea", "App", children=["2", "3", "4"]),
+        _ax("2", "region", "Notifications", backend_id=10, children=["2a"]),
+        _ax("2a", "StaticText", "No"),
+        _ax("3", "region", "Configuration", backend_id=11, children=["3a"]),
+        _ax("3a", "StaticText", "on"),
+        _ax("4", "button", "Go back", backend_id=12, children=["4a"]),
+        _ax("4a", "StaticText", "Go"),
+    ]
+    snap = snapshot.build_snapshot_from_ax_tree(raw, url="https://app.local", title="App")
+    text = snapshot.format_snapshot(snap)
+    assert '"No"' in text
+    assert '"on"' in text
+    assert text.count("Go") == 1
