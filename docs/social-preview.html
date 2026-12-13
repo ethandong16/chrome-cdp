@@ -4,91 +4,208 @@
 <meta charset="utf-8">
 <title>chrome-cdp social preview</title>
 <style>
+  @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap");
+
   @page { size: 1280px 640px; margin: 0; }
-  html, body { margin: 0; padding: 0; width: 1280px; height: 640px; }
-  body {
-    background: #0b1020;
-    background-image:
-      radial-gradient(circle at 12% 18%, rgba(56, 132, 255, 0.22), transparent 42%),
-      radial-gradient(circle at 88% 82%, rgba(0, 208, 156, 0.16), transparent 46%);
-    color: #e8ecf5;
-    font-family: "DejaVu Sans Mono", "JetBrains Mono", ui-monospace, monospace;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    box-sizing: border-box;
-    padding: 56px 64px 48px;
-  }
-  .head { display: flex; align-items: baseline; gap: 22px; }
-  h1 {
-    font-size: 76px;
-    line-height: 1;
+  html, body {
     margin: 0;
-    letter-spacing: -2px;
-    font-family: "DejaVu Sans", system-ui, sans-serif;
-    font-weight: 700;
+    padding: 0;
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
   }
-  .tag {
-    font-size: 25px;
-    color: #8fa4c8;
-    font-family: "DejaVu Sans", system-ui, sans-serif;
+  body {
+    position: relative;
+    background: #f6f1e7;
+    color: #1a2033;
+    font-family: "Inter", "Noto Sans", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shape { position: absolute; border-radius: 50%; }
+  .shape.yellow { width: 560px; height: 560px; right: -220px; top: -380px; background: #f4b41a; }
+  .shape.coral  { width: 280px; height: 280px; right: -100px; top: 115px; background: #e5402b; }
+
+  .left {
+    position: absolute;
+    left: 64px;
+    top: 62px;
+    width: 580px;
+  }
+  .eyebrow {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    color: #2b5ff0;
+    text-transform: uppercase;
+  }
+  h1 {
+    margin: 28px 0 0;
+    font-size: 87px;
+    line-height: 1.0;
+    font-weight: 900;
+    letter-spacing: -3.4px;
+    color: #1a2033;
+  }
+  h1 .cdp { color: #2b5ff0; }
+  h1 .dash {
+    display: inline-block;
+    width: 0.42em;
+    height: 0.15em;
+    margin: 0 0.05em 0 0.12em;
+    border-radius: 3px;
+    background: #1a2033;
+    vertical-align: 0.075em;
+  }
+  h2 {
+    margin: 16px 0 0;
+    font-size: 47px;
+    line-height: 1.17;
+    font-weight: 800;
+    letter-spacing: -1.3px;
+    color: #1a2033;
+  }
+  .lede {
+    margin: 24px 0 0;
+    max-width: none;
+    font-size: 20px;
+    line-height: 1.5;
+    font-weight: 400;
+    color: #6f7483;
+    letter-spacing: -0.1px;
+  }
+  .pills { margin: 12px 0 0; display: flex; gap: 11px; }
+  .pill {
+    background: #fffdf9;
+    border: 1px solid #ded7c8;
+    border-radius: 999px;
+    padding: 9px 17px 10px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    color: #1a2033;
+  }
+
+  .right { position: absolute; right: 84px; top: 92px; width: 508px; }
+  .card {
+    position: relative;
+    background: #141b2e;
+    border-radius: 24px;
+    padding: 16px 20px 20px;
+    box-shadow: 0 26px 60px rgba(20, 27, 46, 0.28);
+  }
+  .chrome { display: flex; align-items: center; gap: 8px; padding: 2px 4px 12px; position: relative; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .dot.a { background: #f2564b; }
+  .dot.b { background: #f4b41a; }
+  .dot.c { background: #1fbf75; }
+  .chrome .title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 14px;
+    font-weight: 500;
+    color: #9aa3b8;
     letter-spacing: 0.2px;
   }
-  .sub {
-    margin: 22px 0 0;
-    font-size: 25px;
-    line-height: 1.45;
-    color: #b9c8e0;
-    font-family: "DejaVu Sans", system-ui, sans-serif;
-    max-width: 1040px;
-  }
-  .terminal {
-    background: rgba(4, 8, 18, 0.78);
-    border: 1px solid rgba(120, 160, 220, 0.28);
-    border-radius: 14px;
-    padding: 26px 30px;
-    font-size: 22px;
-    line-height: 1.62;
+  .panel {
+    background: #fffdf8;
+    border-radius: 12px;
+    padding: 24px 26px 22px;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 17px;
+    line-height: 2.0;
+    color: #1a2033;
+    letter-spacing: -0.2px;
     white-space: pre;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   }
-  .prompt { color: #5fd3a5; }
-  .dim { color: #7d8dab; }
-  .diff { color: #7fb4ff; }
-  .hl { color: #ffd479; }
-  .row { display: flex; justify-content: space-between; align-items: flex-end; }
-  .badges {
-    font-size: 21px;
-    color: #8fa4c8;
-    font-family: "DejaVu Sans", system-ui, sans-serif;
+  .panel .muted { color: #8d93a2; }
+  .panel .key { color: #2b5ff0; font-weight: 700; }
+  .panel .val { color: #2b5ff0; }
+  .panel .green { color: #16924c; }
+
+  .stats { margin-top: 20px; padding: 18px 22px 30px; border-radius: 16px; }
+  .stats .label {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.9px;
+    color: #9aa3b8;
+    text-transform: uppercase;
   }
-  .badges b { color: #e8ecf5; font-weight: 600; }
+  .stats .row { display: flex; align-items: baseline; justify-content: space-between; margin-top: 8px; }
+  .stats .value { font-size: 29px; line-height: 1.4; font-weight: 800; letter-spacing: -0.8px; color: #fdfcf8; }
+  .stats .pct { font-size: 32px; font-weight: 800; letter-spacing: -1px; color: #2ed7b0; }
+
+  footer {
+    position: absolute;
+    left: 64px;
+    right: 84px;
+    bottom: 18px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .install {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 18px;
+    font-weight: 500;
+    color: #1a2033;
+    letter-spacing: -0.2px;
+  }
+  .meta {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 15px;
+    color: #8a8f9c;
+  }
 </style>
 </head>
 <body>
-  <div>
-    <div class="head">
-      <h1>chrome-cdp</h1>
-      <div class="tag">zero-dependency Chrome automation</div>
-    </div>
-    <p class="sub">
-      A supervised Chrome CLI and stdio MCP server for AI agents. Pure Python standard library,
-      no Node.js, no Playwright, no browser driver.
+  <div class="shape yellow"></div>
+  <div class="shape coral"></div>
+
+  <div class="left">
+    <div class="eyebrow">Zero-dependency Chrome automation</div>
+    <h1>chrome<span class="dash"></span><span class="cdp">cdp</span></h1>
+    <h2>Chrome automation,<br>minus the stack.</h2>
+    <p class="lede">
+      A supervised browser CLI and stdio MCP<br>server for AI agents — written entirely on<br>the Python standard library.
     </p>
+    <div class="pills">
+      <div class="pill">No Node.js</div>
+      <div class="pill">No Playwright</div>
+      <div class="pill">No browser driver</div>
+    </div>
   </div>
 
-  <div class="terminal"><span class="prompt">$</span> chrome-cdp open https://example.com --snap
-<span class="dim">@ https://example.com/ | Example Domain</span>
+  <div class="right">
+    <div class="card">
+      <div class="chrome">
+        <div class="dot a"></div>
+        <div class="dot b"></div>
+        <div class="dot c"></div>
+        <div class="title">compressed AX snapshot</div>
+      </div>
+      <div class="panel"><span class="muted">@</span> example.com <span class="muted">|</span> Example Domain
 h1 "Example Domain"
-[e1] link "More information..."
+<span class="key">[e1]</span> <span class="val">link</span> "More information..."
+<span class="green">~</span> <span class="green">diff only</span> <span class="muted">·</span> <span class="green">77 chars</span></div>
+    </div>
 
-<span class="prompt">$</span> chrome-cdp click e1 --stats
-<span class="dim">clicked [e1] link "More information..."</span>
-<span class="diff"># diff +0 -0 ~1 (77 vs 489 chars, -84%)</span></div>
-
-  <div class="row">
-    <div class="badges"><b>snapshot 14.5%</b> of raw HTML &nbsp;|&nbsp; <b>diff 1.4%</b> of full snap</div>
-    <div class="badges">PyPI &nbsp;·&nbsp; Python 3.10+ &nbsp;·&nbsp; MIT</div>
+    <div class="card stats">
+      <div class="label">Snapshot vs raw AX JSON</div>
+      <div class="row">
+        <div class="value">3,168 vs 237,810 chars</div>
+        <div class="pct">-98.7%</div>
+      </div>
+    </div>
   </div>
+
+  <footer>
+    <div class="install">$ uv tool install chrome-cdp</div>
+    <div class="meta">Python 3.10+ · MIT · Linux / macOS</div>
+  </footer>
 </body>
 </html>
