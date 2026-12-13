@@ -17,6 +17,8 @@ ASSET_NAMES = [
     "auth_probe.js",
     "som_inject.js",
     "som_cleanup.js",
+    "page_hooks.js",
+    "hit_test.js",
 ]
 NODE = shutil.which("node")
 requires_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -640,3 +642,140 @@ def test_som_cleanup_removes_duplicate_overlays_without_throwing() -> None:
     )
     result = _run_node(script)
     assert result == {"cleaned": True, "again": False, "remaining": 0}
+
+
+@requires_node
+def test_som_inject_includes_pointer_divs_and_iframe_offset() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const doc = new FakeDocument();",
+            (
+                "const btn = doc.createElement('button', {id: 'b1', "
+                "style: {cursor: 'pointer'}, rect: {left: 10, top: 10, width: 80, height: 30}});"
+            ),
+            (
+                "const innerSpan = doc.createElement('span', {id: 'sp', "
+                "style: {cursor: 'pointer'}, rect: {left: 15, top: 15, width: 40, height: 15}});"
+            ),
+            "innerSpan.appendChild(new FakeText('Save'));",
+            "btn.appendChild(innerSpan);",
+            (
+                "const card = doc.createElement('div', {id: 'card', "
+                "style: {cursor: 'pointer'}, rect: {left: 10, top: 80, width: 140, height: 40}});"
+            ),
+            "card.appendChild(new FakeText('Open Card'));",
+            "const frameDoc = new FakeDocument();",
+            (
+                "const frameBtn = frameDoc.createElement('button', {id: 'fbtn', "
+                "rect: {left: 10, top: 20, width: 60, height: 24}});"
+            ),
+            "frameBtn.appendChild(new FakeText('In Frame'));",
+            "frameDoc.body.appendChild(frameBtn);",
+            (
+                "const frame = doc.createElement('iframe', {"
+                "style: {borderLeftWidth: '4px', borderTopWidth: '6px', "
+                "paddingLeft: '2px', paddingTop: '3px'}, "
+                "rect: {left: 200, top: 100, width: 300, height: 200}});"
+            ),
+            "frame.contentDocument = frameDoc;",
+            "doc.body.appendChild(btn); doc.body.appendChild(card); doc.body.appendChild(frame);",
+            "setupGlobals(doc);",
+            "frameDoc.defaultView = doc.defaultView;",
+            f"const inject = eval({json.dumps(_asset('som_inject.js'))});",
+            "const marks = inject(20);",
+            "console.log(JSON.stringify(marks));",
+        ]
+    )
+    marks = _run_node(script)
+    by_name = {m["name"]: m for m in marks}
+    assert "Open Card" in by_name
+    assert by_name["Open Card"]["role"] == "clickable"
+    # Inherited pointer span inside <button> must not duplicate <button>.
+    assert [m for m in marks if m["name"] == "Save"] == [by_name["Save"]]
+    assert by_name["In Frame"]["x"] == 216
+    assert by_name["In Frame"]["y"] == 129
+
+
+@requires_node
+def test_page_hooks_buffers_console_and_fetch_idempotently() -> None:
+    script = "\n".join(
+        [
+            "const listeners = {};",
+            "const logs = [];",
+            "globalThis.location = { href: 'https://hooks.local/' };",
+            "globalThis.performance = { now: () => 10 };",
+            "globalThis.console = { log: (...a) => logs.push(a), info: () => {}, "
+            "warn: () => {}, error: () => {}, debug: () => {} };",
+            "globalThis.window = {",
+            "  addEventListener: (ev, cb) => { (listeners[ev] = listeners[ev] || []).push(cb); },",
+            "  fetch: async () => ({ status: 201, ok: true }),",
+            "};",
+            "globalThis.console.log.__proto__ = Function.prototype;",
+            "globalThis.XMLHttpRequest = function() {};",
+            "globalThis.XMLHttpRequest.prototype = { open() {}, send() {} };",
+            f"eval({json.dumps(_asset('page_hooks.js'))});",
+            # Second eval must be a no-op via __chrome_cdp_hooks_installed.
+            f"eval({json.dumps(_asset('page_hooks.js'))});",
+            "console.log('hello', {a: 1});",
+            "(async () => {",
+            "  await window.fetch('https://hooks.local/api', { method: 'post' });",
+            "  listeners.error[0]({ message: 'boom', filename: 'a.js', lineno: 9 });",
+            "  process.stdout.write(JSON.stringify({",
+            "    c: window.__chrome_cdp_console,",
+            "    n: window.__chrome_cdp_net,",
+            "    passthru: logs.length,",
+            "  }));",
+            "})();",
+        ]
+    )
+    res = _run_node(script)
+    assert res["passthru"] == 1
+    assert [entry["text"] for entry in res["c"]] == ['hello {"a":1}', "boom"]
+    assert res["n"][0]["method"] == "POST"
+    assert res["n"][0]["status"] == 201
+
+
+@requires_node
+def test_hit_test_detects_off_viewport_occluded_and_ok_targets() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const doc = new FakeDocument();",
+            (
+                "const okBtn = doc.createElement('button', {id: 'ok', "
+                "rect: {left: 10, top: 10, width: 40, height: 20}});"
+            ),
+            (
+                "const offBtn = doc.createElement('button', {id: 'off', "
+                "rect: {left: 5000, top: 10, width: 40, height: 20}});"
+            ),
+            (
+                "const zeroBtn = doc.createElement('button', {id: 'zero', "
+                "rect: {left: 10, top: 10, width: 0, height: 0}});"
+            ),
+            (
+                "const modal = doc.createElement('div', {id: 'modal', className: 'overlay', "
+                "rect: {left: 0, top: 0, width: 200, height: 200}});"
+            ),
+            (
+                "doc.body.appendChild(okBtn); doc.body.appendChild(offBtn); "
+                "doc.body.appendChild(zeroBtn); doc.body.appendChild(modal);"
+            ),
+            "setupGlobals(doc, 1280, 800);",
+            "let hitTarget = okBtn;",
+            "doc.elementFromPoint = () => hitTarget;",
+            f"eval({json.dumps(_asset('hit_test.js'))});",
+            "const okRes = validateHitTarget.call(okBtn);",
+            "hitTarget = modal;",
+            "const occRes = validateHitTarget.call(okBtn);",
+            "const offRes = validateHitTarget.call(offBtn);",
+            "const zeroRes = validateHitTarget.call(zeroBtn);",
+            "console.log(JSON.stringify({okRes, occRes, offRes, zeroRes}));",
+        ]
+    )
+    res = _run_node(script)
+    assert res["okRes"]["ok"] is True
+    assert res["occRes"]["kind"] == "occluded" and "div#modal.overlay" in res["occRes"]["occluder"]
+    assert res["offRes"]["kind"] == "off-viewport"
+    assert res["zeroRes"]["kind"] == "zero-size"

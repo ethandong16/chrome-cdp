@@ -1,0 +1,117 @@
+(() => {
+  if (window.__chrome_cdp_hooks_installed) return;
+  window.__chrome_cdp_hooks_installed = true;
+  const MAX = 500;
+  const consoleLog = (window.__chrome_cdp_console = window.__chrome_cdp_console || []);
+  const netLog = (window.__chrome_cdp_net = window.__chrome_cdp_net || []);
+  const trim = (buffer) => {
+    if (buffer.length > MAX) buffer.splice(0, buffer.length - MAX);
+  };
+  const format = (value) => {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) return value.stack || String(value);
+    try {
+      const text = JSON.stringify(value);
+      return text === undefined ? String(value) : text;
+    } catch (_) {
+      return String(value);
+    }
+  };
+  const recordConsole = (level, args, source, line) => {
+    try {
+      consoleLog.push({
+        level: level,
+        text: args.map(format).join(' '),
+        source: source || String(location.href || ''),
+        line: typeof line === 'number' ? line : null,
+        timestamp: Date.now(),
+      });
+      trim(consoleLog);
+    } catch (_) {}
+  };
+  ['log', 'info', 'warn', 'error', 'debug'].forEach((name) => {
+    const original = console[name];
+    if (typeof original !== 'function' || original.__chrome_cdp_wrapped) return;
+    const wrapped = function (...args) {
+      recordConsole(name, args, null, null);
+      return original.apply(this, args);
+    };
+    wrapped.__chrome_cdp_wrapped = true;
+    console[name] = wrapped;
+  });
+  window.addEventListener('error', (event) => {
+    recordConsole('error', [event.message || 'error'], event.filename, event.lineno);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    recordConsole('error', ['Uncaught (in promise) ' + format(event.reason)]);
+  });
+  const recordNet = (entry) => {
+    try {
+      netLog.push(entry);
+      trim(netLog);
+    } catch (_) {}
+  };
+  if (typeof window.fetch === 'function') {
+    const originalFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const started = performance.now();
+      let url = '';
+      let method = 'GET';
+      try {
+        url = typeof input === 'string' ? input : String((input && input.url) || '');
+        const requested = (init && init.method) || (input && input.method);
+        if (requested) method = String(requested).toUpperCase();
+      } catch (_) {}
+      const finish = (status, ok, failed) => {
+        recordNet({
+          method: method,
+          url: url,
+          status: status,
+          ok: ok,
+          duration: performance.now() - started,
+          failed: failed,
+          type: 'fetch',
+          timestamp: Date.now(),
+        });
+      };
+      return originalFetch.apply(this, arguments).then(
+        (response) => {
+          finish(response.status, response.ok, !response.ok);
+          return response;
+        },
+        (error) => {
+          finish(0, false, true);
+          throw error;
+        }
+      );
+    };
+  }
+  if (typeof XMLHttpRequest === 'function' && XMLHttpRequest.prototype) {
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__chrome_cdp_request = {
+        method: String(method || 'GET').toUpperCase(),
+        url: String(url || ''),
+      };
+      return originalOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      const request = this.__chrome_cdp_request || { method: 'GET', url: '' };
+      const started = performance.now();
+      this.addEventListener('loadend', () => {
+        recordNet({
+          method: request.method,
+          url: request.url,
+          status: this.status,
+          ok: this.status >= 200 && this.status < 400,
+          duration: performance.now() - started,
+          failed: this.status === 0 || this.status >= 400,
+          type: 'xhr',
+          timestamp: Date.now(),
+        });
+      });
+      return originalSend.apply(this, arguments);
+    };
+  }
+})();

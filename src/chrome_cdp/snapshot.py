@@ -943,7 +943,7 @@ def load_scoped_snapshot(instance_dir: Path, target_id: str, scope: str) -> Snap
     return None
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=16)
 def load_js(filename: str) -> str:
     """Load a bundled browser JS helper from ``chrome_cdp/js/``."""
     return (
@@ -958,6 +958,8 @@ def load_js(filename: str) -> str:
 VISION_DETECT_JS = load_js("vision_detect.js")
 SOM_CLEANUP_JS = load_js("som_cleanup.js")
 TEXT_MARKDOWN_JS = load_js("text_markdown.js")
+PAGE_HOOKS_JS = load_js("page_hooks.js")
+HIT_TEST_JS = load_js("hit_test.js")
 
 
 def build_som_inject_js(max_marks: int = 120) -> str:

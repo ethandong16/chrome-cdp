@@ -124,6 +124,48 @@
     return Boolean(el.querySelector(descendantSelector));
   }
 
+  function iframeContentOffset(el, win) {
+    let borderLeft = el.clientLeft || 0;
+    let borderTop = el.clientTop || 0;
+    let padLeft = 0;
+    let padTop = 0;
+    try {
+      const style = win.getComputedStyle(el);
+      const bLeft = parseFloat(style.borderLeftWidth);
+      const bTop = parseFloat(style.borderTopWidth);
+      if (!Number.isNaN(bLeft)) borderLeft = Math.max(borderLeft, bLeft);
+      if (!Number.isNaN(bTop)) borderTop = Math.max(borderTop, bTop);
+      padLeft = parseFloat(style.paddingLeft) || 0;
+      padTop = parseFloat(style.paddingTop) || 0;
+    } catch (_) {}
+    return { x: borderLeft + padLeft, y: borderTop + padTop };
+  }
+
+  function hasMarkedAncestor(el) {
+    let anc = el.parentElement;
+    while (anc) {
+      if (seen.has(anc)) return true;
+      anc = anc.parentElement;
+    }
+    return false;
+  }
+
+  function isPointerClickable(el, win) {
+    const tag = el.tagName;
+    if (tag === 'HTML' || tag === 'BODY') return false;
+    if (hasMarkedAncestor(el)) return false;
+    let cursor = '';
+    try {
+      cursor = win.getComputedStyle(el).cursor || '';
+    } catch (_) {
+      return false;
+    }
+    if (cursor !== 'pointer') return false;
+    if (el.querySelector(descendantSelector)) return false;
+    const text = elemLabel(el);
+    return text.length > 0 && text.length <= 80;
+  }
+
   function walk(root, inShadow, ox, oy, depth) {
     if (!root || !root.querySelectorAll || depth > 4) return;
     for (const el of root.querySelectorAll(interactiveSelector)) {
@@ -147,6 +189,26 @@
         in_shadow: inShadow,
       });
     }
+    for (const el of root.querySelectorAll('*')) {
+      if (totalMarks() >= limit) break;
+      if (seen.has(el)) continue;
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      if (!isPointerClickable(el, win)) continue;
+      seen.add(el);
+      const rect = visibleRect(el, ox, oy);
+      if (!rect) continue;
+      if (isDuplicateBox(rect)) continue;
+      marks.push({
+        tag: el.tagName.toLowerCase(),
+        role: 'clickable',
+        name: elemLabel(el),
+        x: Math.round(rect.left * 10) / 10,
+        y: Math.round(rect.top * 10) / 10,
+        width: Math.round(rect.width * 10) / 10,
+        height: Math.round(rect.height * 10) / 10,
+        in_shadow: inShadow,
+      });
+    }
     for (const el of root.querySelectorAll('canvas, iframe, video')) {
       if (totalMarks() >= limit || canvasMarks.length >= 20) break;
       const rect = visibleRect(el, ox, oy);
@@ -160,7 +222,9 @@
           childDoc = null;
         }
         if (childDoc) {
-          walk(childDoc, inShadow, rect.left, rect.top, depth + 1);
+          const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+          const offset = iframeContentOffset(el, win);
+          walk(childDoc, inShadow, rect.left + offset.x, rect.top + offset.y, depth + 1);
           continue;
         }
       }

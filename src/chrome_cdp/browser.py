@@ -9,402 +9,38 @@ import os
 import re
 import sys
 import time
-import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import cdp, contexts, mock, server, snapshot, state, targets
+from . import auth, cdp, contexts, diagnostics, input_events, mock, server, snapshot, state, targets
 
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
-_BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
+_BUTTON_MASKS = input_events.BUTTON_MASKS
+_CONSOLE_LEVEL_ALIASES = diagnostics.CONSOLE_LEVEL_ALIASES
+_PAGE_HOOKS_JS = snapshot.PAGE_HOOKS_JS
+_NET_LOG_JS = diagnostics.NET_LOG_JS
+_CONSOLE_LOG_JS = diagnostics.CONSOLE_LOG_JS
 
-# Console levels reported by the Log domain that differ from Runtime.consoleAPICalled.
-_CONSOLE_LEVEL_ALIASES = {"warning": "warn", "verbose": "debug"}
-
-# Installed on every new document and into the current document by open/connect.
-# The marker makes repeated installs cheap, and the ring buffers let the CLI see
-# console output and fetch/XHR activity that happened before it attached.
-_PAGE_HOOKS_JS = r"""(() => {
-  if (window.__chrome_cdp_hooks_installed) return;
-  window.__chrome_cdp_hooks_installed = true;
-  const MAX = 500;
-  const consoleLog = (window.__chrome_cdp_console = window.__chrome_cdp_console || []);
-  const netLog = (window.__chrome_cdp_net = window.__chrome_cdp_net || []);
-  const trim = (buffer) => {
-    if (buffer.length > MAX) buffer.splice(0, buffer.length - MAX);
-  };
-  const format = (value) => {
-    if (typeof value === 'string') return value;
-    if (value instanceof Error) return value.stack || String(value);
-    try {
-      const text = JSON.stringify(value);
-      return text === undefined ? String(value) : text;
-    } catch (_) {
-      return String(value);
-    }
-  };
-  const recordConsole = (level, args, source, line) => {
-    try {
-      consoleLog.push({
-        level: level,
-        text: args.map(format).join(' '),
-        source: source || String(location.href || ''),
-        line: typeof line === 'number' ? line : null,
-        timestamp: Date.now(),
-      });
-      trim(consoleLog);
-    } catch (_) {}
-  };
-  ['log', 'info', 'warn', 'error', 'debug'].forEach((name) => {
-    const original = console[name];
-    if (typeof original !== 'function' || original.__chrome_cdp_wrapped) return;
-    const wrapped = function (...args) {
-      recordConsole(name, args, null, null);
-      return original.apply(this, args);
-    };
-    wrapped.__chrome_cdp_wrapped = true;
-    console[name] = wrapped;
-  });
-  window.addEventListener('error', (event) => {
-    recordConsole('error', [event.message || 'error'], event.filename, event.lineno);
-  });
-  window.addEventListener('unhandledrejection', (event) => {
-    recordConsole('error', ['Uncaught (in promise) ' + format(event.reason)]);
-  });
-  const recordNet = (entry) => {
-    try {
-      netLog.push(entry);
-      trim(netLog);
-    } catch (_) {}
-  };
-  if (typeof window.fetch === 'function') {
-    const originalFetch = window.fetch;
-    window.fetch = function (input, init) {
-      const started = performance.now();
-      let url = '';
-      let method = 'GET';
-      try {
-        url = typeof input === 'string' ? input : String((input && input.url) || '');
-        const requested = (init && init.method) || (input && input.method);
-        if (requested) method = String(requested).toUpperCase();
-      } catch (_) {}
-      const finish = (status, ok, failed) => {
-        recordNet({
-          method: method,
-          url: url,
-          status: status,
-          ok: ok,
-          duration: performance.now() - started,
-          failed: failed,
-          type: 'fetch',
-          timestamp: Date.now(),
-        });
-      };
-      return originalFetch.apply(this, arguments).then(
-        (response) => {
-          finish(response.status, response.ok, !response.ok);
-          return response;
-        },
-        (error) => {
-          finish(0, false, true);
-          throw error;
-        }
-      );
-    };
-  }
-  const originalOpen = XMLHttpRequest.prototype.open;
-  const originalSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (method, url) {
-    this.__chrome_cdp_request = {
-      method: String(method || 'GET').toUpperCase(),
-      url: String(url || ''),
-    };
-    return originalOpen.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.send = function () {
-    const request = this.__chrome_cdp_request || {method: 'GET', url: ''};
-    const started = performance.now();
-    this.addEventListener('loadend', () => {
-      recordNet({
-        method: request.method,
-        url: request.url,
-        status: this.status,
-        ok: this.status >= 200 && this.status < 400,
-        duration: performance.now() - started,
-        failed: this.status === 0 || this.status >= 400,
-        type: 'xhr',
-        timestamp: Date.now(),
-      });
-    });
-    return originalSend.apply(this, arguments);
-  };
-})();"""
-
-_NET_LOG_JS = r"""(() => ({
-  href: String(location.href || ''),
-  resources: (performance.getEntriesByType
-    ? performance.getEntriesByType('resource') : []).map((entry) => ({
-      name: entry.name,
-      type: entry.initiatorType,
-      duration: entry.duration,
-      transferSize: entry.transferSize,
-    })),
-  requests: window.__chrome_cdp_net || [],
-}))()"""
-
-_CONSOLE_LOG_JS = "window.__chrome_cdp_console || []"
-
-_AUTH_PATH_TOKENS = frozenset(
-    {
-        "login",
-        "log-in",
-        "signin",
-        "sign-in",
-        "signon",
-        "logon",
-        "sso",
-        "saml",
-        "auth",
-        "cas",
-        "idp",
-        "oauth",
-        "oauth2",
-        "adfs",
-    }
-)
-_AUTH_QUERY_KEYS = (
-    "samlrequest",
-    "samlresponse",
-    "redirect_uri",
-    "return_to",
-    "returnurl",
-    "service",
-    "client_id",
-)
-_AUTH_HOST_PREFIXES = ("login.", "sso.", "idp.", "cas.", "auth.")
-
-# Canonical lowercase key name -> (key, code, windowsVirtualKeyCode, text)
-_SPECIAL_KEYS: dict[str, tuple[str, str, int, str]] = {
-    "enter": ("Enter", "Enter", 13, "\r"),
-    "return": ("Enter", "Enter", 13, "\r"),
-    "tab": ("Tab", "Tab", 9, ""),
-    "escape": ("Escape", "Escape", 27, ""),
-    "esc": ("Escape", "Escape", 27, ""),
-    "backspace": ("Backspace", "Backspace", 8, ""),
-    "delete": ("Delete", "Delete", 46, ""),
-    "del": ("Delete", "Delete", 46, ""),
-    "insert": ("Insert", "Insert", 45, ""),
-    "space": (" ", "Space", 32, " "),
-    " ": (" ", "Space", 32, " "),
-    "arrowup": ("ArrowUp", "ArrowUp", 38, ""),
-    "up": ("ArrowUp", "ArrowUp", 38, ""),
-    "arrowdown": ("ArrowDown", "ArrowDown", 40, ""),
-    "down": ("ArrowDown", "ArrowDown", 40, ""),
-    "arrowleft": ("ArrowLeft", "ArrowLeft", 37, ""),
-    "left": ("ArrowLeft", "ArrowLeft", 37, ""),
-    "arrowright": ("ArrowRight", "ArrowRight", 39, ""),
-    "right": ("ArrowRight", "ArrowRight", 39, ""),
-    "home": ("Home", "Home", 36, ""),
-    "end": ("End", "End", 35, ""),
-    "pageup": ("PageUp", "PageUp", 33, ""),
-    "pagedown": ("PageDown", "PageDown", 34, ""),
-    "capslock": ("CapsLock", "CapsLock", 20, ""),
-    "contextmenu": ("ContextMenu", "ContextMenu", 93, ""),
-}
-for _fn in range(1, 13):
-    _SPECIAL_KEYS[f"f{_fn}"] = (f"F{_fn}", f"F{_fn}", 111 + _fn, "")
-
-_MODIFIER_BITS = {
-    "alt": 1,
-    "option": 1,
-    "control": 2,
-    "ctrl": 2,
-    "meta": 4,
-    "cmd": 4,
-    "command": 4,
-    "super": 4,
-    "shift": 8,
-}
-
-
-class BrowserError(targets.TargetError):
-    """Raised when a high-level browser action fails."""
-
-
-def _as_dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _console_level(value: Any) -> str:
-    level = str(value or "log").strip().lower()
-    return _CONSOLE_LEVEL_ALIASES.get(level, level)
-
-
-def _console_timestamp(value: Any) -> int:
-    if isinstance(value, (int, float)):
-        stamp = float(value)
-        if stamp <= 0:
-            return int(time.time() * 1000)
-        # Runtime timestamps are seconds; Log entries and ring buffers use milliseconds.
-        return int(stamp * 1000) if stamp < 1_000_000_000_000 else int(stamp)
-    return int(time.time() * 1000)
-
-
-def _format_remote_arg(arg: Any) -> str:
-    """Render a CDP ``RemoteObject`` the way ``console.log`` would show it."""
-    if not isinstance(arg, dict):
-        return str(arg)
-    if "value" in arg:
-        value = arg["value"]
-        if isinstance(value, str):
-            return value
-        try:
-            return json.dumps(value, ensure_ascii=False)
-        except (TypeError, ValueError):
-            return str(value)
-    if arg.get("type") == "undefined":
-        return "undefined"
-    description = arg.get("description")
-    if isinstance(description, str):
-        return description
-    return str(arg.get("type") or "")
-
-
-def _console_entry(
-    level: Any,
-    text: Any,
-    source: Any,
-    line: Any,
-    timestamp: Any,
-) -> dict[str, Any]:
-    return {
-        "level": _console_level(level),
-        "text": str(text or ""),
-        "source": str(source or ""),
-        "line": line if isinstance(line, int) and line > 0 else None,
-        "timestamp": _console_timestamp(timestamp),
-    }
+BrowserError = input_events.BrowserError
+parse_xy = input_events.parse_xy
+parse_key_chord = input_events.parse_key_chord
+auth_url_hint = auth.auth_url_hint
+format_auth_notice = auth.format_auth_notice
+_as_dict = diagnostics.as_dict
+_console_level = diagnostics.console_level
+_console_timestamp = diagnostics.console_timestamp
+_format_remote_arg = diagnostics.format_remote_arg
+_console_entry = diagnostics.console_entry
+_same_url = auth.same_url
+_is_benign_redirect = auth.is_benign_redirect
+_remove_event_listener = diagnostics.remove_event_listener
 
 
 def _debug(msg: str) -> None:
     if os.environ.get("CHROME_CDP_DEBUG"):
         print(f"[chrome-cdp debug] {msg}", file=sys.stderr)
-
-
-def parse_xy(spec: str) -> tuple[float, float]:
-    """Parse an ``X,Y`` or ``XxY`` coordinate string."""
-    parts = [p.strip() for p in spec.replace("x", ",").replace("X", ",").split(",")]
-    if len(parts) != 2:
-        raise BrowserError(f"invalid coordinates {spec!r}: expected X,Y (e.g. 420,310)")
-    try:
-        return float(parts[0]), float(parts[1])
-    except ValueError as exc:
-        raise BrowserError(f"invalid coordinates {spec!r}: expected numbers") from exc
-
-
-def parse_key_chord(spec: str) -> tuple[str, str, int, str, int]:
-    """Parse a key chord like ``Control+Shift+a`` or ``Enter`` into CDP key fields."""
-    raw = spec.strip()
-    if not raw:
-        raise BrowserError("key specification cannot be empty")
-    tokens = [raw] if raw == "+" else [t.strip() for t in raw.split("+") if t.strip()]
-    if not tokens:
-        raise BrowserError(f"invalid key chord {spec!r}")
-
-    modifiers = 0
-    for mod in tokens[:-1]:
-        bit = _MODIFIER_BITS.get(mod.lower())
-        if bit is None:
-            raise BrowserError(f"unknown key modifier {mod!r} in {spec!r}")
-        modifiers |= bit
-
-    main = tokens[-1]
-    special = _SPECIAL_KEYS.get(main.lower())
-    if special is not None:
-        key, code, vk, text = special
-        if modifiers & (1 | 2 | 4):
-            text = ""
-        return key, code, vk, text, modifiers
-
-    if len(main) == 1:
-        upper = main.upper()
-        if "A" <= upper <= "Z":
-            vk = ord(upper)
-            code = f"Key{upper}"
-        elif "0" <= main <= "9":
-            vk = ord(main)
-            code = f"Digit{main}"
-        else:
-            vk = ord(main)
-            code = ""
-        if modifiers & (1 | 2 | 4):
-            text = ""
-        elif "A" <= upper <= "Z" and modifiers & 8:
-            text = upper
-        else:
-            text = main
-        return main, code, vk, text, modifiers
-
-    return main, main, 0, "", modifiers
-
-
-def auth_url_hint(url: str) -> str | None:
-    """Return a short reason when ``url`` looks like a login or SSO endpoint."""
-    try:
-        parsed = urllib.parse.urlsplit(url)
-    except ValueError:
-        return None
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
-    host = (parsed.hostname or "").lower()
-    for prefix in _AUTH_HOST_PREFIXES:
-        if host.startswith(prefix):
-            return f"auth host {host}"
-    segments = [seg.lower() for seg in parsed.path.split("/") if seg]
-    for index, segment in enumerate(segments):
-        token = segment.split(";")[0].split(".")[0]
-        if token in _AUTH_PATH_TOKENS:
-            joined = "/".join(segments[max(0, index - 1) : index + 1])
-            return f"auth path /{joined}"
-    try:
-        query_keys = {
-            key.lower() for key in urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-        }
-    except ValueError:
-        query_keys = set()
-    for key in _AUTH_QUERY_KEYS:
-        if key in query_keys:
-            return f"redirect parameter {key}"
-    return None
-
-
-def _same_url(left: str, right: str) -> bool:
-    def _normalize(value: str) -> str:
-        parsed = urllib.parse.urlsplit(value)
-        path = parsed.path.rstrip("/") or "/"
-        return urllib.parse.urlunsplit(
-            (parsed.scheme.lower(), parsed.netloc.lower(), path, parsed.query, "")
-        )
-
-    return _normalize(left) == _normalize(right)
-
-
-def _is_benign_redirect(requested: str, final: str) -> bool:
-    """Return True for an http->https upgrade at the same canonical location."""
-    try:
-        old = urllib.parse.urlsplit(requested)
-        new = urllib.parse.urlsplit(final)
-    except ValueError:
-        return False
-    if old.scheme != "http" or new.scheme != "https":
-        return False
-    if old.netloc.lower() != new.netloc.lower():
-        return False
-    old_path = old.path.rstrip("/") or "/"
-    new_path = new.path.rstrip("/") or "/"
-    return old_path == new_path and old.query == new.query
 
 
 def _shadow_selector_parts(selector: str) -> list[str]:
@@ -428,37 +64,6 @@ def _shadow_query_js(selector: str, action_body: str) -> str:
         f"  {action_body}"
         f"}})({json.dumps(parts)})"
     )
-
-
-def _remove_event_listener(client: Any, method: str, callback: Any) -> None:
-    """Detach a callback, supporting clients with or without an explicit ``off`` API."""
-    off = getattr(client, "off", None)
-    if callable(off):
-        off(method, callback)
-        return
-    remove = getattr(client, "remove_listener", None)
-    if callable(remove):
-        remove(method, callback)
-        return
-    listeners = getattr(client, "_listeners", None)
-    if not isinstance(listeners, dict):
-        return
-    entries = listeners.get(method)
-    if not isinstance(entries, list):
-        return
-    with contextlib.suppress(ValueError):
-        entries.remove(callback)
-    if not entries:
-        listeners.pop(method, None)
-
-
-def format_auth_notice(auth: dict[str, Any] | None) -> str:
-    """Format a one-line auth status hint for CLI and MCP output."""
-    if not auth or not auth.get("required"):
-        return ""
-    confidence = str(auth.get("confidence") or "medium")
-    reason = str(auth.get("reason") or "login page detected")
-    return f"! auth-required ({confidence}): {reason}"
 
 
 @dataclass
@@ -845,53 +450,13 @@ class BrowserPage:
         requested_url: str | None = None,
     ) -> dict[str, Any] | None:
         """Decide whether the current page is an authentication gate."""
-        hint = auth_url_hint(url)
-        redirected = (
-            bool(requested_url)
-            and not _same_url(str(requested_url), url)
-            and not _is_benign_redirect(str(requested_url), url)
+        return auth.classify_auth_gate(
+            url,
+            self._probe_auth_form(),
+            status=status,
+            status_url=self._main_doc_status_url,
+            requested_url=requested_url,
         )
-        signals = self._probe_auth_form()
-        password_fields = int(signals.get("password_fields") or 0)
-        otp_fields = int(signals.get("otp_fields") or 0)
-        text_length = int(signals.get("text_length") or 0)
-        form_in_viewport = bool(signals.get("form_in_viewport"))
-
-        status_for_url = status
-        if (
-            status is not None
-            and self._main_doc_status_url
-            and not _same_url(self._main_doc_status_url, url)
-        ):
-            status_for_url = None
-
-        confidence: str | None = None
-        reason = ""
-        if status_for_url in (401, 403):
-            confidence = "high"
-            reason = f"HTTP {status_for_url}"
-        elif password_fields and (hint or redirected or (form_in_viewport and text_length < 5000)):
-            confidence = "high" if (hint or redirected or otp_fields) else "medium"
-            reason = "visible password form"
-            if hint:
-                reason += f" ({hint})"
-        elif otp_fields and (hint or redirected or text_length < 2500):
-            confidence = "medium"
-            reason = "visible one-time-code form"
-        elif hint and redirected and text_length < 8000:
-            confidence = "medium"
-            reason = f"redirected to {hint}"
-        if confidence is None:
-            return None
-        return {
-            "required": True,
-            "confidence": confidence,
-            "reason": reason,
-            "url": url,
-            "http_status": status_for_url,
-            "password_fields": password_fields,
-            "otp_fields": otp_fields,
-        }
 
     def auth_state(self, *, requested_url: str | None = None) -> dict[str, Any] | None:
         """Return auth-gate information for the current page, if detected."""
@@ -1447,62 +1012,7 @@ class BrowserPage:
                 "Runtime.callFunctionOn",
                 {
                     "objectId": object_id,
-                    "functionDeclaration": (
-                        "function() {"
-                        "  const el = this.nodeType === 3 ? this.parentElement : this;"
-                        "  if (!el || !el.getBoundingClientRect) {"
-                        "    return {ok:false, kind:'invalid',"
-                        "      reason:'target is not a DOM element'};"
-                        "  }"
-                        "  const r = el.getBoundingClientRect();"
-                        "  if (r.width <= 0 || r.height <= 0) {"
-                        "    return {ok:false, kind:'zero-size',"
-                        "      reason:'target has zero size'};"
-                        "  }"
-                        "  const x = r.left + r.width / 2;"
-                        "  const y = r.top + r.height / 2;"
-                        "  const vw = window.innerWidth || 0;"
-                        "  const vh = window.innerHeight || 0;"
-                        "  if (!vw || !vh || x < 0 || y < 0 || x >= vw || y >= vh) {"
-                        "    return {ok:false, kind:'off-viewport', x: x, y: y,"
-                        "      viewport: {width: vw, height: vh},"
-                        "      reason:'target center is outside the viewport'};"
-                        "  }"
-                        "  const deepHit = (root) => {"
-                        "    const hit = root ? root.elementFromPoint(x, y) : null;"
-                        "    if (hit && hit.shadowRoot) {"
-                        "      const inner = deepHit(hit.shadowRoot);"
-                        "      if (inner) return inner;"
-                        "    }"
-                        "    return hit;"
-                        "  };"
-                        "  const hit = deepHit(document);"
-                        "  if (!hit) {"
-                        "    return {ok:false, kind:'not-hit-testable', x: x, y: y,"
-                        "      reason:'no element at the target point'};"
-                        "  }"
-                        "  const within = (node, ancestor) => {"
-                        "    let n = node;"
-                        "    while (n) {"
-                        "      if (n === ancestor) return true;"
-                        "      n = n.parentNode || (n.getRootNode ? n.getRootNode().host : null);"
-                        "    }"
-                        "    return false;"
-                        "  };"
-                        "  if (!within(hit, el) && !within(el, hit)) {"
-                        "    const tag = (hit.tagName || '').toLowerCase();"
-                        "    const id = hit.id ? '#' + hit.id : '';"
-                        "    const clsText = typeof hit.className === 'string'"
-                        "      ? hit.className.trim() : '';"
-                        "    const cls = clsText ? '.' + clsText.replaceAll(' ', '.') : '';"
-                        "    const occluder = tag + id + cls;"
-                        "    return {ok:false, kind:'occluded', x: x, y: y,"
-                        "      occluder: occluder,"
-                        "      reason:'target is covered by ' + occluder};"
-                        "  }"
-                        "  return {ok:true, x: x, y: y};"
-                        "}"
-                    ),
+                    "functionDeclaration": snapshot.HIT_TEST_JS,
                     "returnByValue": True,
                 },
                 timeout=5.0,
@@ -1981,251 +1491,23 @@ class BrowserPage:
         )
 
     def console_logs(self, wait_ms: int = 500) -> list[dict[str, Any]]:
-        """Return console messages, page errors, and log entries seen by the page.
-
-        In current Chrome, ``Runtime.enable`` does not replay console history,
-        while ``Log.enable`` replays entries such as failed resource loads.
-        Listeners are attached before enabling so that replay is captured, and
-        the page-side ring buffer supplies ``console.*`` calls made before the
-        client attached. Overlapping entries are dropped during the merge, so
-        identical messages logged back to back collapse into one entry.
-        """
-        entries: list[dict[str, Any]] = []
-
-        def _on_console(event: dict[str, Any]) -> None:
-            params = _as_dict(event.get("params"))
-            args = params.get("args")
-            text = (
-                " ".join(_format_remote_arg(arg) for arg in args) if isinstance(args, list) else ""
-            )
-            source = ""
-            line: int | None = None
-            frames = _as_dict(params.get("stackTrace")).get("callFrames")
-            if isinstance(frames, list) and frames and isinstance(frames[0], dict):
-                frame = frames[0]
-                source = str(frame.get("url") or "")
-                raw_line = frame.get("lineNumber")
-                if isinstance(raw_line, int):
-                    line = raw_line + 1
-            entries.append(
-                _console_entry(params.get("type"), text, source, line, params.get("timestamp"))
-            )
-
-        def _on_exception(event: dict[str, Any]) -> None:
-            params = _as_dict(event.get("params"))
-            details = _as_dict(params.get("exceptionDetails"))
-            exception = _as_dict(details.get("exception"))
-            text = str(
-                exception.get("description") or details.get("text") or "JavaScript exception"
-            )
-            raw_line = details.get("lineNumber")
-            entries.append(
-                _console_entry(
-                    "error",
-                    text,
-                    details.get("url"),
-                    raw_line + 1 if isinstance(raw_line, int) else None,
-                    params.get("timestamp"),
-                )
-            )
-
-        def _on_log(event: dict[str, Any]) -> None:
-            entry = _as_dict(_as_dict(event.get("params")).get("entry"))
-            raw_line = entry.get("lineNumber")
-            entries.append(
-                _console_entry(
-                    entry.get("level"),
-                    entry.get("text"),
-                    entry.get("url"),
-                    raw_line + 1 if isinstance(raw_line, int) else None,
-                    entry.get("timestamp"),
-                )
-            )
-
-        listeners: list[tuple[str, Any]] = [
-            ("Runtime.consoleAPICalled", _on_console),
-            ("Runtime.exceptionThrown", _on_exception),
-            ("Log.entryAdded", _on_log),
-        ]
-        for method, callback in listeners:
-            self.client.on(method, callback)
-        ring: Any = []
-        try:
-            self.enable("Runtime")
-            self.enable("Log")
-            self.client.poll_events(timeout=max(0.0, wait_ms / 1000.0))
-            ring = self.eval_js(_CONSOLE_LOG_JS, await_promise=False, timeout=5.0)
-        finally:
-            for method, callback in listeners:
-                _remove_event_listener(self.client, method, callback)
-
-        merged: list[dict[str, Any]] = []
-        seen: set[tuple[str, str, str, int | None]] = set()
-        for entry in entries:
-            key = (entry["level"], entry["text"], entry["source"], entry["line"])
-            if key in seen:
-                continue
-            seen.add(key)
-            merged.append(entry)
-
-        replayed = {(entry["level"], entry["text"]) for entry in merged}
-        if isinstance(ring, list):
-            for raw in ring:
-                if not isinstance(raw, dict):
-                    continue
-                entry = _console_entry(
-                    raw.get("level"),
-                    raw.get("text"),
-                    raw.get("source"),
-                    raw.get("line"),
-                    raw.get("timestamp"),
-                )
-                if (entry["level"], entry["text"]) in replayed:
-                    continue
-                replayed.add((entry["level"], entry["text"]))
-                merged.append(entry)
-        return merged
+        """Return console messages, page errors, and log entries seen by the page."""
+        return diagnostics.collect_console_logs(
+            self.client,
+            self.enable,
+            self.eval_js,
+            wait_ms=wait_ms,
+        )
 
     def net_logs(self, wait_ms: int = 500, *, failed_only: bool = False) -> list[dict[str, Any]]:
         """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
-        live: dict[str, dict[str, Any]] = {}
-        live_order: list[str] = []
-
-        def _slot(params: dict[str, Any]) -> dict[str, Any]:
-            request_id = str(params.get("requestId") or "")
-            if request_id not in live:
-                live[request_id] = {}
-                live_order.append(request_id)
-            return live[request_id]
-
-        def _on_request(event: dict[str, Any]) -> None:
-            params = _as_dict(event.get("params"))
-            request = _as_dict(params.get("request"))
-            slot = _slot(params)
-            slot["method"] = str(request.get("method") or "")
-            slot["url"] = str(request.get("url") or "")
-            slot["type"] = str(params.get("type") or "")
-
-        def _on_response(event: dict[str, Any]) -> None:
-            params = _as_dict(event.get("params"))
-            response = _as_dict(params.get("response"))
-            slot = _slot(params)
-            status = response.get("status")
-            if isinstance(status, int):
-                slot["status"] = status
-            slot["url"] = str(response.get("url") or slot.get("url") or "")
-            slot["type"] = str(params.get("type") or slot.get("type") or "")
-
-        def _on_failed(event: dict[str, Any]) -> None:
-            params = _as_dict(event.get("params"))
-            slot = _slot(params)
-            slot["failed"] = True
-            slot["error"] = str(params.get("errorText") or "")
-
-        def _on_finished(event: dict[str, Any]) -> None:
-            _slot(_as_dict(event.get("params")))["finished"] = True
-
-        listeners: list[tuple[str, Any]] = [
-            ("Network.requestWillBeSent", _on_request),
-            ("Network.responseReceived", _on_response),
-            ("Network.loadingFailed", _on_failed),
-            ("Network.loadingFinished", _on_finished),
-        ]
-        for method, callback in listeners:
-            self.client.on(method, callback)
-        data: Any = {}
-        try:
-            self.enable("Network")
-            self.enable("Runtime")
-            self.client.poll_events(timeout=max(0.0, wait_ms / 1000.0))
-            data = self.eval_js(_NET_LOG_JS, await_promise=False, timeout=5.0)
-        finally:
-            for method, callback in listeners:
-                _remove_event_listener(self.client, method, callback)
-
-        merged: dict[str, dict[str, Any]] = {}
-        url_order: list[str] = []
-
-        def _entry(url: str) -> dict[str, Any]:
-            if url not in merged:
-                merged[url] = {
-                    "method": None,
-                    "status": None,
-                    "duration_ms": None,
-                    "type": None,
-                    "failed": False,
-                    "url": url,
-                }
-                url_order.append(url)
-            return merged[url]
-
-        payload = _as_dict(data)
-        base_url = str(payload.get("href") or "")
-
-        def _normalize_url(raw: Any) -> str:
-            url = str(raw or "")
-            if base_url and url:
-                return urllib.parse.urljoin(base_url, url)
-            return url
-
-        def _set_duration(entry: dict[str, Any], raw: Any) -> None:
-            if isinstance(raw, (int, float)):
-                entry["duration_ms"] = round(float(raw), 1)
-
-        resources = payload.get("resources")
-        if isinstance(resources, list):
-            for raw in resources:
-                if not isinstance(raw, dict):
-                    continue
-                url = _normalize_url(raw.get("name"))
-                if not url:
-                    continue
-                entry = _entry(url)
-                entry["type"] = str(raw.get("type") or entry["type"] or "resource")
-                _set_duration(entry, raw.get("duration"))
-
-        buffered = payload.get("requests")
-        if isinstance(buffered, list):
-            for raw in buffered:
-                if not isinstance(raw, dict):
-                    continue
-                url = _normalize_url(raw.get("url"))
-                if not url:
-                    continue
-                entry = _entry(url)
-                method = str(raw.get("method") or "")
-                if method:
-                    entry["method"] = method
-                status = raw.get("status")
-                if isinstance(status, int):
-                    entry["status"] = status
-                entry["type"] = str(raw.get("type") or entry["type"] or "resource")
-                _set_duration(entry, raw.get("duration"))
-                if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
-                    entry["failed"] = True
-
-        for request_id in live_order:
-            raw = live[request_id]
-            url = _normalize_url(raw.get("url"))
-            if not url:
-                continue
-            entry = _entry(url)
-            method = str(raw.get("method") or "")
-            if method:
-                entry["method"] = method
-            status = raw.get("status")
-            if isinstance(status, int):
-                entry["status"] = status
-            kind = str(raw.get("type") or "")
-            if kind:
-                entry["type"] = kind.lower()
-            if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
-                entry["failed"] = True
-
-        results = [merged[url] for url in url_order]
-        if failed_only:
-            results = [entry for entry in results if entry["failed"]]
-        return results
+        return diagnostics.collect_net_logs(
+            self.client,
+            self.enable,
+            self.eval_js,
+            wait_ms=wait_ms,
+            failed_only=failed_only,
+        )
 
     def _ensure_input_cleared(self, backend_id: int) -> None:
         try:
