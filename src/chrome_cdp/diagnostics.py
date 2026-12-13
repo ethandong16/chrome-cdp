@@ -18,12 +18,20 @@ NET_TYPE_ALIASES = {"xmlhttprequest": "xhr", "img": "image"}
 
 NET_LOG_JS = r"""(() => ({
   href: String(location.href || ''),
+  navigations: (performance.getEntriesByType
+    ? performance.getEntriesByType('navigation') : []).map((entry) => ({
+      name: entry.name,
+      type: 'document',
+      duration: entry.duration,
+      status: typeof entry.responseStatus === 'number' ? entry.responseStatus : null,
+    })),
   resources: (performance.getEntriesByType
     ? performance.getEntriesByType('resource') : []).map((entry) => ({
       name: entry.name,
       type: entry.initiatorType,
       duration: entry.duration,
       transferSize: entry.transferSize,
+      status: typeof entry.responseStatus === 'number' ? entry.responseStatus : null,
     })),
   requests: window.__chrome_cdp_net || [],
 }))()"""
@@ -329,6 +337,23 @@ def collect_net_logs(
         if isinstance(raw, (int, float)):
             entry["duration_ms"] = round(float(raw), 1)
 
+    navigations = payload.get("navigations")
+    if isinstance(navigations, list):
+        for raw in navigations:
+            if not isinstance(raw, dict):
+                continue
+            url = _normalize_url(raw.get("name"))
+            if not url:
+                continue
+            entry = _entry(url)
+            entry["type"] = "document"
+            _set_duration(entry, raw.get("duration"))
+            status = raw.get("status")
+            if isinstance(status, int) and status > 0:
+                entry["status"] = status
+                if status >= 400:
+                    entry["failed"] = True
+
     resources = payload.get("resources")
     if isinstance(resources, list):
         for raw in resources:
@@ -340,6 +365,11 @@ def collect_net_logs(
             entry = _entry(url)
             entry["type"] = str(raw.get("type") or entry["type"] or "resource")
             _set_duration(entry, raw.get("duration"))
+            status = raw.get("status")
+            if isinstance(status, int) and status > 0:
+                entry["status"] = status
+                if status >= 400:
+                    entry["failed"] = True
 
     buffered = payload.get("requests")
     if isinstance(buffered, list):

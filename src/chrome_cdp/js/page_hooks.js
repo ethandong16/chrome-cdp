@@ -51,6 +51,26 @@
       trim(netLog);
     } catch (_) {}
   };
+  window.addEventListener(
+    'error',
+    (event) => {
+      const tgt = event && event.target;
+      if (!tgt || tgt === window || !tgt.tagName) return;
+      const url = tgt.currentSrc || tgt.src || tgt.href || '';
+      if (!url) return;
+      recordNet({
+        method: 'GET',
+        url: String(url),
+        status: 0,
+        ok: false,
+        duration: 0,
+        failed: true,
+        type: String(tgt.tagName || 'resource').toLowerCase(),
+        timestamp: Date.now(),
+      });
+    },
+    true
+  );
   window.__chrome_cdp_inflight = window.__chrome_cdp_inflight || 0;
   const incInflight = () => {
     window.__chrome_cdp_inflight = (window.__chrome_cdp_inflight || 0) + 1;

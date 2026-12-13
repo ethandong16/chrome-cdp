@@ -874,6 +874,41 @@ def test_page_hooks_tracks_inflight_fetch_and_xhr_without_duplicate_xhr_logs() -
 
 
 @requires_node
+def test_page_hooks_captures_failed_resource_loads_in_net_log() -> None:
+    script = "\n".join(
+        [
+            "const captureListeners = {};",
+            "globalThis.location = { href: 'https://hooks.local/' };",
+            "globalThis.performance = { now: () => 10 };",
+            "globalThis.console = { log: () => {}, info: () => {}, warn: () => {}, "
+            "error: () => {}, debug: () => {} };",
+            "globalThis.window = {",
+            "  addEventListener: (ev, cb, cap) => {",
+            "    const key = ev + ':' + Boolean(cap);",
+            "    (captureListeners[key] = captureListeners[key] || []).push(cb);",
+            "  },",
+            "};",
+            "globalThis.XMLHttpRequest = function() {};",
+            "globalThis.XMLHttpRequest.prototype = { open() {}, send() {} };",
+            f"eval({json.dumps(_asset('page_hooks.js'))});",
+            "captureListeners['error:true'][0]({",
+            "  target: { tagName: 'IMG', src: 'https://hooks.local/missing.png' }",
+            "});",
+            "process.stdout.write(JSON.stringify({",
+            "  n: window.__chrome_cdp_net,",
+            "  c: window.__chrome_cdp_console,",
+            "}));",
+        ]
+    )
+    res = _run_node(script)
+    assert len(res["n"]) == 1
+    assert res["n"][0]["url"] == "https://hooks.local/missing.png"
+    assert res["n"][0]["type"] == "img"
+    assert res["n"][0]["failed"] is True
+    assert res["c"] == []
+
+
+@requires_node
 def test_scroll_text_prefers_deepest_visible_match_and_pierces_shadow_and_iframe() -> None:
     script = "\n".join(
         [

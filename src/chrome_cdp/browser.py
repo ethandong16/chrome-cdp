@@ -1657,9 +1657,14 @@ class BrowserPage:
             status=self._main_doc_status,
             requested_url=target_url,
         )
-        notice = format_auth_notice(auth)
-        notices = [notice] if notice else []
+        notices: list[str] = []
         data: dict[str, Any] = {"url": final_url, "title": title}
+        if self._main_doc_status is not None and self._main_doc_status >= 400:
+            data["status"] = self._main_doc_status
+            notices.append(f"! http-status {self._main_doc_status}: {final_url or target_url}")
+        notice = format_auth_notice(auth)
+        if notice:
+            notices.append(notice)
         if auth is not None:
             data["auth"] = auth
         if dialog_event is not None:

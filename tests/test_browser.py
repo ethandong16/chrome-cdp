@@ -2252,3 +2252,79 @@ def test_scroll_into_view_centers_element_in_viewport(tmp_path: Path) -> None:
     res = page.scroll(direction="into-view", ref="e1", diff=False)
     assert "scrolled" in res.summary
     assert any("block:'center'" in decl for decl in fn_decls)
+
+
+def test_open_surfaces_http_4xx_5xx_notice_and_net_logs_captures_nav_and_img_failures(
+    tmp_path: Path,
+) -> None:
+    holder: dict[str, Any] = {}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Page.navigate":
+            for cb in list(holder["client"]._listeners.get("Network.responseReceived", [])):
+                cb(
+                    {
+                        "method": "Network.responseReceived",
+                        "params": {
+                            "type": "Document",
+                            "response": {"status": 404, "url": "https://x.test/missing"},
+                        },
+                    }
+                )
+            return {"loaderId": "L1"}
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "getEntriesByType('navigation')" in expr:
+                return {
+                    "result": {
+                        "value": {
+                            "href": "https://x.test/missing",
+                            "navigations": [
+                                {
+                                    "name": "https://x.test/missing",
+                                    "type": "document",
+                                    "duration": 18.2,
+                                    "status": 404,
+                                }
+                            ],
+                            "resources": [
+                                {
+                                    "name": "https://x.test/ok.js",
+                                    "type": "script",
+                                    "duration": 4.0,
+                                    "status": 200,
+                                }
+                            ],
+                            "requests": [
+                                {
+                                    "method": "GET",
+                                    "url": "https://x.test/broken.png",
+                                    "status": 0,
+                                    "duration": 0,
+                                    "failed": True,
+                                    "type": "img",
+                                }
+                            ],
+                        }
+                    }
+                }
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://x.test/missing", "title": "404"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    ores = page.open("https://x.test/missing", wait="none")
+    assert ores.data["status"] == 404
+    assert any("! http-status 404" in n for n in ores.notices)
+    assert "! http-status 404: https://x.test/missing" in ores.format_text()
+
+    failed = page.net_logs(wait_ms=0, failed_only=True)
+    assert [entry["url"] for entry in failed] == [
+        "https://x.test/missing",
+        "https://x.test/broken.png",
+    ]
+    assert failed[0]["status"] == 404 and failed[0]["type"] == "document"
+    assert failed[1]["failed"] is True and failed[1]["type"] in ("image", "img")
