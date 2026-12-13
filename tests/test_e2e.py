@@ -117,6 +117,39 @@ _MOCK_PAGE = """<!doctype html>
 </html>
 """
 
+_EXTRAS_PAGE = """<!doctype html>
+<html><head><title>Extras Fixture</title></head>
+<body>
+  <main id="scope-box">
+    <h1>Extras</h1>
+    <input type="file" id="hiddenFile" style="display:none" />
+    <button id="uploadBtn" onclick="document.getElementById('hiddenFile').click()">
+      Trigger Upload
+    </button>
+    <button id="slowFetchBtn" onclick="
+      document.getElementById('fetch-out').textContent = 'loading';
+      fetch('/api/slow').then(r => r.text()).then(t => {
+        document.getElementById('fetch-out').textContent = 'fetched:' + t;
+      });
+    ">Slow Fetch</button>
+    <div id="upload-out" role="status">no-file</div>
+    <div id="fetch-out" role="status">idle</div>
+  </main>
+  <div style="height: 2200px">spacer</div>
+  <section id="bottom-sec">
+    <h2 id="farHeading">Far Section Heading</h2>
+    <p>Bottom content</p>
+  </section>
+  <script>
+    document.getElementById('hiddenFile').addEventListener('change', (ev) => {
+      const names = Array.from(ev.target.files || []).map(f => f.name).join(',');
+      document.getElementById('upload-out').textContent = 'uploaded:' + names;
+    });
+  </script>
+</body>
+</html>
+"""
+
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
@@ -128,7 +161,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        pages = {"/page2": _PAGE2, "/login": _LOGIN_PAGE, "/mock-page": _MOCK_PAGE}
+        if self.path == "/api/slow":
+            time.sleep(0.35)
+            raw = b"slow-ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        pages = {
+            "/page2": _PAGE2,
+            "/login": _LOGIN_PAGE,
+            "/mock-page": _MOCK_PAGE,
+            "/extras": _EXTRAS_PAGE,
+        }
         body = pages.get(self.path, _HTML)
         raw = body.encode("utf-8")
         self.send_response(200)
@@ -143,7 +190,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def local_site() -> Iterator[str]:
-    with socketserver.TCPServer(("127.0.0.1", 0), _Handler) as httpd:
+    class _ThreadingServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    with _ThreadingServer(("127.0.0.1", 0), _Handler) as httpd:
         port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
@@ -471,6 +522,60 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         # 10. Auth-gate detection on a login form.
         r_login = run_cli("open", f"{local_site}/login")
         assert "! auth-required (high)" in r_login.stdout
+
+        step("10b upload, net filter, wait --network-idle, scroll --text, open --selector")
+        upload_a = tmp_path / "alpha.txt"
+        upload_a.write_text("alpha", encoding="utf-8")
+        upload_b = tmp_path / "beta.txt"
+        upload_b.write_text("beta", encoding="utf-8")
+
+        r_scoped = run_cli(
+            "open",
+            f"{local_site}/extras",
+            "--snap",
+            "--selector",
+            "#scope-box",
+            "--max-depth",
+            "3",
+        )
+        assert "Extras" in r_scoped.stdout
+        assert "Far Section Heading" not in r_scoped.stdout
+
+        # Direct upload on hidden <input type="file">.
+        r_up = run_cli("upload", "--selector", "#hiddenFile", str(upload_a))
+        assert "uploaded alpha.txt" in r_up.stdout
+        assert (
+            "uploaded:alpha.txt"
+            in run_cli("eval", "document.getElementById('upload-out').textContent").stdout
+        )
+
+        # Intercepted file chooser on button click.
+        r_click_up = run_cli("click", "--selector", "#uploadBtn", "--upload", str(upload_b))
+        assert "uploaded beta.txt" in r_click_up.stdout
+        assert (
+            "uploaded:beta.txt"
+            in run_cli("eval", "document.getElementById('upload-out').textContent").stdout
+        )
+
+        # Slow fetch awaited with --network-idle and filtered via net --type / --match.
+        run_cli("click", "--selector", "#slowFetchBtn", "--no-diff")
+        r_idle = run_cli("wait", "--network-idle", "--timeout", "10")
+        assert "network idle" in r_idle.stdout
+        assert (
+            "fetched:slow-ok"
+            in run_cli("eval", "document.getElementById('fetch-out').textContent").stdout
+        )
+        net_filtered = json.loads(
+            run_cli("net", "--type", "fetch", "--match", "/api/slow", "--json").stdout
+        )
+        assert len(net_filtered) == 1
+        assert net_filtered[0]["url"].endswith("/api/slow")
+
+        # Scroll off-screen heading into view by visible text.
+        r_scroll = run_cli("scroll", "into-view", "--text", "Far Section Heading")
+        assert "scrolled text 'Far Section Heading' into view" in r_scroll.stdout
+        scroll_y = float(run_cli("eval", "window.scrollY").stdout.strip())
+        assert scroll_y > 500.0
 
         step("11 session cookies")
         # 11. Session-only cookies survive restart through in-memory reinjection.
