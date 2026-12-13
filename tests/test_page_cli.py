@@ -6,7 +6,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -99,6 +99,9 @@ class _FakePage:
 
     def discard_isolated(self) -> None:
         self._record("discard_isolated")
+
+    def page_info(self) -> tuple[str, str]:
+        return "https://example.com", "Example"
 
 
 @pytest.fixture
@@ -652,3 +655,35 @@ def test_cmd_net_forwards_type_and_match_filters(fake_page: _FakePage) -> None:
     assert name == "net_logs"
     assert kwargs["types"] == ["fetch,xhr", "document"]
     assert kwargs["match"] == "/api/"
+
+
+def test_cmd_open_forwards_selector_and_max_depth(fake_page: _FakePage) -> None:
+    assert (
+        page.cmd_open(
+            _parse(
+                ["open", "https://example.com", "--snap", "--selector", "main", "--max-depth", "3"]
+            )
+        )
+        == 0
+    )
+    name, _args, kwargs = _last_call(fake_page)
+    assert name == "open"
+    assert kwargs["selector"] == "main"
+    assert kwargs["max_depth"] == 3
+
+    report = pipeline.run_pipeline(
+        cast(browser.BrowserPage, fake_page),
+        [
+            {
+                "open": {
+                    "url": "https://example.com",
+                    "snap": True,
+                    "selector": "main",
+                    "max_depth": 2,
+                }
+            }
+        ],
+    )
+    assert report["ok"] is True
+    assert fake_page.calls[-1][2]["selector"] == "main"
+    assert fake_page.calls[-1][2]["max_depth"] == 2

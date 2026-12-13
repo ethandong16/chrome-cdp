@@ -1787,3 +1787,37 @@ def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
 
     with pytest.raises(browser.BrowserError, match="invalid --match regex"):
         page.net_logs(wait_ms=0, match="[unclosed")
+
+
+def test_open_forwards_selector_and_max_depth_to_snap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate" and "location.href" in str(params.get("expression", "")):
+            return {"result": {"value": {"url": "https://x.test/", "title": "X"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snap_calls: list[dict[str, Any]] = []
+
+    def fake_snap(**kwargs: Any) -> tuple[snapshot.Snapshot, str]:
+        snap_calls.append(kwargs)
+        return snapshot.Snapshot(
+            url="https://x.test/",
+            title="X",
+            nodes=[snapshot.SnapshotNode(ref="e1", role="button", name="Go")],
+        ), '@ https://x.test/\n[e1] button "Go"'
+
+    monkeypatch.setattr(page, "snap", fake_snap)
+    ores = page.open(
+        "https://x.test/",
+        wait="none",
+        snap_after=True,
+        selector="#main",
+        max_depth=3,
+    )
+    assert "opened https://x.test/" in ores.summary
+    assert snap_calls[-1]["selector"] == "#main"
+    assert snap_calls[-1]["max_depth"] == 3

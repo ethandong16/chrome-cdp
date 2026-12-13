@@ -207,6 +207,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "timeout": {"type": "number"},
                         "snap": {"type": "boolean"},
                         "interactive": {"type": "boolean"},
+                        "selector": {"type": "string"},
+                        "max_depth": {"type": "integer"},
                         "stats": {"type": "boolean"},
                         "max_text": {"type": "integer"},
                         "vision_hints": {"type": "boolean"},
@@ -410,6 +412,14 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "interactive": {
                     "type": "boolean",
                     "description": "Interactive elements only when snap=true",
+                },
+                "selector": {
+                    "type": "string",
+                    "description": "Scope snap output to CSS selector (supports >>> shadow)",
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "description": "Limit snap tree depth when snap=true",
                 },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
                 "timeout": {"type": "number", "description": "Navigation timeout in seconds"},
@@ -1212,13 +1222,17 @@ class NativeMCPServer:
                 isolated=isolated,
             ) as page:
                 try:
-                    res = page.open(
-                        str(args["url"]),
-                        wait=str(args.get("wait", "load")),
-                        timeout=float(args.get("timeout", 30.0)),
-                        snap_after=bool(args.get("snap", True)),
-                        interactive=bool(args.get("interactive", False)),
-                    )
+                    open_kwargs: dict[str, Any] = {
+                        "wait": str(args.get("wait", "load")),
+                        "timeout": float(args.get("timeout", 30.0)),
+                        "snap_after": bool(args.get("snap", True)),
+                        "interactive": bool(args.get("interactive", False)),
+                    }
+                    if args.get("selector") is not None:
+                        open_kwargs["selector"] = str(args["selector"])
+                    if args.get("max_depth") is not None:
+                        open_kwargs["max_depth"] = int(args["max_depth"])
+                    res = page.open(str(args["url"]), **open_kwargs)
                 except BaseException:
                     if isolated:
                         page.discard_isolated()

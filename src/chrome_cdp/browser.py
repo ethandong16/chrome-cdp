@@ -1183,6 +1183,8 @@ class BrowserPage:
         timeout: float = 30.0,
         snap_after: bool = False,
         interactive: bool = False,
+        selector: str | None = None,
+        max_depth: int | None = None,
         stats: bool = False,
         max_text: int = 120,
         vision_hints: bool = True,
@@ -1336,6 +1338,8 @@ class BrowserPage:
         if snap_after:
             snap_obj, snap_text = self.snap(
                 interactive=interactive,
+                selector=selector,
+                max_depth=max_depth,
                 stats=stats,
                 max_text=max_text,
                 vision_hints=vision_hints,
@@ -1346,6 +1350,8 @@ class BrowserPage:
                     self._pause_or_poll(0.15)
                     snap_obj, snap_text = self.snap(
                         interactive=interactive,
+                        selector=selector,
+                        max_depth=max_depth,
                         stats=stats,
                         max_text=max_text,
                         vision_hints=vision_hints,

@@ -96,6 +96,8 @@ def cmd_open(args: argparse.Namespace) -> int:
                     timeout=float(args.timeout),
                     snap_after=bool(args.snap),
                     interactive=bool(args.interactive),
+                    selector=args.selector,
+                    max_depth=args.max_depth,
                     stats=bool(args.stats),
                 )
             except BaseException:
@@ -517,6 +519,11 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     open_p.add_argument("--timeout", type=float, default=30.0)
     open_p.add_argument("--snap", action="store_true", help="print compressed AX snapshot")
     open_p.add_argument("-i", "--interactive", action="store_true", help="interactive refs only")
+    open_p.add_argument(
+        "--selector",
+        help="scope --snap output to CSS selector (supports >>> shadow)",
+    )
+    open_p.add_argument("--max-depth", type=int, help="limit --snap tree depth")
     open_p.add_argument("--stats", action="store_true", help="include compression stats")
     open_p.add_argument("--json", action="store_true")
     open_p.set_defaults(func=cmd_open)

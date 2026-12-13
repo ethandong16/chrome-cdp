@@ -1095,3 +1095,27 @@ def test_mcp_net_filters(
     assert reply is not None and "result" in reply
     net_call = next(c for c in fake.calls if c[0] == "net")
     assert net_call[3] == "fetch,xhr" and net_call[4] == "/upload/"
+
+
+def test_mcp_open_forwards_selector_and_max_depth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_open",
+                "arguments": {"url": "https://example.com", "selector": "main", "max_depth": 3},
+            },
+        }
+    )
+    assert reply is not None
+    assert "opened https://example.com" in reply["result"]["content"][0]["text"]
+    open_call = next(c for c in fake.calls if c[0] == "open")
+    assert open_call[2]["selector"] == "main" and open_call[2]["max_depth"] == 3
