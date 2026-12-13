@@ -4,11 +4,14 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
 ### Added
 - `chrome-cdp run --mock PATH` intercepts network requests via CDP `Fetch` on the driven page session, supporting `request` (fulfill or modify/continue), `response` (override status, headers, or body), and `fail` (`Fetch.failRequest`) phases from a JSON rule array or URL-pattern map.
 - Native MCP server now negotiates protocol version `2025-06-18` in `initialize` (falling back to `2025-03-26`) and adds `outputSchema` and `structuredContent` alongside `content` for `browser_snap` (metadata only, without repeating full snapshot text), `browser_tabs`, and `browser_run` alongside `browser_console` and `browser_net`. `--slim` omits `outputSchema` and `structuredContent` to preserve its compact schema size.
 
 ### Fixed
+- Tab close and activate now retry with PUT when newer Chrome builds reject GET on `/json/close` and `/json/activate` with 405, and `tabs prune` reports a close failure and exits 1 instead of claiming success.
 - `start --attach <port>` now treats a digits-only argument as a port on the loopback bind (`http://127.0.0.1:<port>`) and rejects out-of-range ports (including `0`) at parse time instead of interpreting the port number as a hostname.
 
 ### Changed
