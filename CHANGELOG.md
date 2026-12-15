@@ -14,6 +14,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Semantic locator fallback for click, fill, hover, select, drag, and download via `--role` / `--text` (or `role` / `text` in MCP and pipeline), resolved from a fresh transient accessibility tree when no ref/selector coordinate target is supplied.
 - Form inspection and batch filling via `chrome-cdp form` and `chrome-cdp fill_form` (`browser_act` `form`/`fill_form`, and `run` steps): descriptors include label/name/id/type/value/options/required/disabled/read-only/visible/invalid/validation message, and batch fill matches label/name/id/placeholder across open shadow roots and same-origin frames, dispatching input/change events and reporting invalid fields with their validation messages.
 - Isolated login promotion now also captures per-origin `localStorage`, `sessionStorage`, and IndexedDB snapshots (bounded per store), summarizes them without values in user confirmation, and restores them into the global `default` profile through a temporary same-origin page in the default browser context alongside cookie merging.
+- Sensitive-value redaction in snapshots, diffs, JSON snapshots, form inspection, and `fill_form` results: credential-like fields (`password`/token/secret/auth/session/etc.) show `***` by default, with `--redact sensitive|all|off` (and `redact` in MCP/pipeline) for control.
 
 ### Changed
 - Docs and security notes now describe the private `pending-login.json` and `session-cookies.json` state files used by explicit isolated login promotion.

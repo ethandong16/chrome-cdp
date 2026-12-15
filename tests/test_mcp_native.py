@@ -133,7 +133,7 @@ class _FakePage:
         self.calls.append(("download", kwargs))
         return browser.ActionResult(summary="downloaded report.txt")
 
-    def form_fields(self) -> list[dict[str, Any]]:
+    def form_fields(self, **_kwargs: Any) -> list[dict[str, Any]]:
         return [{"label": "Email", "type": "email", "value": "a@b"}]
 
     def fill_form(self, values: dict[str, Any], **kwargs: Any) -> browser.ActionResult:

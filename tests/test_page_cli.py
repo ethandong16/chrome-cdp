@@ -175,7 +175,14 @@ def test_cmd_snap_prints_text(fake_page: _FakePage, capsys: pytest.CaptureFixtur
     assert page.cmd_snap(args) == 0
 
     assert [call[0] for call in fake_page.calls] == ["snap", "auth_state"]
+    _name, _args, kwargs = fake_page.calls[0]
+    assert kwargs["redact"] == "sensitive"
     assert capsys.readouterr().out.strip() == "snapshot text"
+
+    assert page.cmd_snap(_parse(["snap", "--redact", "all"])) == 0
+    _name, _args, kwargs = [call for call in fake_page.calls if call[0] == "snap"][-1]
+    assert kwargs["redact"] == "all"
+    capsys.readouterr()
 
 
 def test_cmd_snap_find_passes_pattern_and_prints_filtered_text(

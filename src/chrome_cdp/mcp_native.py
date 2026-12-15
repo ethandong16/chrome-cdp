@@ -229,6 +229,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "stats": {"type": "boolean"},
                         "max_text": {"type": "integer"},
                         "vision_hints": {"type": "boolean"},
+                        "redact": {"type": "string", "enum": ["sensitive", "all", "off"]},
                         "on_dialog": {"type": "string", "enum": ["accept", "dismiss"]},
                         "dialog_prompt": {"type": "string"},
                     },
@@ -250,6 +251,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "urls": {"type": "boolean"},
                         "vision_hints": {"type": "boolean"},
                         "stats": {"type": "boolean"},
+                        "redact": {"type": "string", "enum": ["sensitive", "all", "off"]},
                     }
                 ),
             ]
@@ -284,12 +286,13 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 ),
             ]
         },
-        "form": _step_object({}),
+        "form": _step_object({"redact": {"type": "string", "enum": ["sensitive", "all", "off"]}}),
         "fill_form": _step_object(
             {
                 "values": {"type": "object"},
                 "fields": {"type": "object"},
                 "diff": {"type": "boolean"},
+                "redact": {"type": "string", "enum": ["sensitive", "all", "off"]},
             }
         ),
         "upload": _step_object(
@@ -559,6 +562,11 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "max_text": {"type": "integer", "description": "Max chars per label (default 120)"},
                 "urls": {"type": "boolean", "description": "Include link href URLs"},
                 "stats": {"type": "boolean", "description": "Include compression stats"},
+                "redact": {
+                    "type": "string",
+                    "enum": ["sensitive", "all", "off"],
+                    "description": "Redact sensitive field values (default sensitive)",
+                },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "additionalProperties": False,
@@ -638,6 +646,11 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "values": {
                     "type": "object",
                     "description": "Field map for fill_form, keyed by label/name/id/placeholder",
+                },
+                "redact": {
+                    "type": "string",
+                    "enum": ["sensitive", "all", "off"],
+                    "description": "Redact sensitive field values (default sensitive)",
                 },
                 "label": {"type": "string", "description": "Visible option label for select"},
                 "index": {"type": "integer", "description": "0-based option index for select"},
@@ -1172,7 +1185,7 @@ class NativeMCPServer:
                 click_kwargs["upload_files"] = list(raw_files)
             return page.click(**click_kwargs)
         if action == "form":
-            fields = page.form_fields()
+            fields = page.form_fields(redact=str(args.get("redact", "sensitive")))
             return browser.ActionResult(
                 summary=f"{len(fields)} form field(s)",
                 diff=json.dumps(fields, ensure_ascii=False, indent=2),
@@ -1189,6 +1202,7 @@ class NativeMCPServer:
                 diff=diff,
                 full_snap=full,
                 stats=stats,
+                redact=str(args.get("redact", "sensitive")),
             )
         if action == "download":
             return page.download(
@@ -1557,6 +1571,7 @@ class NativeMCPServer:
                     max_text=int(args.get("max_text", 120)),
                     include_urls=bool(args.get("urls", False)),
                     stats=bool(args.get("stats", False)),
+                    redact=str(args.get("redact", "sensitive")),
                 )
                 auth = page.auth_state()
                 pending_notice = profile_auth.pending_login_notice(

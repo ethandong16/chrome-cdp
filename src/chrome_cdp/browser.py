@@ -1142,8 +1142,11 @@ class BrowserPage:
         selector: str | None = None,
         stats: bool = False,
         find: str | None = None,
+        redact: str = "sensitive",
     ) -> tuple[snapshot.Snapshot, str]:
         """Capture a compressed AX tree snapshot (or scoped diff vs previous)."""
+        if redact not in ("sensitive", "all", "off"):
+            raise BrowserError(f"invalid redact mode {redact!r}: expected sensitive, all, or off")
         if find is not None:
             if diff:
                 raise BrowserError("--find cannot be combined with --diff")
@@ -1207,6 +1210,7 @@ class BrowserPage:
                 find,
                 max_text=max_text,
                 include_vision_hints=vision_hints,
+                redact=redact,
             )
             return curr, text
         if diff:
@@ -1215,6 +1219,7 @@ class BrowserPage:
                 curr,
                 max_text=max_text,
                 include_stats=stats,
+                redact=redact,
             )
             return curr, result.text
         text = snapshot.format_snapshot(
@@ -1222,6 +1227,7 @@ class BrowserPage:
             max_text=max_text,
             include_vision_hints=vision_hints,
             include_stats=stats,
+            redact=redact,
         )
         return curr, text
 
@@ -1237,6 +1243,7 @@ class BrowserPage:
         stats: bool = False,
         dialog: dict[str, Any] | None = None,
         download_timeout: float = 15.0,
+        redact: str = "sensitive",
     ) -> ActionResult:
         notices: list[str] = []
         if dialog is not None:
@@ -1277,9 +1284,18 @@ class BrowserPage:
             self._preserve_som_marks(curr, latest if latest is not None else baseline)
             self._save_snapshot(curr)
             if full_snap or baseline is None:
-                text = snapshot.format_snapshot(curr, include_stats=stats)
+                text = snapshot.format_snapshot(
+                    curr,
+                    include_stats=stats,
+                    redact=redact,
+                )
                 return ActionResult(summary=summary, diff=text, notices=notices, data=data)
-            diff_res = snapshot.diff_snapshots(baseline, curr, include_stats=stats)
+            diff_res = snapshot.diff_snapshots(
+                baseline,
+                curr,
+                include_stats=stats,
+                redact=redact,
+            )
             return ActionResult(
                 summary=summary,
                 diff=diff_res.text,
@@ -1725,6 +1741,7 @@ class BrowserPage:
         vision_hints: bool = True,
         on_dialog: str | None = None,
         dialog_prompt: str | None = None,
+        redact: str = "sensitive",
     ) -> ActionResult:
         """Navigate to ``url`` and wait according to ``wait`` strategy."""
         target_url = targets.normalize_url(url)
@@ -1888,6 +1905,7 @@ class BrowserPage:
                 stats=stats,
                 max_text=max_text,
                 vision_hints=vision_hints,
+                redact=redact,
             )
             if not snap_obj.nodes and target_url.startswith(("http://", "https://")):
                 settle_deadline = time.monotonic() + min(1.5, max(0.2, timeout))
@@ -1900,6 +1918,7 @@ class BrowserPage:
                         stats=stats,
                         max_text=max_text,
                         vision_hints=vision_hints,
+                        redact=redact,
                     )
             return ActionResult(
                 summary=summary,
@@ -2297,8 +2316,32 @@ class BrowserPage:
             raise BrowserError(f"restore storage failed: {error}")
         return raw
 
-    def form_fields(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _redact_form_fields(
+        fields: list[dict[str, Any]],
+        redact: str = "sensitive",
+    ) -> list[dict[str, Any]]:
+        if redact == "off":
+            return fields
+        redacted: list[dict[str, Any]] = []
+        for item in fields:
+            copy = dict(item)
+            descriptor = " ".join(
+                str(copy.get(key) or "") for key in ("label", "name", "id", "type", "placeholder")
+            )
+            if redact == "all" or snapshot.is_sensitive_name(descriptor):
+                value = copy.get("value")
+                if isinstance(value, str) and value:
+                    copy["value"] = "***"
+                elif isinstance(value, list) and value:
+                    copy["value"] = ["***"]
+            redacted.append(copy)
+        return redacted
+
+    def form_fields(self, *, redact: str = "sensitive") -> list[dict[str, Any]]:
         """Return descriptors for visible form controls across open shadow roots and frames."""
+        if redact not in ("sensitive", "all", "off"):
+            raise BrowserError(f"invalid redact mode {redact!r}: expected sensitive, all, or off")
         self.enable("Runtime")
         raw = self.eval_js(
             f"({snapshot.FORM_PROBE_JS})('fields', null)",
@@ -2306,11 +2349,12 @@ class BrowserPage:
         )
         if not isinstance(raw, list):
             return []
-        return [item for item in raw if isinstance(item, dict)]
+        fields = [item for item in raw if isinstance(item, dict)]
+        return self._redact_form_fields(fields, redact)
 
-    def form_validation_errors(self) -> list[dict[str, Any]]:
+    def form_validation_errors(self, *, redact: str = "sensitive") -> list[dict[str, Any]]:
         """Return invalid form fields with their validation messages."""
-        return [item for item in self.form_fields() if item.get("invalid")]
+        return [item for item in self.form_fields(redact=redact) if item.get("invalid")]
 
     def fill_form(
         self,
@@ -2320,6 +2364,7 @@ class BrowserPage:
         full_snap: bool = False,
         stats: bool = False,
         wait_after: float = 0.12,
+        redact: str = "sensitive",
     ) -> ActionResult:
         """Fill multiple form fields by label/name/id/placeholder in one action."""
         pairs: list[dict[str, Any]]
@@ -2358,6 +2403,22 @@ class BrowserPage:
         filled_items = (
             [item for item in filled if isinstance(item, dict)] if isinstance(filled, list) else []
         )
+        if redact != "off":
+            redacted_items: list[dict[str, Any]] = []
+            for item in filled_items:
+                copy = dict(item)
+                descriptor = " ".join(
+                    str(copy.get(key) or "") for key in ("target", "label", "type")
+                )
+                if redact == "all" or snapshot.is_sensitive_name(descriptor):
+                    for key in ("before", "after"):
+                        value = copy.get(key)
+                        if isinstance(value, str) and value:
+                            copy[key] = "***"
+                        elif isinstance(value, list) and value:
+                            copy[key] = ["***"]
+                redacted_items.append(copy)
+            filled_items = redacted_items
         res = self._after_action(
             f"filled {len(filled_items)} form field(s)",
             baseline=baseline,
@@ -2366,9 +2427,10 @@ class BrowserPage:
             full_snap=full_snap,
             wait_after=wait_after,
             stats=stats,
+            redact=redact,
         )
         res.data["filled"] = filled_items
-        invalid = self.form_validation_errors()
+        invalid = self.form_validation_errors(redact=redact)
         if invalid:
             labels = ", ".join(
                 f"{item.get('label') or item.get('name') or '?'}: "

@@ -110,8 +110,30 @@ LANDMARK_ROLES: frozenset[str] = frozenset(
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SENSITIVE_NAME_RE = re.compile(
+    r"(?:password|passwd|passcode|passphrase|secret|token|api[_ -]?key|"
+    r"authorization|\bauth\b|session|cookie|credential|otp|one[- ]?time|"
+    r"verification code|mfa|2fa|密码|验证码|令牌)",
+    re.IGNORECASE,
+)
 _MAX_INDENT_DEPTH = 6
 _MAX_HEADER_URL = 160
+
+
+def is_sensitive_name(name: str | None) -> bool:
+    """Return whether an accessible name/label looks credential-like."""
+    return bool(name and _SENSITIVE_NAME_RE.search(str(name)))
+
+
+def should_redact_node(node: SnapshotNode, redact: str = "sensitive") -> bool:
+    """Decide whether a snapshot node's value should be replaced by ``***``."""
+    if redact == "off" or not node.value:
+        return False
+    if redact == "all":
+        return node.role != "text"
+    if redact == "sensitive":
+        return is_sensitive_name(node.name) or is_sensitive_name(node.description)
+    raise ValueError(f"invalid redact mode {redact!r}: expected sensitive, all, or off")
 
 
 def _norm_ws(text: str) -> str:
@@ -212,11 +234,19 @@ class SnapshotNode:
     states: list[str] = field(default_factory=list)
     bbox: list[float] | None = None  # [x, y, width, height]
 
-    def format_line(self, *, indent: bool = True, max_text: int = 120) -> str:
+    def format_line(
+        self,
+        *,
+        indent: bool = True,
+        max_text: int = 120,
+        redact: str = "sensitive",
+    ) -> str:
         prefix = "  " * min(self.depth, _MAX_INDENT_DEPTH) if indent else ""
         ref_part = f"[{self.ref}] " if self.ref else ""
         name_text = _truncate(self.name, max_text) if self.name else ""
         val_text = _truncate(self.value, max_text) if self.value else ""
+        if self.value and should_redact_node(self, redact):
+            val_text = "***"
         desc_text = _truncate(self.description, max_text // 2) if self.description else ""
 
         if self.role == "text" and not self.ref and not self.states:
@@ -325,14 +355,20 @@ class Snapshot:
     def ref_count(self) -> int:
         return sum(1 for node in self.nodes if node.ref)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, redact: str = "off") -> dict[str, Any]:
+        nodes: list[dict[str, Any]] = []
+        for node in self.nodes:
+            item = asdict(node)
+            if should_redact_node(node, redact):
+                item["value"] = "***"
+            nodes.append(item)
         return {
             "url": self.url,
             "title": self.title,
             "raw_node_count": self.raw_node_count,
             "scope": self.scope,
             "timestamp": self.timestamp,
-            "nodes": [asdict(n) for n in self.nodes],
+            "nodes": nodes,
             "vision_regions": [asdict(v) for v in self.vision_regions],
             "som_marks": [asdict(m) for m in self.som_marks],
         }
@@ -803,6 +839,7 @@ def format_snapshot(
     include_header: bool = True,
     include_vision_hints: bool = True,
     include_stats: bool = False,
+    redact: str = "sensitive",
 ) -> str:
     """Render a compressed, token-efficient textual representation of ``snap``."""
     lines: list[str] = []
@@ -816,7 +853,7 @@ def format_snapshot(
         lines.append("  (empty accessibility tree)")
     else:
         for node in snap.nodes:
-            lines.append(node.format_line(indent=True, max_text=max_text))
+            lines.append(node.format_line(indent=True, max_text=max_text, redact=redact))
 
     if include_vision_hints and snap.vision_regions:
         for region in snap.vision_regions:
@@ -850,6 +887,7 @@ def find_snapshot(
     context: int = 2,
     max_text: int = 120,
     include_vision_hints: bool = True,
+    redact: str = "sensitive",
 ) -> str:
     """Render snapshot lines matching ``pattern`` plus surrounding context lines."""
     compiled = compile_find_pattern(pattern)
@@ -864,6 +902,7 @@ def find_snapshot(
         max_text=max_text,
         include_header=False,
         include_vision_hints=include_vision_hints,
+        redact=redact,
     ).splitlines()
     matches = [index for index, line in enumerate(body) if compiled.search(line)]
     lines = [header]
@@ -921,14 +960,22 @@ def _node_key_list(nodes: list[SnapshotNode]) -> list[tuple[Any, ...]]:
     return keys
 
 
-def _describe_delta(old: SnapshotNode, new: SnapshotNode) -> str:
+def _describe_delta(
+    old: SnapshotNode,
+    new: SnapshotNode,
+    *,
+    redact: str = "sensitive",
+) -> str:
     changes: list[str] = []
     if old.role != new.role:
         changes.append(f"role:{old.role}->{new.role}")
     if old.name != new.name:
         changes.append(f"name:{_quote(_truncate(old.name, 40))}")
     if old.value != new.value:
-        changes.append(f"val:{_quote(_truncate(old.value, 40))}")
+        if should_redact_node(new, redact) or should_redact_node(old, redact):
+            changes.append('val:"***"')
+        else:
+            changes.append(f"val:{_quote(_truncate(old.value, 40))}")
     if old.description != new.description:
         changes.append(f"desc:{_quote(_truncate(old.description, 40))}")
     if old.states != new.states:
@@ -947,9 +994,15 @@ def diff_snapshots(
     max_text: int = 120,
     include_stats: bool = False,
     fallback_to_full: bool = True,
+    redact: str = "sensitive",
 ) -> DiffResult:
     """Compute a minimal semantic diff from ``prev`` to ``curr``."""
-    full_text = format_snapshot(curr, max_text=max_text, include_stats=include_stats)
+    full_text = format_snapshot(
+        curr,
+        max_text=max_text,
+        include_stats=include_stats,
+        redact=redact,
+    )
     if prev is None:
         return DiffResult(
             text=full_text,
@@ -985,17 +1038,23 @@ def diff_snapshots(
             line_node = old_node
             if old_node.ref and old_node.ref in curr_refs:
                 line_node = replace(old_node, ref="")
-            lines.append(f"- {line_node.format_line(indent=False, max_text=max_text)}")
+            lines.append(
+                f"- {line_node.format_line(indent=False, max_text=max_text, redact=redact)}"
+            )
 
     for key, new_node in zip(curr_keys, curr.nodes, strict=True):
         old_node_opt = prev_map.get(key)
         if old_node_opt is None:
             added += 1
-            lines.append(f"+ {new_node.format_line(indent=False, max_text=max_text)}")
+            lines.append(
+                f"+ {new_node.format_line(indent=False, max_text=max_text, redact=redact)}"
+            )
         elif old_node_opt.content_signature() != new_node.content_signature():
             changed += 1
-            delta = _describe_delta(old_node_opt, new_node)
-            lines.append(f"~ {new_node.format_line(indent=False, max_text=max_text)}{delta}")
+            delta = _describe_delta(old_node_opt, new_node, redact=redact)
+            lines.append(
+                f"~ {new_node.format_line(indent=False, max_text=max_text, redact=redact)}{delta}"
+            )
 
     if not lines:
         no_change = "(no changes)"

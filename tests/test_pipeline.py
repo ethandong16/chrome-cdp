@@ -41,7 +41,7 @@ class _StubPage:
         self.seen.append(("download", kw))
         return browser.ActionResult(summary="downloaded report.txt")
 
-    def form_fields(self) -> list[dict[str, Any]]:
+    def form_fields(self, **_kwargs: Any) -> list[dict[str, Any]]:
         return [{"label": "Email", "type": "email", "value": "a@b.c"}]
 
     def fill_form(self, values: Any, **kw: Any) -> browser.ActionResult:

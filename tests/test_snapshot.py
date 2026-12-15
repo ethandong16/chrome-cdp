@@ -309,6 +309,60 @@ def test_filtered_snapshot_does_not_overwrite_full_baseline(tmp_path: Path) -> N
     assert snapshot.load_scoped_snapshot(tmp_path, "TAB1", "filtered:sel=#other") is None
 
 
+def test_snapshot_and_diff_redact_sensitive_values() -> None:
+    snap = snapshot.Snapshot(
+        url="https://app.test",
+        title="Login",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="textbox",
+                name="Password",
+                value="super-secret",
+                backend_node_id=1,
+                interactive=True,
+            ),
+            snapshot.SnapshotNode(
+                ref="e2",
+                role="textbox",
+                name="Email",
+                value="a@b.c",
+                backend_node_id=2,
+                interactive=True,
+            ),
+        ],
+    )
+    hidden = snapshot.format_snapshot(snap)
+    assert 'val="***"' in hidden
+    assert "super-secret" not in hidden
+    assert 'val="a@b.c"' in hidden
+    assert "super-secret" in snapshot.format_snapshot(snap, redact="off")
+    all_hidden = snapshot.format_snapshot(snap, redact="all")
+    assert "a@b.c" not in all_hidden and "super-secret" not in all_hidden
+    payload = snap.to_dict(redact="sensitive")
+    assert payload["nodes"][0]["value"] == "***"
+    assert payload["nodes"][1]["value"] == "a@b.c"
+    assert snap.to_dict()["nodes"][0]["value"] == "super-secret"
+
+    updated = snapshot.Snapshot(
+        url="https://app.test",
+        title="Login",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="textbox",
+                name="Password",
+                value="new-secret",
+                backend_node_id=1,
+                interactive=True,
+            )
+        ],
+    )
+    diff = snapshot.diff_snapshots(snap, updated, fallback_to_full=False)
+    assert "super-secret" not in diff.text and "new-secret" not in diff.text
+    assert 'val="***"' in diff.text
+
+
 def test_bundled_js_helpers_load() -> None:
     assert "getBoundingClientRect" in snapshot.VISION_DETECT_JS
     assert "__chrome_cdp_som_overlay__" in snapshot.SOM_CLEANUP_JS

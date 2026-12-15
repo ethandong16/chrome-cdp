@@ -46,6 +46,7 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
             "stats",
             "max_text",
             "vision_hints",
+            "redact",
             "on_dialog",
             "dialog_prompt",
         }
@@ -61,6 +62,7 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
             "urls",
             "vision_hints",
             "stats",
+            "redact",
         }
     ),
     "click": frozenset(
@@ -81,8 +83,8 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "download": frozenset({"ref", "selector", "xy", "role", "text", "out", "timeout", "diff"}),
     "upload": frozenset({"ref", "selector", "files", "wait_after", "diff"}),
-    "form": frozenset(),
-    "fill_form": frozenset({"values", "fields", "diff"}),
+    "form": frozenset({"redact"}),
+    "fill_form": frozenset({"values", "fields", "diff", "redact"}),
     "hover": frozenset({"ref", "selector", "xy", "role", "text", "diff"}),
     "drag": frozenset(
         {
@@ -213,6 +215,7 @@ def _exec_action(
             stats=bool(opts.get("stats", False)),
             max_text=int(opts["max_text"]) if opts.get("max_text") is not None else 120,
             vision_hints=bool(opts.get("vision_hints", True)),
+            redact=str(opts.get("redact", "sensitive")),
             on_dialog=opts.get("on_dialog"),
             dialog_prompt=opts.get("dialog_prompt"),
         )
@@ -239,6 +242,7 @@ def _exec_action(
             include_urls=bool(opts.get("urls", False)),
             vision_hints=bool(opts.get("vision_hints", True)),
             stats=bool(opts.get("stats", False)),
+            redact=str(opts.get("redact", "sensitive")),
         )
         auth_fn = getattr(page, "auth_state", None)
         notice = browser.format_auth_notice(auth_fn() if callable(auth_fn) else None)
@@ -281,22 +285,26 @@ def _exec_action(
         return res.summary, res.format_text(), res.dialog
 
     if action == "form":
-        fields = page.form_fields()
+        opts = dict(payload)
+        redact = str(opts.get("redact", "sensitive"))
+        fields = page.form_fields(redact=redact)
         return f"form ({len(fields)} field(s))", fields, None
 
     if action == "fill_form":
         opts = dict(payload)
+        redact = str(opts.get("redact", "sensitive"))
         if "values" in opts:
             values = opts["values"]
         elif "fields" in opts:
             values = opts["fields"]
         else:
-            values = {key: value for key, value in opts.items() if key != "diff"}
+            values = {key: value for key, value in opts.items() if key not in ("diff", "redact")}
         if not isinstance(values, (dict, list)):
             raise browser.BrowserError("fill_form values must be an object or list")
         res = page.fill_form(
             values,
             diff=bool(opts.get("diff", default_diff)),
+            redact=redact,
         )
         return res.summary, res.format_text(), res.dialog
 

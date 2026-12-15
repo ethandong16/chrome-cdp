@@ -1382,6 +1382,61 @@ def test_capture_and_restore_storage(tmp_path: Path) -> None:
         error_page.restore_storage({"origin": "https://other.test"})
 
 
+def test_form_values_are_redacted_by_default(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method != "Runtime.evaluate":
+            return {}
+        expr = str(params.get("expression", ""))
+        if "('fill'" in expr:
+            return {
+                "result": {
+                    "value": {
+                        "ok": True,
+                        "filled": [
+                            {
+                                "target": "Password",
+                                "label": "Password",
+                                "type": "password",
+                                "before": "",
+                                "after": "secret-value",
+                            }
+                        ],
+                    }
+                }
+            }
+        return {
+            "result": {
+                "value": [
+                    {
+                        "label": "Password",
+                        "name": "password",
+                        "type": "password",
+                        "value": "secret-value",
+                        "visible": True,
+                    },
+                    {"label": "Email", "name": "email", "type": "email", "value": "a@b.c"},
+                ]
+            }
+        }
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    fields = page.form_fields()
+    assert fields[0]["value"] == "***"
+    assert fields[1]["value"] == "a@b.c"
+    raw_fields = page.form_fields(redact="off")
+    assert raw_fields[0]["value"] == "secret-value"
+
+    res = page.fill_form({"Password": "secret-value"}, diff=False, wait_after=0.0)
+    assert res.data["filled"][0]["after"] == "***"
+    assert "secret-value" not in str(res.data["filled"])
+    assert all_values_redacted(page.form_fields(redact="all"))
+
+
+def all_values_redacted(fields: list[dict[str, Any]]) -> bool:
+    return all(item.get("value") in ("***", "", None, []) for item in fields)
+
+
 def test_form_fields_and_fill_form_with_validation_notice(tmp_path: Path) -> None:
     state = {"filled": False}
 

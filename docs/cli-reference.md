@@ -94,7 +94,7 @@ Every page command accepts `--name` and `--target` (tab index, target ID prefix,
 ```bash
 chrome-cdp open https://example.com --snap [--selector CSS] [--max-depth N]  # Auto-starts Chrome if stopped
 chrome-cdp open https://example.com --isolated --snap  # Fresh isolated BrowserContext (separate cookies/storage)
-chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats] [--find REGEX]
+chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats] [--find REGEX] [--redact sensitive|all|off]
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT] [--upload FILE...]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
@@ -131,6 +131,8 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 `drag` moves from a source target (`from_ref`, `--selector`, `--xy`) to a destination (`to_ref`, `--to-selector`, `--to-xy`) with an interpolated mouse press/move/release sequence; pass `--touch` for `touchStart`/`touchMove`/`touchEnd` events, and use `--steps` / `--duration-ms` to tune the path and timing. `scroll --touch` sends an `Input.dispatchTouchEvent` swipe at the target point opposite the scroll direction instead of a mouse wheel event and cannot be combined with `into-view` or `--text`.
 
 `net --body` reports response bodies captured from persisted fetch/XHR page hooks and live CDP network events. Bodies are included inline up to `--max-chars` (default 2000; set `0` to disable) and, when `--out DIR` is passed, full bodies are written to files under `DIR` with `body_path` and character counts returned instead of dumping large payloads into the model context.
+
+Snapshots, diffs, JSON snapshots, form inspection, and `fill_form` results redact credential-like values (password/token/secret/auth/session/OTP/etc.) as `***` by default. Pass `--redact all` to hide every input value or `--redact off` to show raw values; MCP `browser_snap`, `browser_act` `form`/`fill_form`, and `run` steps accept the same `redact` option.
 
 `form` lists form controls with their label, name, id, type, current value, select options, required/disabled/read-only flags, visibility, invalid state, and validation message. `fill_form` accepts a JSON object keyed by label, name, id, or placeholder (or a `{"values": {...}}` wrapper) and fills text/date/contenteditable/select/checkbox/radio fields in one step, dispatching input and change events. If filled fields are invalid afterward, the action appends a `! form-invalid` notice with the affected labels and messages.
 

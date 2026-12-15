@@ -99,6 +99,7 @@ def cmd_open(args: argparse.Namespace) -> int:
                     selector=args.selector,
                     max_depth=args.max_depth,
                     stats=bool(args.stats),
+                    redact=args.redact,
                 )
             except BaseException:
                 if isolated:
@@ -131,12 +132,13 @@ def cmd_snap(args: argparse.Namespace) -> int:
                 vision_hints=not bool(args.no_vision_hints),
                 stats=bool(args.stats),
                 find=args.find,
+                redact=args.redact,
             )
             auth = page.auth_state()
             pending_notice = profile_auth.pending_login_notice(getattr(page, "instance_dir", None))
         notice = browser.format_auth_notice(auth)
         if args.json:
-            payload = snap_obj.to_dict()
+            payload = snap_obj.to_dict(redact=args.redact)
             if auth is not None:
                 payload["auth"] = auth
             print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -180,7 +182,7 @@ def cmd_click(args: argparse.Namespace) -> int:
 def cmd_form(args: argparse.Namespace) -> int:
     def _do() -> int:
         with _open_page(args, auto_start=False) as page:
-            fields = page.form_fields()
+            fields = page.form_fields(redact=args.redact)
         if args.json:
             print(json.dumps(fields, ensure_ascii=False, indent=2))
         elif not fields:
@@ -254,6 +256,7 @@ def cmd_fill_form(args: argparse.Namespace) -> int:
                 diff=not bool(args.no_diff),
                 full_snap=bool(args.full),
                 stats=bool(args.stats),
+                redact=args.redact,
             )
         _print_action(res, as_json=bool(args.json))
         return 0
@@ -747,6 +750,12 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     )
     open_p.add_argument("--max-depth", type=int, help="limit --snap tree depth")
     open_p.add_argument("--stats", action="store_true", help="include compression stats")
+    open_p.add_argument(
+        "--redact",
+        choices=("sensitive", "all", "off"),
+        default="sensitive",
+        help="redact sensitive field values in snapshots (default: sensitive)",
+    )
     open_p.add_argument("--json", action="store_true")
     open_p.set_defaults(func=cmd_open)
 
@@ -765,6 +774,12 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         "--find",
         metavar="REGEX",
         help="show only snapshot lines matching a case-insensitive regex plus context",
+    )
+    snap_p.add_argument(
+        "--redact",
+        choices=("sensitive", "all", "off"),
+        default="sensitive",
+        help="redact sensitive field values in snapshots (default: sensitive)",
     )
     snap_p.add_argument("--json", action="store_true")
     snap_p.set_defaults(func=cmd_snap)
@@ -798,12 +813,24 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
 
     form_p = sub.add_parser("form", help="list form fields, values, options, and validation state")
     _add_target_flags(form_p)
+    form_p.add_argument(
+        "--redact",
+        choices=("sensitive", "all", "off"),
+        default="sensitive",
+        help="redact sensitive field values (default: sensitive)",
+    )
     form_p.add_argument("--json", action="store_true")
     form_p.set_defaults(func=cmd_form)
 
     fill_form_p = sub.add_parser("fill_form", help="fill multiple form fields from a JSON object")
     _add_target_flags(fill_form_p)
     fill_form_p.add_argument("source", help="JSON object/list, .json file path, or '-' for stdin")
+    fill_form_p.add_argument(
+        "--redact",
+        choices=("sensitive", "all", "off"),
+        default="sensitive",
+        help="redact sensitive field values (default: sensitive)",
+    )
     fill_form_p.add_argument("--no-diff", action="store_true")
     fill_form_p.add_argument("--full", action="store_true")
     fill_form_p.add_argument("--stats", action="store_true")
