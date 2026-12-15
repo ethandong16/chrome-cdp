@@ -18,6 +18,7 @@ import json
 import math
 import os
 import secrets
+import socketserver
 import threading
 import time
 import urllib.parse
@@ -632,6 +633,13 @@ def _viewer_html(token: str) -> str:
 class _ViewerHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind calls socket.getfqdn(), which can block on
+        # reverse DNS (notably on macOS) before the viewer URL is printed.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = VIEWER_HOST
+        self.server_port = int(self.server_address[1])
 
     def __init__(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import socket
 import sys
 import threading
 import time
@@ -634,6 +635,24 @@ def test_mcp_handoff_tool_and_guide_resource(
         }
     )
     assert bad is not None and bad["error"]["code"] == -32602
+
+
+def test_viewer_bind_does_not_use_reverse_dns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prepare_viewer(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        socket,
+        "getfqdn",
+        lambda _host: (_ for _ in ()).throw(AssertionError("reverse DNS should not run")),
+    )
+    session = viewer.ViewerSession(9222, "127.0.0.1", instance_dir=tmp_path)
+    srv = viewer.ViewerServer(session, tmp_path, port=0)
+    try:
+        assert srv.port > 0
+    finally:
+        srv.close()
 
 
 def test_viewer_is_loopback_only() -> None:
