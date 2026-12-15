@@ -522,6 +522,9 @@ def cmd_scroll(args: argparse.Namespace) -> int:
                 touch=bool(getattr(args, "touch", False)),
                 diff=bool(args.diff),
                 stats=bool(args.stats),
+                until_end=bool(getattr(args, "until_end", False)),
+                max_steps=int(getattr(args, "max_steps", 20)),
+                load_more=getattr(args, "load_more", None),
             )
         _print_action(res, as_json=bool(args.json))
         return 0
@@ -569,6 +572,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 network_idle=bool(args.network_idle),
                 gone=bool(args.gone),
                 timeout=float(args.timeout),
+                stable=bool(getattr(args, "stable", False)),
+                stable_ms=int(getattr(args, "stable_ms", 500)),
             )
         print(res.summary)
         return 0
@@ -987,6 +992,22 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         action="store_true",
         help="use a touch swipe instead of mouse wheel",
     )
+    scr_p.add_argument(
+        "--until-end",
+        action="store_true",
+        help="repeat scrolling until scroll metrics stop changing",
+    )
+    scr_p.add_argument(
+        "--max-steps",
+        type=int,
+        default=20,
+        help="max scroll/load-more steps for --until-end or --load-more (default: 20)",
+    )
+    scr_p.add_argument(
+        "--load-more",
+        metavar="TEXT",
+        help="click a visible element containing TEXT repeatedly until it disappears",
+    )
     scr_p.add_argument("--diff", action="store_true")
     scr_p.add_argument("--stats", action="store_true")
     scr_p.add_argument("--json", action="store_true")
@@ -1034,6 +1055,17 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         "--network-idle",
         action="store_true",
         help="wait until in-flight network requests settle",
+    )
+    wait_p.add_argument(
+        "--stable",
+        action="store_true",
+        help="wait until DOM dimensions/content stay unchanged",
+    )
+    wait_p.add_argument(
+        "--stable-ms",
+        type=int,
+        default=500,
+        help="DOM stability duration in milliseconds with --stable (default: 500)",
     )
     wait_p.add_argument("--gone", action="store_true", help="wait until condition becomes false")
     wait_p.add_argument(

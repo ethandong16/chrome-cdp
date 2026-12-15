@@ -2507,6 +2507,85 @@ def test_expect_polls_until_timeout(tmp_path: Path) -> None:
     assert calls["n"] == 2
 
 
+def test_wait_stable_dom(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate" and "querySelectorAll('*')" in str(
+            params.get("expression", "")
+        ):
+            return {"result": {"value": "5:20:40:800:600"}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    res = page.wait(stable=True, stable_ms=50, timeout=1.0)
+    assert "dom stable for 50ms" in res.summary
+
+
+def test_scroll_until_end_and_load_more(tmp_path: Path) -> None:
+    wheel_calls: list[dict[str, Any]] = []
+
+    def scroll_handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "elementFromPoint" in expr:
+                return {"result": {"value": "0:0:200:100"}}
+            return {"result": {"value": {"w": 400, "h": 300}}}
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseWheel":
+            wheel_calls.append(params)
+        return {}
+
+    scroll_client: Any = _MockCDP(scroll_handler)
+    scroll_page = browser.BrowserPage(scroll_client, "T1", instance_dir=tmp_path)
+    res = scroll_page.scroll(
+        "down",
+        100,
+        until_end=True,
+        max_steps=5,
+        diff=False,
+    )
+    assert "scrolled to end after 2 step(s)" in res.summary
+    assert len(wheel_calls) == 2
+
+    state = {"clicked": False}
+
+    def load_handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Accessibility.getFullAXTree":
+            if state["clicked"]:
+                return {"nodes": []}
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "Feed"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "button"},
+                        "name": {"value": "Load more"},
+                        "backendDOMNodeId": 77,
+                    },
+                ]
+            }
+        if method == "DOM.getContentQuads":
+            return {"quads": [[0, 0, 20, 0, 20, 10, 0, 10]]}
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseReleased":
+            state["clicked"] = True
+        return {}
+
+    load_client: Any = _MockCDP(load_handler)
+    load_page = browser.BrowserPage(load_client, "T2", instance_dir=tmp_path)
+    load_res = load_page.scroll(
+        "down",
+        100,
+        load_more="Load more",
+        max_steps=3,
+        diff=False,
+    )
+    assert "clicked load-more 'Load more' 1 time(s)" in load_res.summary
+
+
 def test_wait_network_idle_and_scroll_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

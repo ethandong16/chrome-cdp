@@ -116,8 +116,11 @@ chrome-cdp press Control+a [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp select e3 --value ops                 # Or --label / --index
 chrome-cdp scroll down 600                       # Or into-view --ref e8 / --selector CSS / --text "Heading"
 chrome-cdp scroll left 300 --ref e4 --touch      # Touch swipe scroll (uses dispatchTouchEvent)
+chrome-cdp scroll down --until-end --max-steps 20  # Repeat until scroll metrics stop changing
+chrome-cdp scroll down --load-more "加载更多" --max-steps 10  # Click a load-more control repeatedly
 chrome-cdp wait --text "Results" [--gone] [--timeout 15]
 chrome-cdp wait --network-idle [--timeout 15]    # Wait until in-flight fetch/XHR and CDP requests settle
+chrome-cdp wait --stable [--stable-ms 500] [--timeout 15]  # Wait until DOM stops changing
 chrome-cdp eval "document.title" [--no-await]
 chrome-cdp text [--markdown] [--selector main]
 chrome-cdp shot [OUT] [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]  # Defaults to ./chrome-cdp-shot.<fmt> unless --base64
@@ -139,6 +142,8 @@ Snapshots, diffs, JSON snapshots, form inspection, and `fill_form` results redac
 `--role` and `--text` provide semantic locators when no stable ref or CSS selector is available: `click --role button --text Save`, `fill --role textbox --text Email a@b.com`, or `click --text "Next"`. The role and accessible name/text are matched against a fresh transient AX tree, preferring exact names and interactive elements; ambiguous or missing matches fail with a clear error. Semantic locators cannot be combined with ref/selector/xy targets.
 
 `hover` dispatches a real `mouseMoved` event over a ref, selector, viewport point, or semantic locator, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
+
+`scroll --until-end` repeats scrolling until scroll position/size metrics stop changing or `--max-steps` is reached (default 20). `scroll --load-more TEXT` repeatedly clicks a visible element containing `TEXT` until it disappears or `--max-steps` is reached. `wait --stable` waits until DOM element count, text/html length, and scroll dimensions stay unchanged for `--stable-ms` (default 500).
 
 `wait --network-idle` tracks in-flight `fetch`/XHR and CDP network requests only; for `setTimeout`-driven DOM updates, use `wait --text` or `wait --selector`. If an action opens an unexpected JavaScript dialog without `--on-dialog`, `chrome-cdp` auto-dismisses it so the tab does not wedge (re-run with `--on-dialog accept|dismiss` to handle it intentionally). `open` also appends `! http-status <code>: <url>` when the main document responds with HTTP 4xx or 5xx.
 
@@ -202,7 +207,7 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
-In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, `form` and `fill_form` (`values` object), and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
+In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, `form` and `fill_form` (`values` object), and `scroll` accepts `touch: true` for a touch scroll swipe; `scroll` also accepts `until_end`, `max_steps`, and `load_more`, and `browser_wait` accepts `stable` / `stable_ms`; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 

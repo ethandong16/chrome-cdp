@@ -2881,13 +2881,69 @@ class BrowserPage:
         touch: bool = False,
         diff: bool = False,
         stats: bool = False,
+        until_end: bool = False,
+        max_steps: int = 20,
+        load_more: str | None = None,
     ) -> ActionResult:
         """Scroll the viewport via mouse wheel, touch gesture, or scroll into view."""
         self.enable("Page")
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
+        if until_end and load_more is not None:
+            raise BrowserError("scroll --until-end cannot be combined with --load-more")
+        if (until_end or load_more is not None) and text is not None:
+            raise BrowserError("scroll --until-end/--load-more cannot be combined with --text")
+        if max_steps < 1:
+            raise BrowserError("scroll max-steps must be at least 1")
         if touch and direction.lower() == "into-view":
             raise BrowserError("scroll --touch cannot be used with direction 'into-view'")
+        if load_more is not None:
+            clicked = 0
+            attempts = min(int(max_steps), 100)
+            for _ in range(attempts):
+                try:
+                    cx, cy, _, _ = self._resolve_target_point(text=load_more)
+                except BrowserError:
+                    break
+                self.client.send(
+                    "Input.dispatchMouseEvent",
+                    {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
+                )
+                self.client.send(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mousePressed",
+                        "x": cx,
+                        "y": cy,
+                        "button": "left",
+                        "buttons": 1,
+                        "clickCount": 1,
+                    },
+                )
+                self.client.send(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseReleased",
+                        "x": cx,
+                        "y": cy,
+                        "button": "left",
+                        "buttons": 0,
+                        "clickCount": 1,
+                    },
+                )
+                clicked += 1
+                self._pause_or_poll(0.35)
+            if clicked == 0:
+                raise BrowserError(
+                    f"no visible load-more element found containing text: {load_more!r}"
+                )
+            return self._after_action(
+                f"clicked load-more {load_more!r} {clicked} time(s)",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                stats=stats,
+            )
         if text is not None:
             if touch:
                 raise BrowserError("scroll --touch cannot be combined with --text")
@@ -2944,22 +3000,69 @@ class BrowserPage:
             px = float(dims["w"]) / 2.0 if isinstance(dims, dict) else 400.0
             py = float(dims["h"]) / 2.0 if isinstance(dims, dict) else 300.0
 
-        if touch:
-            # Swipe the finger opposite the scroll direction to move page content.
-            self._dispatch_touch_swipe(
-                px,
-                py,
-                px - dx,
-                py - dy,
-                steps=10,
-                duration_ms=250,
-            )
-        else:
-            self.client.send(
-                "Input.dispatchMouseEvent",
-                {"type": "mouseWheel", "x": px, "y": py, "deltaX": dx, "deltaY": dy},
-            )
+        def _scroll_step() -> None:
+            if touch:
+                # Swipe the finger opposite the scroll direction to move page content.
+                self._dispatch_touch_swipe(
+                    px,
+                    py,
+                    px - dx,
+                    py - dy,
+                    steps=10,
+                    duration_ms=250,
+                )
+            else:
+                self.client.send(
+                    "Input.dispatchMouseEvent",
+                    {"type": "mouseWheel", "x": px, "y": py, "deltaX": dx, "deltaY": dy},
+                )
+
         suffix = " (touch)" if touch else ""
+        if until_end:
+            steps = min(int(max_steps), 100)
+            metric_js = (
+                "(() => {"
+                "  let node = document.elementFromPoint("
+                f"{px}, {py});"
+                "  while (node && node !== document.body && node !== document.documentElement) {"
+                "    if (node.scrollHeight > node.clientHeight + 2 || "
+                "node.scrollWidth > node.clientWidth + 2) {"
+                "      return [node.scrollTop, node.scrollLeft, node.scrollHeight, "
+                "node.scrollWidth].join(':');"
+                "    }"
+                "    node = node.parentElement;"
+                "  }"
+                "  const d = document.documentElement;"
+                "  return d ? [window.scrollY, window.scrollX, d.scrollHeight, "
+                "d.scrollWidth].join(':') : '';"
+                "})()"
+            )
+            last_metrics: str | None = None
+            stagnant = 0
+            performed = 0
+            for _ in range(steps):
+                try:
+                    metrics = str(self.eval_js(metric_js, await_promise=False) or "")
+                except (cdp.CDPError, BrowserError):
+                    metrics = ""
+                if last_metrics is not None and metrics == last_metrics:
+                    stagnant += 1
+                    if stagnant >= 2:
+                        break
+                else:
+                    stagnant = 0
+                _scroll_step()
+                performed += 1
+                self._pause_or_poll(0.3)
+                last_metrics = metrics
+            return self._after_action(
+                f"scrolled to end after {performed} step(s){suffix}",
+                baseline=baseline,
+                latest=latest,
+                diff=diff,
+                stats=stats,
+            )
+        _scroll_step()
         return self._after_action(
             f"scrolled {dir_lower} {amount}px{suffix}",
             baseline=baseline,
@@ -3135,16 +3238,18 @@ class BrowserPage:
         network_idle: bool = False,
         gone: bool = False,
         timeout: float = 15.0,
+        stable: bool = False,
+        stable_ms: int = 500,
     ) -> ActionResult:
-        """Wait for visible text, selector, URL regex, JS predicate, network idle, or ms."""
-        has_predicate = any(item is not None for item in (text, selector, url, js))
+        """Wait for text, selector, URL, JS, network idle, stable DOM, or delay."""
+        has_predicate = any(item is not None for item in (text, selector, url, js)) or stable
         if ms is not None and not has_predicate and not network_idle:
             self._pause_or_poll(ms / 1000.0)
             return ActionResult(summary=f"waited {ms}ms")
 
         if not has_predicate and not network_idle:
             raise BrowserError(
-                "wait requires --text, --selector, --url, --js, --network-idle, or --ms"
+                "wait requires --text, --selector, --url, --js, --network-idle, --stable, or --ms"
             )
         if gone and network_idle and not has_predicate:
             raise BrowserError("--gone cannot be used with --network-idle alone")
@@ -3176,12 +3281,42 @@ class BrowserPage:
             self.client.on("*", _track_net)
 
         deadline = time.monotonic() + max(0.1, timeout)
+        last_dom_sig: str | None = None
+        dom_stable_since: float | None = None
         try:
             while True:
                 t_loop = time.monotonic()
                 if network_idle:
                     self.client.poll_events(timeout=min(0.1, max(0.01, deadline - t_loop)))
                 matched = True
+                if stable:
+                    try:
+                        dom_sig = str(
+                            self.eval_js(
+                                "(() => {"
+                                "  const b = document.body;"
+                                "  const d = document.documentElement;"
+                                "  return [document.querySelectorAll('*').length,"
+                                "    b ? (b.innerText || '').length : 0,"
+                                "    b ? (b.innerHTML || '').length : 0,"
+                                "    d ? d.scrollHeight : 0,"
+                                "    d ? d.scrollWidth : 0].join(':');"
+                                "})()",
+                                await_promise=False,
+                            )
+                            or ""
+                        )
+                    except (cdp.CDPError, BrowserError):
+                        dom_sig = ""
+                    now = time.monotonic()
+                    if dom_sig != last_dom_sig:
+                        last_dom_sig = dom_sig
+                        dom_stable_since = now
+                        matched = False
+                    elif dom_stable_since is None or (
+                        now - dom_stable_since < max(0, stable_ms) / 1000.0
+                    ):
+                        matched = False
                 if text is not None:
                     found_text = bool(
                         self.eval_js(
@@ -3238,11 +3373,16 @@ class BrowserPage:
                     matched = matched and net_ready
 
                 if matched:
-                    summary = (
-                        "network idle"
-                        if network_idle and not has_predicate
-                        else "wait condition satisfied"
-                    )
+                    if (
+                        stable
+                        and not any(item is not None for item in (text, selector, url, js, ms))
+                        and not network_idle
+                    ):
+                        summary = f"dom stable for {max(0, stable_ms)}ms"
+                    elif network_idle and not has_predicate:
+                        summary = "network idle"
+                    else:
+                        summary = "wait condition satisfied"
                     return ActionResult(summary=summary)
                 if time.monotonic() >= deadline:
                     raise BrowserError(f"wait timed out after {timeout:.1f}s")

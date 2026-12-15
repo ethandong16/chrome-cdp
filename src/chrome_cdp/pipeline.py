@@ -122,8 +122,35 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "press": frozenset({"key", "diff", "on_dialog", "dialog_prompt"}),
     "select": frozenset({"ref", "selector", "role", "text", "value", "label", "index", "diff"}),
-    "scroll": frozenset({"direction", "amount", "ref", "selector", "text", "xy", "touch", "diff"}),
-    "wait": frozenset({"text", "selector", "url", "js", "ms", "network_idle", "gone", "timeout"}),
+    "scroll": frozenset(
+        {
+            "direction",
+            "amount",
+            "ref",
+            "selector",
+            "text",
+            "xy",
+            "touch",
+            "until_end",
+            "max_steps",
+            "load_more",
+            "diff",
+        }
+    ),
+    "wait": frozenset(
+        {
+            "text",
+            "selector",
+            "url",
+            "js",
+            "ms",
+            "network_idle",
+            "gone",
+            "timeout",
+            "stable",
+            "stable_ms",
+        }
+    ),
     "expect": frozenset(
         {
             "text",
@@ -408,6 +435,9 @@ def _exec_action(
             xy=_xy_from_spec(opts.get("xy")),
             touch=bool(opts.get("touch", False)),
             diff=bool(opts.get("diff", False)),
+            until_end=bool(opts.get("until_end", False)),
+            max_steps=int(opts.get("max_steps", 20)),
+            load_more=opts.get("load_more"),
         )
         return res.summary, res.diff or res.summary, res.dialog
 
@@ -423,6 +453,8 @@ def _exec_action(
             network_idle=bool(opts.get("network_idle", False)),
             gone=bool(opts.get("gone", False)),
             timeout=float(opts.get("timeout", 15.0)),
+            stable=bool(opts.get("stable", False)),
+            stable_ms=int(opts.get("stable_ms", 500)),
         )
         return res.summary, True, None
 

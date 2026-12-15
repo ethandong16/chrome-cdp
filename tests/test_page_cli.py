@@ -348,6 +348,19 @@ def test_cmd_scroll(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) ->
     assert kwargs["touch"] is True
     capsys.readouterr()
 
+    assert (
+        page.cmd_scroll(_parse(["scroll", "down", "--until-end", "--max-steps", "5", "--touch"]))
+        == 0
+    )
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["until_end"] is True
+    assert kwargs["max_steps"] == 5
+    capsys.readouterr()
+
+    assert page.cmd_scroll(_parse(["scroll", "down", "--load-more", "More"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["load_more"] == "More"
+
 
 def test_cmd_form_and_fill_form(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
     assert page.cmd_form(_parse(["form", "--json"])) == 0
@@ -427,7 +440,14 @@ def test_cmd_wait_text_gone_and_selector(
     _name, _args, kwargs = _last_call(fake_page)
     assert kwargs["selector"] == "#done"
     assert kwargs["gone"] is False
+    assert kwargs["stable"] is False
     assert capsys.readouterr().out.splitlines()[-1] == "wait condition satisfied"
+
+    assert page.cmd_wait(_parse(["wait", "--stable", "--stable-ms", "250"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["stable"] is True
+    assert kwargs["stable_ms"] == 250
+    capsys.readouterr()
 
 
 def test_cmd_eval_json(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:

@@ -417,6 +417,9 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "text": {"type": "string"},
                         "xy": _STEP_XY_SCHEMA,
                         "touch": {"type": "boolean"},
+                        "until_end": {"type": "boolean"},
+                        "max_steps": {"type": "integer"},
+                        "load_more": {"type": "string"},
                         "diff": {"type": "boolean"},
                     }
                 ),
@@ -435,6 +438,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "network_idle": {"type": "boolean"},
                         "gone": {"type": "boolean"},
                         "timeout": {"type": "number"},
+                        "stable": {"type": "boolean"},
+                        "stable_ms": {"type": "integer"},
                     }
                 ),
             ]
@@ -666,6 +671,18 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "description": "Scroll direction (default down)",
                 },
                 "amount": {"type": "integer", "description": "Scroll delta in px (default 500)"},
+                "until_end": {
+                    "type": "boolean",
+                    "description": "Repeat scroll until metrics stop changing",
+                },
+                "max_steps": {
+                    "type": "integer",
+                    "description": "Max steps for scroll until_end/load_more (default 20)",
+                },
+                "load_more": {
+                    "type": "string",
+                    "description": "Visible text of a load-more control to click repeatedly",
+                },
                 "text": {
                     "type": "string",
                     "description": (
@@ -763,6 +780,14 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "network_idle": {
                     "type": "boolean",
                     "description": "Wait until in-flight network requests settle",
+                },
+                "stable": {
+                    "type": "boolean",
+                    "description": "Wait until DOM content/dimensions stay unchanged",
+                },
+                "stable_ms": {
+                    "type": "integer",
+                    "description": "DOM stability duration in ms (default 500)",
                 },
                 "gone": {"type": "boolean", "description": "Wait until condition becomes false"},
                 "timeout": {"type": "number", "description": "Timeout in seconds (default 15)"},
@@ -1340,6 +1365,11 @@ class NativeMCPServer:
                 "touch": bool(args.get("touch", False)),
                 "diff": bool(args.get("diff", False)),
                 "stats": stats,
+                "until_end": bool(args.get("until_end", False)),
+                "max_steps": int(args.get("max_steps", 20)),
+                "load_more": (
+                    str(args["load_more"]) if args.get("load_more") is not None else None
+                ),
             }
             if args.get("text") is not None:
                 scroll_kwargs["text"] = locator_text
@@ -1650,6 +1680,8 @@ class NativeMCPServer:
                 "ms": int(args["ms"]) if args.get("ms") is not None else None,
                 "gone": bool(args.get("gone", False)),
                 "timeout": float(args.get("timeout", 15.0)),
+                "stable": bool(args.get("stable", False)),
+                "stable_ms": int(args.get("stable_ms", 500)),
             }
             if args.get("network_idle"):
                 wait_kwargs["network_idle"] = True
