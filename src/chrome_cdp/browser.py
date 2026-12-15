@@ -1024,8 +1024,16 @@ class BrowserPage:
         vision_hints: bool = True,
         selector: str | None = None,
         stats: bool = False,
+        find: str | None = None,
     ) -> tuple[snapshot.Snapshot, str]:
         """Capture a compressed AX tree snapshot (or scoped diff vs previous)."""
+        if find is not None:
+            if diff:
+                raise BrowserError("--find cannot be combined with --diff")
+            try:
+                snapshot.compile_find_pattern(find)
+            except ValueError as exc:
+                raise BrowserError(str(exc)) from exc
         self._clear_preexisting_dialog()
         self.enable("Accessibility")
         self.enable("Runtime")
@@ -1076,6 +1084,14 @@ class BrowserPage:
         self._preserve_som_marks(curr, latest)
         self._save_snapshot(curr)
 
+        if find is not None:
+            text = snapshot.find_snapshot(
+                curr,
+                find,
+                max_text=max_text,
+                include_vision_hints=vision_hints,
+            )
+            return curr, text
         if diff:
             result = snapshot.diff_snapshots(
                 prev_for_diff,

@@ -204,6 +204,68 @@ def test_snap_interactive_does_not_inflate_subsequent_action_diff(tmp_path: Path
     assert after is not None and after.find_ref("m1") is not None
 
 
+def test_snap_find_filters_output_and_updates_ref_cache(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Accessibility.getFullAXTree":
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "role": {"value": "RootWebArea"},
+                        "name": {"value": "Demo"},
+                        "childIds": ["2", "3", "4", "5", "6"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "role": {"value": "StaticText"},
+                        "name": {"value": "Far away heading"},
+                    },
+                    {
+                        "nodeId": "3",
+                        "role": {"value": "StaticText"},
+                        "name": {"value": "Filler one"},
+                    },
+                    {
+                        "nodeId": "4",
+                        "role": {"value": "StaticText"},
+                        "name": {"value": "Filler two"},
+                    },
+                    {
+                        "nodeId": "5",
+                        "role": {"value": "button"},
+                        "name": {"value": "Save Profile"},
+                        "backendDOMNodeId": 11,
+                    },
+                    {
+                        "nodeId": "6",
+                        "role": {"value": "button"},
+                        "name": {"value": "Other"},
+                        "backendDOMNodeId": 12,
+                    },
+                ]
+            }
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://demo.local", "title": "Demo"}}}
+            return {"result": {"value": []}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    snap_obj, text = page.snap(find="save profile", vision_hints=False)
+    assert '> [e1] button "Save Profile"' in text
+    assert "Far away heading" not in text
+    assert snap_obj.find_ref("e1") is not None
+    cached = snapshot.load_cached_snapshot(tmp_path, "T1")
+    assert cached is not None and cached.find_ref("e1") is not None
+
+    with pytest.raises(browser.BrowserError, match="invalid --find pattern"):
+        page.snap(find="[", vision_hints=False)
+    with pytest.raises(browser.BrowserError, match="cannot be combined"):
+        page.snap(diff=True, find="save", vision_hints=False)
+
+
 def test_click_on_dialog_and_fill_append_focused(tmp_path: Path) -> None:
     dialog_handled: list[dict[str, Any]] = []
     inserted: list[str] = []

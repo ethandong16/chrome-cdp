@@ -112,7 +112,7 @@ filled [e1] textbox "Name"
 # diff +0 -0 ~1 (77 vs 489 chars, -84%)
 ```
 
-Filtered snapshots (`snap -i`, `snap --selector`, `snap --max-depth`) update the ref map for targeting without overwriting the full diff baseline. When a large portion of the page changes at once (such as a full navigation), the diff falls back to printing a full snapshot.
+Filtered snapshots (`snap -i`, `snap --selector`, `snap --max-depth`) update the ref map for targeting without overwriting the full diff baseline. When a large portion of the page changes at once (such as a full navigation), the diff falls back to printing a full snapshot. `snap --find REGEX` searches the compressed tree with a case-insensitive regular expression and prints only matching lines plus two lines of context around each match, while still updating cached refs and the full diff baseline.
 
 Snapshots stitch both same-origin and out-of-process child iframe AX subtrees under their parent `<iframe>` node, so content inside cross-origin iframes appears in snapshots and diffs. Snapshots also inspect computed `cursor: pointer` styles so clickable non-ARIA `<div>` and `<span>` elements receive `[eN] clickable` refs.
 

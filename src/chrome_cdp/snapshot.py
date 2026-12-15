@@ -835,6 +835,64 @@ def format_snapshot(
     return "\n".join(lines)
 
 
+def compile_find_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a case-insensitive regex for ``snap --find``."""
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"invalid --find pattern {pattern!r}: {exc}") from exc
+
+
+def find_snapshot(
+    snap: Snapshot,
+    pattern: str,
+    *,
+    context: int = 2,
+    max_text: int = 120,
+    include_vision_hints: bool = True,
+) -> str:
+    """Render snapshot lines matching ``pattern`` plus surrounding context lines."""
+    compiled = compile_find_pattern(pattern)
+    header = format_snapshot(
+        snap,
+        max_text=max_text,
+        include_header=True,
+        include_vision_hints=False,
+    ).splitlines()[0]
+    body = format_snapshot(
+        snap,
+        max_text=max_text,
+        include_header=False,
+        include_vision_hints=include_vision_hints,
+    ).splitlines()
+    matches = [index for index, line in enumerate(body) if compiled.search(line)]
+    lines = [header]
+    if not matches:
+        lines.append(f"(no matches for {_quote(pattern)})")
+        return "\n".join(lines)
+
+    blocks: list[tuple[int, int]] = []
+    for index in matches:
+        start = max(0, index - context)
+        end = min(len(body) - 1, index + context)
+        if blocks and start <= blocks[-1][1] + 1:
+            blocks[-1] = (blocks[-1][0], max(blocks[-1][1], end))
+        else:
+            blocks.append((start, end))
+
+    matched_set = set(matches)
+    for block_index, (start, end) in enumerate(blocks):
+        if block_index:
+            lines.append("  ...")
+        for index in range(start, end + 1):
+            marker = "> " if index in matched_set else "  "
+            lines.append(f"{marker}{body[index]}")
+    count = len(matches)
+    noun = "match" if count == 1 else "matches"
+    lines.append(f"# find: {count} {noun} in {len(blocks)} block(s)")
+    return "\n".join(lines)
+
+
 @dataclass(frozen=True)
 class DiffResult:
     text: str

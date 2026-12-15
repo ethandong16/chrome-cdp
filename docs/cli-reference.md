@@ -91,7 +91,7 @@ Every page command accepts `--name` and `--target` (tab index, target ID prefix,
 ```bash
 chrome-cdp open https://example.com --snap [--selector CSS] [--max-depth N]  # Auto-starts Chrome if stopped
 chrome-cdp open https://example.com --isolated --snap  # Fresh isolated BrowserContext (separate cookies/storage)
-chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats]
+chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--urls] [--stats] [--find REGEX]
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT] [--upload FILE...]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
@@ -119,6 +119,8 @@ chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 
 `wait --network-idle` tracks in-flight `fetch`/XHR and CDP network requests only; for `setTimeout`-driven DOM updates, use `wait --text` or `wait --selector`. If an action opens an unexpected JavaScript dialog without `--on-dialog`, `chrome-cdp` auto-dismisses it so the tab does not wedge (re-run with `--on-dialog accept|dismiss` to handle it intentionally). `open` also appends `! http-status <code>: <url>` when the main document responds with HTTP 4xx or 5xx.
 
 `open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.
+
+`snap --find REGEX` searches the rendered snapshot with a case-insensitive regular expression and prints only matching lines plus two context lines on either side, marking matches with `>` and separating far-apart blocks with `...`. It still updates the cached ref map and full diff baseline; `--find` cannot be combined with `--diff` or `--json`.
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 

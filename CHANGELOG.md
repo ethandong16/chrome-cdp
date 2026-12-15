@@ -14,6 +14,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Network log filtering via `net --type TYPES` (comma-separated or repeatable, normalizing `xmlhttprequest`/`xhr` and `img`/`image`) and `net --match REGEX`, plus matching `type` and `match` parameters on MCP `browser_net`.
 - `wait --network-idle` (tracking both live CDP `Network` events and `page_hooks.js` in-flight `fetch`/`XHR` counters across CLI invocations) and `scroll into-view --text TEXT` (`js/scroll_text.js`, supporting open Shadow DOM and same-origin iframes), across CLI, `run`, and MCP.
 - `open --selector` and `open --max-depth` snapshot scoping across CLI, `run`, and MCP `browser_open`.
+- `snap --find REGEX` searches the compressed AX snapshot with a case-insensitive regex and prints only matching lines plus two context lines per match, while still updating cached refs and the full diff baseline.
 
 ### Fixed
 - Snapshot description diffs now render `old.description` under `(was: desc:...)`, and StaticText deduplication no longer drops short tokens such as `"No"` or `"on"` when they match inside longer words of an ancestor name.

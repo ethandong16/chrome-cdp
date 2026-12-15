@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from chrome_cdp import snapshot
 
 
@@ -124,6 +126,44 @@ def test_interactive_only_and_all_refs() -> None:
     full_refs = snapshot.build_snapshot_from_ax_tree(raw, all_refs=True)
     heading = next(n for n in full_refs.nodes if n.role == "heading")
     assert heading.ref.startswith("e")
+
+
+def test_find_snapshot_matches_with_context_and_reports_misses() -> None:
+    snap = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[
+            snapshot.SnapshotNode(ref="", role="text", name="Top", backend_node_id=1),
+            snapshot.SnapshotNode(
+                ref="e1", role="button", name="Save", backend_node_id=2, interactive=True
+            ),
+            snapshot.SnapshotNode(ref="", role="text", name="Middle", backend_node_id=3),
+            snapshot.SnapshotNode(
+                ref="e2", role="button", name="Cancel", backend_node_id=4, interactive=True
+            ),
+            snapshot.SnapshotNode(
+                ref="e3", role="button", name="Save Profile", backend_node_id=5, interactive=True
+            ),
+            snapshot.SnapshotNode(ref="", role="text", name="After", backend_node_id=6),
+            snapshot.SnapshotNode(ref="", role="text", name="Footer", backend_node_id=7),
+            snapshot.SnapshotNode(ref="", role="text", name="Very Far", backend_node_id=8),
+        ],
+    )
+    found = snapshot.find_snapshot(snap, "save profile")
+    assert found.splitlines()[0] == "@ https://demo.local | Demo"
+    assert '> [e3] button "Save Profile"' in found
+    assert "  " + '[e2] button "Cancel"' in found
+    assert "  " + '"Middle"' in found
+    assert "  " + '"After"' in found
+    assert "  " + '"Footer"' in found
+    assert '"Top"' not in found
+    assert '"Very Far"' not in found
+    assert "# find: 1 match in 1 block(s)" in found
+
+    misses = snapshot.find_snapshot(snap, "nowhere")
+    assert '(no matches for "nowhere")' in misses
+    with pytest.raises(ValueError, match="invalid --find pattern"):
+        snapshot.find_snapshot(snap, "[")
 
 
 def test_diff_snapshots_minimal_no_change_and_fallback() -> None:

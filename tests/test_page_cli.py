@@ -152,6 +152,22 @@ def test_cmd_snap_prints_text(fake_page: _FakePage, capsys: pytest.CaptureFixtur
     assert capsys.readouterr().out.strip() == "snapshot text"
 
 
+def test_cmd_snap_find_passes_pattern_and_prints_filtered_text(
+    fake_page: _FakePage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_page.snap_text = '@ https://example.test | Example\n> [e1] button "Save Profile"'
+    args = _parse(["snap", "--find", "save profile"])
+    assert page.cmd_snap(args) == 0
+    _name, _args, kwargs = fake_page.calls[0]
+    assert kwargs["find"] == "save profile"
+    assert '> [e1] button "Save Profile"' in capsys.readouterr().out
+
+    assert page.cmd_snap(_parse(["snap", "--find", "save", "--json"])) == 1
+    assert "--find cannot be combined with --json" in capsys.readouterr().err
+    assert page.cmd_snap(_parse(["snap", "--find", "save", "--diff"])) == 1
+    assert "--find cannot be combined with --diff" in capsys.readouterr().err
+
+
 def test_cmd_snap_json_with_auth(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
     fake_page.auth = {"required": True, "confidence": "high", "reason": "login form"}
     args = _parse(["snap", "--json"])

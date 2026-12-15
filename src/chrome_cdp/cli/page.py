@@ -112,6 +112,10 @@ def cmd_open(args: argparse.Namespace) -> int:
 
 def cmd_snap(args: argparse.Namespace) -> int:
     def _do() -> int:
+        if args.find and args.diff:
+            raise browser.BrowserError("--find cannot be combined with --diff")
+        if args.find and args.json:
+            raise browser.BrowserError("--find cannot be combined with --json")
         with _open_page(args, auto_start=False) as page:
             snap_obj, text = page.snap(
                 interactive=bool(args.interactive),
@@ -123,6 +127,7 @@ def cmd_snap(args: argparse.Namespace) -> int:
                 include_urls=bool(args.urls),
                 vision_hints=not bool(args.no_vision_hints),
                 stats=bool(args.stats),
+                find=args.find,
             )
             auth = page.auth_state()
         notice = browser.format_auth_notice(auth)
@@ -571,6 +576,11 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     snap_p.add_argument("--urls", action="store_true", help="include link href URLs")
     snap_p.add_argument("--no-vision-hints", action="store_true")
     snap_p.add_argument("--stats", action="store_true")
+    snap_p.add_argument(
+        "--find",
+        metavar="REGEX",
+        help="show only snapshot lines matching a case-insensitive regex plus context",
+    )
     snap_p.add_argument("--json", action="store_true")
     snap_p.set_defaults(func=cmd_snap)
 
