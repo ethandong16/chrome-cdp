@@ -66,12 +66,12 @@ uv tool install --editable .
 | --- | --- | --- | --- | --- |
 | Runtime dependencies | none (stdlib) | Node.js | Node.js, Playwright browsers | Node.js, Chrome download |
 | MCP tool schema size | 3,623 chars (4 tools), 19,870 chars (11 tools) | not measured here | not measured here | no MCP server |
-| Compressed AX snapshot with diffs | yes, compressed tree plus incremental diffs | partial, snapshot without diffs | partial, aria snapshot without diffs | no |
-| Headed SSO login takeover | yes, `login` resumes headless | no | partial, headed browser with persistent profile | no |
+| Compressed AX snapshot with diffs | yes, compressed tree plus incremental diffs and `snap --find` search | partial, snapshot without diffs | partial, aria snapshot + `browser_find` search, without diffs | no |
+| Headed SSO login takeover | yes, isolated-profile `login` resumes headless and restores session-only cookies | partial, `--autoConnect` attaches to your running Chrome (144+, remote debugging on); no isolated-profile login→headless flow | partial, headed browser with persistent profile | no |
 | Multi-instance with crash supervisor | yes, named instances, auto-restart, RSS watchdog | no | no | no |
 | Network and console diagnostics | yes, `net` and `console` commands | yes, full DevTools access | partial, request list and console messages | partial, through page events in code |
 | Cross-browser support | no, Chromium only | no, Chrome | yes, Chromium, Firefox, WebKit | yes, Chrome and Firefox |
-| Request interception and mocking | yes, `run --mock rules.json` (CDP `Fetch`) | no | yes, route handlers | yes, `setRequestInterception` |
+| Request interception and mocking | yes, `run --mock rules.json` (CDP `Fetch`) | partial, opt-in network mocks (`--categoryNetworkMocks`) | yes, route handlers | yes, `setRequestInterception` |
 
 Schema sizes for `chrome-cdp` come from `benchmarks/compare.py`. Cells for other tools describe their documented feature sets at the time of writing; check their own docs before relying on a cell.
 

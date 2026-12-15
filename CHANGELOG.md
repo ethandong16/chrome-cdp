@@ -33,6 +33,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ### Changed
 - Split `browser.py` authentication (`auth.py`), diagnostics (`diagnostics.py`), input dispatch (`input_events.py`), and bundled JS helpers (`js/page_hooks.js`, `js/hit_test.js`) into focused modules while keeping backwards-compatible module re-exports.
+- README comparison table now reflects `chrome-devtools-mcp`'s opt-in network mocks and Chrome 144+ `--autoConnect` takeover, and Playwright MCP's `browser_find` search without diffs.
 
 ## [0.7.0] - 2026-12-13
 
