@@ -2171,6 +2171,96 @@ def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
         page.net_logs(wait_ms=0, match="[unclosed")
 
 
+def test_expect_checks_text_selector_url_title_js_and_reports_failures(
+    tmp_path: Path,
+) -> None:
+    page_state: dict[str, Any] = {
+        "text": True,
+        "items": [
+            {"visible": True, "value": "ok"},
+            {"visible": False, "value": "other"},
+        ],
+        "js": True,
+        "url": "https://app.test/result",
+        "title": "Demo Results",
+    }
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method != "Runtime.evaluate":
+            return {}
+        expr = str(params.get("expression", ""))
+        if "hasText" in expr:
+            return {"result": {"value": page_state["text"]}}
+        if "els.map" in expr:
+            return {"result": {"value": page_state["items"]}}
+        if "location.href" in expr and "document.title" in expr:
+            return {"result": {"value": {"url": page_state["url"], "title": page_state["title"]}}}
+        if "Boolean(" in expr:
+            return {"result": {"value": page_state["js"]}}
+        return {"result": {"value": None}}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    summary = page.expect(
+        text="Results",
+        selector="#result",
+        count=2,
+        visible=True,
+        value="ok",
+        url=r"/result$",
+        title="Demo",
+        js="document.readyState === 'complete'",
+    )
+    assert summary.startswith("expect ok:")
+
+    page_state["text"] = False
+    with pytest.raises(browser.BrowserError, match="expect failed: text"):
+        page.expect(text="Missing")
+    with pytest.raises(browser.BrowserError, match="matched 2 element"):
+        page.expect(selector="#result", count=1)
+    with pytest.raises(browser.BrowserError, match="requires selector"):
+        page.expect(count=1)
+    page_state["items"] = []
+    with pytest.raises(browser.BrowserError, match="matched no elements"):
+        page.expect(selector="#missing")
+    with pytest.raises(browser.BrowserError, match="title"):
+        page.expect(title="Nope")
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(
+            page,
+            "console_logs",
+            lambda wait_ms=0: [{"level": "error", "text": "boom"}],
+        )
+        with pytest.raises(browser.BrowserError, match="console error"):
+            page.expect(console_errors=False)
+        monkeypatch.setattr(
+            page,
+            "net_logs",
+            lambda *a, **k: [{"url": "https://x.test/fail", "failed": True}],
+        )
+        with pytest.raises(browser.BrowserError, match="failed network request"):
+            page.expect(net_failed=False)
+    finally:
+        monkeypatch.undo()
+
+
+def test_expect_polls_until_timeout(tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate" and "hasText" in str(params.get("expression", "")):
+            calls["n"] += 1
+            return {"result": {"value": calls["n"] >= 2}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    assert page.expect(text="eventually", timeout=1.0).startswith("expect ok:")
+    assert calls["n"] == 2
+
+
 def test_wait_network_idle_and_scroll_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

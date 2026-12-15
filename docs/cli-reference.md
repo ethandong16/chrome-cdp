@@ -139,16 +139,19 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `download`, `upload`, `hover`, `drag`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `download`, `upload`, `hover`, `drag`, `fill`, `press`, `select`, `scroll`, `wait`, `expect`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[
   {"open": "https://example.com"},
   {"click": {"selector": "a"}},
   {"wait": {"text": "Example"}},
+  {"expect": {"text": "Example", "url": "/page$"}},
   {"text": {"selector": "h1", "save": "heading"}}
 ]'
 ```
+
+`expect` steps assert conditions and return a clear failed step when they do not hold. They support `text`, `selector`, `count`, `visible`, `gone`, `value`, `url` (regex), `title`, `js`, `console_errors=false`, `net_failed=false`, and `timeout` seconds for polling async updates.
 
 Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
 

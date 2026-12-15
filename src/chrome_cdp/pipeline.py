@@ -22,6 +22,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "select",
         "scroll",
         "wait",
+        "expect",
         "eval",
         "text",
         "shot",
@@ -109,6 +110,22 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     "select": frozenset({"ref", "selector", "value", "label", "index", "diff"}),
     "scroll": frozenset({"direction", "amount", "ref", "selector", "text", "xy", "touch", "diff"}),
     "wait": frozenset({"text", "selector", "url", "js", "ms", "network_idle", "gone", "timeout"}),
+    "expect": frozenset(
+        {
+            "text",
+            "selector",
+            "count",
+            "visible",
+            "gone",
+            "value",
+            "url",
+            "title",
+            "js",
+            "console_errors",
+            "net_failed",
+            "timeout",
+        }
+    ),
     "eval": frozenset({"expr", "expression", "await"}),
     "text": frozenset({"selector", "markdown"}),
     "shot": frozenset({"path", "full_page", "format", "quality", "som", "selector"}),
@@ -356,6 +373,28 @@ def _exec_action(
             timeout=float(opts.get("timeout", 15.0)),
         )
         return res.summary, True, None
+
+    if action == "expect":
+        if not isinstance(payload, dict):
+            raise browser.BrowserError("expect step requires an object")
+        opts = dict(payload)
+        summary = page.expect(
+            text=opts.get("text"),
+            selector=opts.get("selector"),
+            count=int(opts["count"]) if opts.get("count") is not None else None,
+            visible=bool(opts["visible"]) if opts.get("visible") is not None else None,
+            gone=bool(opts.get("gone", False)),
+            value=str(opts["value"]) if opts.get("value") is not None else None,
+            url=opts.get("url"),
+            title=opts.get("title"),
+            js=opts.get("js"),
+            console_errors=(
+                bool(opts["console_errors"]) if opts.get("console_errors") is not None else None
+            ),
+            net_failed=bool(opts["net_failed"]) if opts.get("net_failed") is not None else None,
+            timeout=float(opts.get("timeout", 0.0)),
+        )
+        return summary, True, None
 
     if action == "eval":
         opts = {"expr": payload} if isinstance(payload, str) else dict(payload)

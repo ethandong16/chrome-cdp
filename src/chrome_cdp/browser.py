@@ -136,6 +136,22 @@ def _shadow_query_js(selector: str, action_body: str) -> str:
     )
 
 
+def _shadow_query_all_js(selector: str, action_body: str) -> str:
+    parts = _shadow_selector_parts(selector)
+    return (
+        "((parts) => {"
+        "  let root = document;"
+        "  for (let i = 0; i < parts.length - 1; i++) {"
+        "    const host = root ? root.querySelector(parts[i]) : null;"
+        "    if (!host) return [];"
+        "    root = host.shadowRoot || null;"
+        "  }"
+        "  const els = root ? Array.from(root.querySelectorAll(parts[parts.length - 1])) : [];"
+        f"  {action_body}"
+        f"}})({json.dumps(parts)})"
+    )
+
+
 @dataclass
 class ActionResult:
     summary: str
@@ -2672,6 +2688,162 @@ class BrowserPage:
             diff=diff,
             stats=stats,
         )
+
+    def expect(
+        self,
+        *,
+        text: str | None = None,
+        selector: str | None = None,
+        count: int | None = None,
+        visible: bool | None = None,
+        gone: bool = False,
+        value: str | None = None,
+        url: str | None = None,
+        title: str | None = None,
+        js: str | None = None,
+        console_errors: bool | None = None,
+        net_failed: bool | None = None,
+        timeout: float = 0.0,
+    ) -> str:
+        """Assert one or more page conditions, optionally polling until ``timeout``."""
+        if count is not None and selector is None:
+            raise BrowserError("expect count requires selector")
+        if visible is not None and selector is None:
+            raise BrowserError("expect visible requires selector")
+        if value is not None and selector is None:
+            raise BrowserError("expect value requires selector")
+        if (
+            text is None
+            and selector is None
+            and url is None
+            and title is None
+            and js is None
+            and console_errors is None
+            and net_failed is None
+        ):
+            raise BrowserError("expect requires at least one condition")
+        try:
+            url_re = re.compile(url) if url is not None else None
+        except re.error as exc:
+            raise BrowserError(f"invalid expect url regex {url!r}: {exc}") from exc
+
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            failures: list[str] = []
+            if text is not None:
+                found = bool(
+                    self.eval_js(
+                        "((t) => {"
+                        "  function hasText(doc, d) {"
+                        "    if (!doc || d > 4) return false;"
+                        "    if (doc.body && (doc.body.innerText || '').includes(t)) return true;"
+                        "    for (const f of doc.querySelectorAll('iframe, frame')) {"
+                        "      try { if (hasText(f.contentDocument, d + 1)) return true; } "
+                        "catch (_) {}"
+                        "    }"
+                        "    return false;"
+                        "  }"
+                        f"  return hasText(document, 0); }})({json.dumps(text)})",
+                        await_promise=False,
+                    )
+                )
+                if found == gone:
+                    failures.append(f"text {text!r} was {'present' if gone else 'not found'}")
+            if selector is not None:
+                infos = self.eval_js(
+                    _shadow_query_all_js(
+                        selector,
+                        "return els.map((el) => {"
+                        "  const r = el.getBoundingClientRect();"
+                        "  const st = getComputedStyle(el);"
+                        "  const vis = r.width > 0 && r.height > 0 && st.display !== 'none' "
+                        "    && st.visibility !== 'hidden';"
+                        "  let val = '';"
+                        "  try {"
+                        "    val = el.value !== undefined ? String(el.value) : "
+                        "      (el.getAttribute('value') || el.textContent || '');"
+                        "  } catch (_) {}"
+                        "  return {visible: vis, value: val};"
+                        "});",
+                    ),
+                    await_promise=False,
+                )
+                items = (
+                    [item for item in infos if isinstance(item, dict)]
+                    if isinstance(infos, list)
+                    else []
+                )
+                total = len(items)
+                visible_count = sum(1 for item in items if item.get("visible"))
+                if gone:
+                    if total != 0:
+                        failures.append(f"selector {selector!r} still matched {total} element(s)")
+                elif count is not None:
+                    if total != count:
+                        failures.append(
+                            f"selector {selector!r} matched {total} element(s), expected {count}"
+                        )
+                elif total == 0:
+                    failures.append(f"selector {selector!r} matched no elements")
+                if not gone and visible is not None:
+                    if visible and visible_count == 0:
+                        failures.append(f"selector {selector!r} is not visible")
+                    if not visible and visible_count > 0 and total > 0:
+                        failures.append(f"selector {selector!r} is visible")
+                if value is not None and not gone:
+                    actual_values = [str(item.get("value", "")) for item in items]
+                    if value not in actual_values:
+                        failures.append(
+                            f"selector {selector!r} has value(s) {actual_values!r}, "
+                            f"expected {value!r}"
+                        )
+            if url_re is not None:
+                current_url, _ = self.page_info()
+                if not url_re.search(current_url):
+                    failures.append(f"url {current_url!r} does not match {url!r}")
+            if title is not None:
+                _, current_title = self.page_info()
+                if title not in current_title:
+                    failures.append(f"title {current_title!r} does not contain {title!r}")
+            if js is not None:
+                result = bool(self.eval_js(f"Boolean({js})", await_promise=True))
+                if not result:
+                    failures.append(f"js predicate {js!r} was false")
+            if console_errors is not None:
+                entries = self.console_logs(wait_ms=0)
+                errors = [entry for entry in entries if entry.get("level") == "error"]
+                if console_errors and not errors:
+                    failures.append("expected at least one console error")
+                elif not console_errors and errors:
+                    first = str(errors[0].get("text") or errors[0])
+                    failures.append(f"found {len(errors)} console error(s), first: {first[:200]}")
+            if net_failed is not None:
+                failed = self.net_logs(wait_ms=0, failed_only=True)
+                if net_failed and not failed:
+                    failures.append("expected at least one failed network request")
+                elif not net_failed and failed:
+                    urls = ", ".join(str(item.get("url") or "") for item in failed[:3])
+                    failures.append(f"found {len(failed)} failed network request(s): {urls}")
+            if not failures:
+                labels: list[str] = []
+                if text is not None:
+                    labels.append(f"text {text!r}")
+                if selector is not None:
+                    labels.append(f"selector {selector!r}")
+                if url is not None:
+                    labels.append(f"url /{url}/")
+                if title is not None:
+                    labels.append(f"title {title!r}")
+                if js is not None:
+                    labels.append(f"js {js!r}")
+                if console_errors is not None:
+                    labels.append(f"console_errors={console_errors}")
+                if net_failed is not None:
+                    labels.append(f"net_failed={net_failed}")
+                return f"expect ok: {'; '.join(labels)}"
+            if time.monotonic() >= deadline:
+                raise BrowserError("expect failed: " + "; ".join(failures))
+            time.sleep(0.12)
 
     def wait(
         self,

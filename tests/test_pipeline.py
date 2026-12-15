@@ -52,6 +52,12 @@ class _StubPage:
         self.seen.append(("scroll", direction, amount, kw))
         return browser.ActionResult(summary=f"scrolled {direction}")
 
+    def expect(self, **kw: Any) -> str:
+        self.seen.append(("expect", kw))
+        if kw.get("text") == "boom":
+            raise browser.BrowserError("expect failed: text 'boom' was not found")
+        return "expect ok: text"
+
     def text(self, selector: str | None = None, markdown: bool = False) -> str:
         self.seen.append(("text", selector, markdown))
         return "Hello World"
@@ -118,6 +124,45 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["ok"] is False
     assert "unknown step action" in continued["steps"][0]["error"]
     assert continued["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_expect_assertions() -> None:
+    page: Any = _StubPage()
+    ok = pipeline.run_pipeline(
+        page,
+        [
+            {"expect": {"text": "Ready"}},
+            {
+                "expect": {
+                    "selector": ".item",
+                    "count": 3,
+                    "visible": True,
+                    "value": "ok",
+                    "url": "/done",
+                    "console_errors": False,
+                    "net_failed": False,
+                    "timeout": 1,
+                }
+            },
+        ],
+    )
+    assert ok["ok"] is True
+    assert [step["action"] for step in ok["steps"]] == ["expect", "expect"]
+    call = page.seen[-1][1]
+    assert call["selector"] == ".item"
+    assert call["count"] == 3
+    assert call["visible"] is True
+    assert call["console_errors"] is False
+    assert call["net_failed"] is False
+    assert call["timeout"] == 1.0
+
+    failed = pipeline.run_pipeline(page, [{"expect": {"text": "boom"}}])
+    assert failed["ok"] is False
+    assert "expect failed" in failed["steps"][0]["error"]
+
+    bad_option = pipeline.run_pipeline(page, [{"expect": {"bogus": True}}])
+    assert bad_option["ok"] is False
+    assert "unknown option" in bad_option["steps"][0]["error"]
 
 
 def test_pipeline_runs_download_step() -> None:

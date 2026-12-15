@@ -415,6 +415,22 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 ),
             ]
         },
+        "expect": _step_object(
+            {
+                "text": {"type": "string"},
+                "selector": {"type": "string"},
+                "count": {"type": "integer"},
+                "visible": {"type": "boolean"},
+                "gone": {"type": "boolean"},
+                "value": {"type": "string"},
+                "url": {"type": "string"},
+                "title": {"type": "string"},
+                "js": {"type": "string"},
+                "console_errors": {"type": "boolean"},
+                "net_failed": {"type": "boolean"},
+                "timeout": {"type": "number"},
+            }
+        ),
         "eval": {
             "oneOf": [
                 {"type": "string", "description": "JavaScript expression"},
@@ -763,7 +779,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
             "Steps: open, snap, click, download, upload, hover, drag, fill, press, select, "
-            "scroll, wait, eval, text, shot. Attach save:'key' to collect outputs."
+            "scroll, wait, expect, eval, text, shot. Attach save:'key' to collect outputs."
         ),
         "inputSchema": {
             "type": "object",
@@ -879,6 +895,7 @@ _SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
         "select": {"type": "object"},
         "scroll": {"type": ["string", "object"]},
         "wait": {"type": ["number", "object"]},
+        "expect": {"type": "object"},
         "eval": {"type": ["string", "object"]},
         "text": {"type": ["boolean", "string", "object"]},
         "shot": {"type": ["string", "object"]},
