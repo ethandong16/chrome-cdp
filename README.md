@@ -13,7 +13,7 @@ It is pure Python: the WebSocket client, CDP client, and MCP server are all buil
 
 - **No runtime dependencies.** The RFC 6455 WebSocket client, CDP client, and stdio MCP server ship in the package and use only the standard library.
 - **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.5% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 3,623 characters. All three numbers come from scripts in `benchmarks/`.
-- **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes.
+- **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes. `login --isolated` keeps the default profile untouched and only promotes the cookies after the user confirms with `login --save`.
 - **Built for long-running agents.** Named instances, crash auto-restart with backoff, an RSS watchdog, and loopback-only defaults keep a browser available across many tool calls.
 
 ![chrome-cdp demo](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
@@ -50,6 +50,19 @@ h1 "Playground Title"
 ! vision: [c1] <canvas> 322x182 @(8,195) center=(169,286) "Game Canvas"
 ```
 
+### Saving an isolated login
+
+To sign in without modifying the default profile until the user approves:
+
+```bash
+chrome-cdp login https://example.com --isolated
+# After the login window closes, Chrome-CDP prints a reminder and stores the
+# cookies in a private pending file. After the user confirms:
+chrome-cdp login --save --yes
+```
+
+`login --save` merges cookies only into the global `default` instance's profile through CDP, never by copying Chrome profile directories. `--save` without `--yes` asks for an interactive `[y/N]` confirmation. Session-only cookies are stored in a private `0600` state file (`session-cookies.json`) and restored when the default instance starts.
+
 ### Other install methods
 
 From source:
@@ -79,7 +92,7 @@ A Playwright or Puppeteer script can still drive the same browser through `conne
 
 ### Known boundaries
 
-- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
+- `chrome-cdp` is not an anti-bot bypass tool. For sites behind strict bot checks or 2FA, sign in once with `chrome-cdp login` and reuse the profile, or use `chrome-cdp login --isolated` and confirm `chrome-cdp login --save` to promote only that login's cookies into the global `default` profile. Login captures session-only cookies (such as CAS SSO) in memory and restores them after the headless restart. If a site still drops the session because it binds auth to browser memory, window state, or headed fingerprints, resume with `chrome-cdp login --keep-headed` (or run `chrome-cdp start --headed`). For a browser you started yourself, use `chrome-cdp start --attach http://127.0.0.1:9222` instead of pointing `--profile` at your daily profile.
 - `start --attach` uses HTTP CDP discovery. It treats a digits-only argument (such as `--attach 9222`) as a port on the loopback bind (`http://127.0.0.1:<port>`), and a `ws://` address as shorthand for discovery at the same host and port. A hosted browser usually exposes only a browser-level `wss://` URL, often with a token in the path; pass that URL whole to a direct CDP client such as Playwright, because `--attach` does not speak TLS.
 - Chrome dismisses open JavaScript dialogs (`alert`, `confirm`, `prompt`) when a standalone CLI WebSocket connection closes. Handle expected dialogs inline with `click --on-dialog accept|dismiss`.
 - Closed shadow roots are not pierced. `snap`, `text`, and `>>>` selectors traverse open shadow roots only; components that attach a `closed` shadow root stay opaque to the accessibility tree.
@@ -119,7 +132,7 @@ Snapshots stitch both same-origin and out-of-process child iframe AX subtrees un
 ## Design goals
 
 - Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
-- Keep authenticated sessions in a persistent profile while running clean, disposable tasks inside temporary CDP `BrowserContext` instances (`run --isolated`, `open --isolated`, `tabs new --isolated`, `tabs prune --isolated`, and MCP `isolated: true`). Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Session-only cookies created during login are captured in memory and restored after the restart; `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
+- Keep authenticated sessions in a persistent profile while running clean, disposable tasks inside temporary CDP `BrowserContext` instances (`run --isolated`, `open --isolated`, `tabs new --isolated`, `tabs prune --isolated`, `login --isolated`, and MCP `isolated: true`). Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Use `login --isolated` when the default profile must stay untouched until the user confirms saving with `login --save`; session-only cookies created during login are captured in memory and restored after the restart, and explicitly saved ones live in a private state file. `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
 - Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 3,623 characters and the 11-tool native schema is 19,870 characters.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
 - Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files on POSIX (or `%LOCALAPPDATA%\chrome-cdp` user-profile ACLs on Windows), serialize state changes with blocking file locks (`flock` on POSIX, `msvcrt.locking` on Windows), bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.

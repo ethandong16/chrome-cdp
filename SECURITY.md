@@ -9,7 +9,7 @@ Defaults that limit exposure:
 - Binds to `127.0.0.1` (loopback only).
 - Keeps Chrome's sandbox enabled (never passes `--no-sandbox` by default).
 - Bypasses `HTTP_PROXY` and `ALL_PROXY` for local CDP HTTP probes via `urllib.request.ProxyHandler({})` so loopback traffic does not route through an external proxy.
-- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `active_target`, and snapshot `cache/*.json` files with mode `0600` on Linux and macOS. On Windows (experimental), state defaults to `%LOCALAPPDATA%\chrome-cdp` (inheriting user-profile NTFS ACLs) and exclusive state locking uses `msvcrt.locking`.
+- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `active_target`, `pending-login.json`, `session-cookies.json`, and snapshot `cache/*.json` files with mode `0600` on Linux and macOS. On Windows (experimental), state defaults to `%LOCALAPPDATA%\chrome-cdp` (inheriting user-profile NTFS ACLs) and exclusive state locking uses `msvcrt.locking`.
 - Verifies exact `--user-data-dir=` argument boundaries (and supervisor `--name` arguments) before signaling a PID.
 - Executes only fixed JSON step schemas in `run` pipelines (`open`, `snap`, `click`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, `shot`) and never evaluates local scripts with Python `exec` or `eval`.
 - Applies `run --mock` request interception and response mocking only through CDP `Fetch` on the driven browser page session (disabled in a `finally` block when `run` finishes). It never installs a system-wide proxy, modifies OS certificates, or intercepts traffic outside the driven page.
@@ -23,7 +23,8 @@ Defaults that limit exposure:
 - `cache/*.json` stores compressed accessibility tree snapshots (`<target>.json` and `<target>.baseline.json`) containing visible page text, URLs, and non-password input values for ref resolution and incremental diffing.
 - `chrome.log` and `supervisor.log` capture browser and supervisor stdout/stderr.
 - Screenshot files written by `shot PATH` go exactly to the path the caller supplies, which may be outside the state directory and may overwrite an existing file. Screenshots can contain authenticated page content. Choose the output path deliberately and treat the file as sensitive.
-- Session-only cookie snapshots used by `login`, `restart`, and supervisor restarts are held in process memory only and are never written to disk. `--attach` records an external endpoint in `state.json` but does not copy or read the external profile.
+- `pending-login.json` stores cookies from an isolated `login --isolated` session until the user confirms `login --save` or declines; `session-cookies.json` stores explicitly promoted session-only cookies for restoration at startup. Both use private state file permissions (`0600` on POSIX, user-profile ACLs on Windows), and prompts/notices show only cookie counts and domains, never cookie values.
+- Session-only cookie snapshots used by normal `login`, `restart`, and supervisor restarts are held in process memory only. `login --isolated` keeps the default profile untouched; `login --save` requires user confirmation (`[y/N]`, or `--yes` only after the user agrees), merges cookies through CDP rather than copying profile directories, and rolls back target cookies if a partial write fails. `--attach` records an external endpoint in `state.json` but does not copy or read the external profile.
 
 ### Operational recommendations
 

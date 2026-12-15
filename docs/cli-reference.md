@@ -17,7 +17,8 @@ chrome-cdp status [name] [--json]    # Detailed status for one instance
 chrome-cdp url [name] [--ws]         # Print HTTP or WebSocket CDP URL
 chrome-cdp logs [name] [-n 50] [-f]  # Streaming tail; -f follows rename and truncate rotations
 chrome-cdp doctor [name] [--json]    # Check Chrome, port, file modes, and MCP backends
-chrome-cdp login [url] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
+chrome-cdp login [url] [--isolated] [--no-resume] [--keep-headed]  # Open headed login, restore session cookies, then resume
+chrome-cdp login --save [--yes]      # Confirm and merge a pending isolated login into the default profile
 chrome-cdp start --attach http://127.0.0.1:9222       # Reuse a Chrome you started yourself
 chrome-cdp start --attach 9222                        # Digits-only means loopback: http://127.0.0.1:9222
 ```
@@ -27,6 +28,8 @@ chrome-cdp start --attach 9222                        # Digits-only means loopba
 `--attach` accepts `http://host:port`, `ws://host:port/...` (normalized to HTTP discovery), `host:port`, or a digits-only port on the loopback bind. Ports outside 1..65535 are rejected before any network probe.
 
 `start --console` runs the supervisor loop in the foreground and owns the Chrome process. It cannot be combined with `--attach`, because an attached browser is already running outside this process. `chrome-cdp start --console --attach URL` exits with status 1 and asks you to drop `--console`.
+
+`login --isolated` launches the headed login window in a fresh isolated CDP `BrowserContext` while leaving the persistent profile untouched. When the window closes, any cookies from that context are stored in a private `0600` `pending-login.json` file and the command prints a `! login-detected` reminder with the command to confirm. `login --save` prints the pending URL, cookie counts, and domains, asks `[y/N]`, and on approval merges the cookies into the global `default` instance's profile through CDP (use `--yes` after the user confirms; use `--name` when the isolated login came from a named instance). Session-only cookies are stored in a private `0600` `session-cookies.json` file in the default instance directory and restored on start. Only cookies are merged; localStorage and IndexedDB are left untouched. `login --save` cannot be combined with `--isolated` or a URL.
 
 ## Exit codes
 
@@ -175,6 +178,6 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 
-When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser. When a `--native` client negotiates MCP protocol `2025-06-18` or later (falling back to `2025-03-26`), `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net` return `outputSchema` and `structuredContent` alongside `content`; `--slim` omits them to keep its schema minimal.
+When the built-in `--native` or `--slim` server starts, it does not launch Chrome immediately. The first tool call that needs a browser starts the configured instance, and later calls reuse it. If the MCP launch flags request supervision (`--supervise`, `--auto-restart`, or `--max-memory`), `chrome-cdp mcp` routes them to a detached supervisor instead of starting a bare Chrome process; otherwise it starts Chrome directly. `--attach` is respected and never launches a new browser. When a `--native` client negotiates MCP protocol `2025-06-18` or later (falling back to `2025-03-26`), `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net` return `outputSchema` and `structuredContent` alongside `content`; `--slim` omits them to keep its schema minimal. `browser_open` and `browser_snap` append a non-secret `! login-detected` reminder when the instance has an unsaved isolated login waiting for user confirmation.
 
 Client configs for Claude Code, Cursor, OpenCode, and Codex, along with Playwright, Puppeteer, SSH forwarding, and OS service examples, are in [integration.md](integration.md).

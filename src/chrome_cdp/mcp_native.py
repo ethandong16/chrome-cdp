@@ -9,7 +9,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import __version__, browser, cdp, contexts, pipeline, server, snapshot, state, targets
+from . import (
+    __version__,
+    browser,
+    cdp,
+    contexts,
+    pipeline,
+    profile_auth,
+    server,
+    snapshot,
+    state,
+    targets,
+)
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
 LATEST_PROTOCOL_VERSION = "2025-06-18"
@@ -1314,7 +1325,13 @@ class NativeMCPServer:
                     if isolated:
                         page.discard_isolated()
                     raise
-            return _text_result(res.format_text())
+                pending_notice = profile_auth.pending_login_notice(
+                    getattr(page, "instance_dir", None)
+                )
+            text = res.format_text()
+            if pending_notice:
+                text = f"{text}\n{pending_notice}"
+            return _text_result(text)
 
         if name == "browser_snap":
             diff_mode = bool(args.get("diff", False))
@@ -1330,9 +1347,14 @@ class NativeMCPServer:
                     stats=bool(args.get("stats", False)),
                 )
                 auth = page.auth_state()
+                pending_notice = profile_auth.pending_login_notice(
+                    getattr(page, "instance_dir", None)
+                )
             notice = browser.format_auth_notice(auth)
             if notice:
                 text = f"{text}\n{notice}"
+            if pending_notice:
+                text = f"{text}\n{pending_notice}"
             return _text_result(
                 text,
                 structured={

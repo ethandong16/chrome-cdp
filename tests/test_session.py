@@ -35,6 +35,7 @@ _PERSISTENT_COOKIE = {
 class _CookieClient:
     def __init__(self, cookies: list[dict[str, Any]]) -> None:
         self.cookies = cookies
+        self.get_payloads: list[dict[str, Any]] = []
         self.set_payloads: list[dict[str, Any]] = []
 
     def send(
@@ -44,6 +45,7 @@ class _CookieClient:
         **_kw: Any,
     ) -> dict[str, Any]:
         if method == "Storage.getCookies":
+            self.get_payloads.append(params or {})
             return {"cookies": self.cookies}
         if method == "Storage.setCookies":
             self.set_payloads.append(params or {})
@@ -103,6 +105,36 @@ def test_set_cookies_drops_read_only_fields_and_session_expiry() -> None:
     assert "session" not in sent[0]
     assert "size" not in sent[0]
     assert "expires" not in sent[0]
+
+
+def test_get_and_set_cookies_scope_to_browser_context_id() -> None:
+    client = _CookieClient([_SESSION_COOKIE])
+    typed_client = cast(cdp.CDPClient, client)
+    assert session.get_cookies(typed_client, browser_context_id="CTX") == [_SESSION_COOKIE]
+    assert client.get_payloads[0]["browserContextId"] == "CTX"
+    assert (
+        session.set_cookies(
+            typed_client,
+            [_SESSION_COOKIE],
+            browser_context_id="CTX",
+        )
+        == 1
+    )
+    assert client.set_payloads[0]["browserContextId"] == "CTX"
+
+
+def test_capture_browser_cookies_can_target_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _CookieClient([_SESSION_COOKIE, _PERSISTENT_COOKIE])
+    monkeypatch.setattr(session, "connect_browser", lambda *_a, **_k: client)
+    cookies = session.capture_browser_cookies(
+        9222,
+        browser_context_id="CTX",
+        timeout=2.0,
+    )
+    assert cookies == [_SESSION_COOKIE, _PERSISTENT_COOKIE]
+    assert client.get_payloads[0]["browserContextId"] == "CTX"
 
 
 def test_capture_and_reinject_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:

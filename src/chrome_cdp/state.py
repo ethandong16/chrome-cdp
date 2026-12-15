@@ -128,6 +128,8 @@ def tighten_permissions(directory: Path) -> None:
         "supervisor.log.1",
         "lock",
         "active_target",
+        "pending-login.json",
+        "session-cookies.json",
     ):
         path = directory / name
         if not path.exists():

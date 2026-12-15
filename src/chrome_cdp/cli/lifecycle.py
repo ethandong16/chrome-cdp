@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, browser, cdp, server, session, state, targets
+from .. import __version__, browser, cdp, contexts, profile_auth, server, session, state, targets
 from . import common, supervisor
 
 
@@ -237,6 +237,79 @@ def _verify_login(record: state.State, target_url: str, keep_headed: bool) -> No
         )
 
 
+def _merge_login_to_default(cookies: list[dict[str, Any]]) -> profile_auth.MergeResult:
+    """Merge isolated login cookies into the global default instance profile."""
+    default_dir, _, _ = common.state_paths(state.DEFAULT_INSTANCE)
+    default_settings = common.RunSettings(
+        port=0,
+        bind=common.DEFAULT_BIND,
+        headless=True,
+        profile=None,
+        chrome=None,
+        extra=[],
+        name=state.DEFAULT_INSTANCE,
+    )
+    record, _, reused = common.ensure_detached(default_settings, warn_mismatch=False)
+    if reused and record.attached:
+        raise server.ServerError(
+            "default instance is attached to an external browser; "
+            "cannot merge into its managed profile"
+        )
+    try:
+        return profile_auth.merge_cookies(
+            record.port,
+            record.bind,
+            cookies,
+            session_store_dir=default_dir,
+        )
+    finally:
+        if not reused:
+            common.stop_instance(state.DEFAULT_INSTANCE)
+
+
+def _cmd_login_save(args: argparse.Namespace, settings: common.RunSettings) -> int:
+    directory, _, _ = common.state_paths(settings.name)
+    pending = profile_auth.load_pending_login(directory)
+    if pending is None:
+        print("error: no pending isolated login to save", file=sys.stderr)
+        return 1
+    summary = profile_auth.summarize_cookies(pending.cookies)
+    domains = ", ".join(summary.domains) or "unknown"
+    print(
+        f"pending login for {pending.url} (source instance {pending.source_instance!r}): "
+        f"{summary.total} cookie(s) ({summary.persistent} persistent, "
+        f"{summary.session_only} session-only; domains: {domains})"
+    )
+    if not getattr(args, "yes", False):
+        try:
+            answer = input("Save this login to the default profile? [y/N] ").strip().lower()
+        except EOFError:
+            print(
+                "error: confirmation required; ask the user and re-run "
+                f"`{profile_auth.save_command(pending.source_instance)} --yes`",
+                file=sys.stderr,
+            )
+            return 1
+        if answer not in ("y", "yes"):
+            profile_auth.clear_pending_login(directory)
+            print("not saved; pending login discarded")
+            return 0
+    try:
+        result = _merge_login_to_default(pending.cookies)
+    except (server.ServerError, profile_auth.ProfileAuthError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    profile_auth.clear_pending_login(directory)
+    print(
+        f"saved {summary.total} cookie(s) to the default profile "
+        f"({summary.persistent} persistent, {summary.session_only} session-only; "
+        f"{result.added} added, {result.overwritten} overwritten)"
+    )
+    if result.session_only:
+        print("session-only cookies are stored in a private state file and restored on start")
+    return 0
+
+
 def cmd_login(args: argparse.Namespace) -> int:
     """Temporarily launch Chrome headed for manual login/2FA, then resume headless."""
     try:
@@ -244,6 +317,19 @@ def cmd_login(args: argparse.Namespace) -> int:
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if getattr(args, "save", False):
+        if getattr(args, "isolated", False):
+            print("error: --save cannot be combined with --isolated", file=sys.stderr)
+            return 1
+        if getattr(args, "url", None):
+            print(
+                "error: login --save does not take a URL; "
+                "run `chrome-cdp login <url> --isolated` first",
+                file=sys.stderr,
+            )
+            return 1
+        return _cmd_login_save(args, settings)
 
     directory, state_path, log_path = common.state_paths(settings.name)
     previous = state.State.load(state_path)
@@ -258,8 +344,10 @@ def cmd_login(args: argparse.Namespace) -> int:
     if previous is not None:
         settings = common.merge_previous_state(previous, settings)
 
+    isolated_mode = bool(getattr(args, "isolated", False))
     raw_url = (getattr(args, "url", None) or "").strip()
     target_url = targets.normalize_url(raw_url) if raw_url else "about:blank"
+    initial_url = "about:blank" if isolated_mode else target_url
 
     should_resume = not getattr(args, "no_resume", False)
     keep_headed = bool(getattr(args, "keep_headed", False))
@@ -274,8 +362,12 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     if was_running:
         common.stop_instance(settings.name)
+    if isolated_mode:
+        profile_auth.clear_pending_login(directory)
 
     headed_record: state.State | None = None
+    isolated_context_id: str | None = None
+    isolated_notice: str | None = None
     interrupted = False
     baseline: list[dict[str, Any]] = []
     latest: list[dict[str, Any]] = []
@@ -298,24 +390,58 @@ def cmd_login(args: argparse.Namespace) -> int:
                 directory,
                 state_path,
                 log_path,
-                initial_url=target_url,
+                initial_url=initial_url,
             )
+        if isolated_mode:
+            try:
+                isolated_target = contexts.create_isolated_target(
+                    headed_record.port,
+                    target_url,
+                    bind=headed_record.bind,
+                )
+            except contexts.ContextError as exc:
+                raise server.ServerError(f"failed to create isolated login tab: {exc}") from exc
+            isolated_context_id = str(isolated_target.get("browserContextId") or "")
+            isolated_target_id = str(isolated_target.get("id") or "")
+            if not isolated_context_id:
+                raise server.ServerError("isolated login tab returned no browserContextId")
+            if isolated_target_id:
+                with contextlib.suppress(server.ServerError, cdp.CDPError, OSError):
+                    server.activate_target(
+                        headed_record.port,
+                        isolated_target_id,
+                        bind=headed_record.bind,
+                    )
         print(f"opened headed browser for {settings.name!r} at {headed_record.endpoint_url}")
         print(
             "Complete your login in the browser window, "
             "then close the window (or press Ctrl-C) to continue."
         )
-        if should_resume:
+        if isolated_mode:
+            print(
+                "Login runs in an isolated BrowserContext; the persistent profile is "
+                "untouched until you save it."
+            )
+        elif should_resume:
             print(
                 "Session-only cookies created during login are captured in memory "
                 "and restored after the restart."
             )
+        if isolated_mode or should_resume:
             try:
                 cookie_client = session.connect_browser(headed_record.port, headed_record.bind)
-                baseline = session.get_cookies(cookie_client)
-                latest = baseline
+                if isolated_mode:
+                    latest = session.get_cookies(
+                        cookie_client,
+                        browser_context_id=isolated_context_id,
+                    )
+                    baseline = []
+                else:
+                    baseline = session.get_cookies(cookie_client)
+                    latest = baseline
             except (session.SessionCookieError, cdp.CDPError) as exc:
-                print(f"warning: session cookie capture unavailable: {exc}", file=sys.stderr)
+                label = "isolated cookie capture" if isolated_mode else "session cookie capture"
+                print(f"warning: {label} unavailable: {exc}", file=sys.stderr)
                 cookie_client = None
         last_poll = time.monotonic()
         while not interrupted and server.alive(headed_record.pid):
@@ -323,21 +449,50 @@ def cmd_login(args: argparse.Namespace) -> int:
             if cookie_client is not None and now - last_poll >= 1.0:
                 last_poll = now
                 try:
-                    latest = session.get_cookies(cookie_client, timeout=2.0)
+                    if isolated_mode:
+                        latest = session.get_cookies(
+                            cookie_client,
+                            timeout=2.0,
+                            browser_context_id=isolated_context_id,
+                        )
+                    else:
+                        latest = session.get_cookies(cookie_client, timeout=2.0)
                 except cdp.CDPError as exc:
                     if os.environ.get("CHROME_CDP_DEBUG"):
                         print(f"[chrome-cdp debug] cookie poll stopped: {exc}", file=sys.stderr)
             time.sleep(0.25)
         if cookie_client is not None:
             try:
-                latest = session.get_cookies(cookie_client, timeout=2.0)
+                if isolated_mode:
+                    latest = session.get_cookies(
+                        cookie_client,
+                        timeout=2.0,
+                        browser_context_id=isolated_context_id,
+                    )
+                else:
+                    latest = session.get_cookies(cookie_client, timeout=2.0)
             except cdp.CDPError as exc:
                 if os.environ.get("CHROME_CDP_DEBUG"):
                     print(f"[chrome-cdp debug] final cookie read failed: {exc}", file=sys.stderr)
-        captured = session.session_cookies(latest)
-        new_cookies = session.new_session_cookies(baseline, latest)
-        if new_cookies:
-            print(f"detected {len(new_cookies)} new or changed session-only cookie(s) during login")
+        if isolated_mode:
+            isolated_cookies = list(latest)
+            if isolated_cookies:
+                pending = profile_auth.save_pending_login(
+                    directory,
+                    url=target_url,
+                    source_instance=settings.name,
+                    cookies=isolated_cookies,
+                )
+                isolated_notice = profile_auth.format_pending_login_notice(pending)
+                print(f"detected {len(isolated_cookies)} cookie(s) in the isolated login context")
+        else:
+            captured = session.session_cookies(latest)
+            new_cookies = session.new_session_cookies(baseline, latest)
+            if new_cookies:
+                print(
+                    f"detected {len(new_cookies)} new or changed session-only cookie(s) "
+                    "during login"
+                )
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
@@ -362,6 +517,11 @@ def cmd_login(args: argparse.Namespace) -> int:
 
     if not should_resume:
         print("login window closed; instance left stopped (run `chrome-cdp start` to resume)")
+        if isolated_mode:
+            if isolated_notice:
+                print(isolated_notice)
+            elif target_url != "about:blank":
+                print("no cookies found in the isolated login context; nothing to save")
         return 0
 
     resume_settings = common.RunSettings(**{**settings.__dict__, "headless": resume_headless})
@@ -378,10 +538,19 @@ def cmd_login(args: argparse.Namespace) -> int:
     except server.ServerError as exc:
         print(f"error: failed to resume the instance: {exc}", file=sys.stderr)
         common.tail_to_stream(log_path)
+        if isolated_mode and isolated_notice:
+            print(isolated_notice)
         return 1
 
     mode = "headless" if resume_headless else "headed"
     print(f"resumed {mode} {resumed.endpoint_url} ({info.get('Browser', 'Chrome')})")
+
+    if isolated_mode:
+        if isolated_notice:
+            print(isolated_notice)
+        elif target_url != "about:blank":
+            print("no cookies found in the isolated login context; nothing to save")
+        return 0
 
     if captured:
         try:
@@ -710,7 +879,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     state_files: dict[str, Any] = {}
     files_ok = True
-    for file_name in ("state.json", "lock", "chrome.log", "supervisor.log", "active_target"):
+    for file_name in (
+        "state.json",
+        "lock",
+        "chrome.log",
+        "supervisor.log",
+        "active_target",
+        "pending-login.json",
+        "session-cookies.json",
+    ):
         file_path = directory / file_name
         if not file_path.exists():
             state_files[file_name] = {

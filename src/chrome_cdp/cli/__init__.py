@@ -128,6 +128,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="resume in a headed window (for sites that reject headless sessions)",
     )
+    login_p.add_argument(
+        "--isolated",
+        action="store_true",
+        help="log in inside an isolated BrowserContext and leave the profile untouched",
+    )
+    login_p.add_argument(
+        "--save",
+        action="store_true",
+        help="merge a pending isolated login into the default profile after confirmation",
+    )
+    login_p.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm `login --save` non-interactively (use only after the user agrees)",
+    )
     login_p.set_defaults(func=lifecycle.cmd_login)
 
     restart_p = sub.add_parser("restart", help="stop and re-launch preserving prior flags")

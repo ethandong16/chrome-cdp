@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .. import browser, cdp, mock, pipeline, server, targets
+from .. import browser, cdp, mock, pipeline, profile_auth, server, targets
 from . import common
 
 
@@ -104,6 +104,9 @@ def cmd_open(args: argparse.Namespace) -> int:
                 if isolated:
                     page.discard_isolated()
                 raise
+            pending_notice = profile_auth.pending_login_notice(getattr(page, "instance_dir", None))
+        if pending_notice:
+            res.notices.append(pending_notice)
         _print_action(res, as_json=bool(args.json))
         return 0
 
@@ -130,6 +133,7 @@ def cmd_snap(args: argparse.Namespace) -> int:
                 find=args.find,
             )
             auth = page.auth_state()
+            pending_notice = profile_auth.pending_login_notice(getattr(page, "instance_dir", None))
         notice = browser.format_auth_notice(auth)
         if args.json:
             payload = snap_obj.to_dict()
@@ -139,6 +143,8 @@ def cmd_snap(args: argparse.Namespace) -> int:
         else:
             if notice:
                 text = f"{text}\n{notice}"
+            if pending_notice:
+                text = f"{text}\n{pending_notice}"
             print(text)
         return 0
 

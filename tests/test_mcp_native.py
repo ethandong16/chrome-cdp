@@ -11,13 +11,24 @@ from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import browser, cli, contexts, mcp_native, server, snapshot, state, targets
+from chrome_cdp import (
+    browser,
+    cli,
+    contexts,
+    mcp_native,
+    profile_auth,
+    server,
+    snapshot,
+    state,
+    targets,
+)
 from chrome_cdp.cli import mcp_cmd
 
 
 class _FakePage:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
+        self.instance_dir: Path | None = None
 
     def __enter__(self) -> _FakePage:
         return self
@@ -732,6 +743,19 @@ def test_structured_content_matches_output_schema_for_all_tools(
     assert snap_diff["structuredContent"]["diff"] is True
     assert snap_diff["structuredContent"]["auth_required"] is True
     assert "! auth-required" in snap_diff["content"][0]["text"]
+
+    fake.instance_dir = tmp_path
+    profile_auth.save_pending_login(
+        tmp_path,
+        url="https://app.example.test",
+        source_instance="default",
+        cookies=[{"name": "SID", "value": "hidden", "domain": "app.example.test"}],
+    )
+    pending_snap = call_tool(5, "browser_snap", {})
+    pending_text = pending_snap["content"][0]["text"]
+    assert "! login-detected" in pending_text
+    assert "login --save --yes" in pending_text
+    assert "hidden" not in pending_text
 
     pages = [
         {"id": "AAA11111", "type": "page", "url": "https://example.com", "title": "Example"},

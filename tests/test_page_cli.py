@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import browser, cli, pipeline, snapshot
+from chrome_cdp import browser, cli, pipeline, profile_auth, snapshot
 from chrome_cdp.cli import page
 
 
@@ -27,6 +27,7 @@ class _FakePage:
         self.wait_result = browser.ActionResult(summary="wait condition satisfied")
         self.console_result: list[dict[str, Any]] = []
         self.net_result: list[dict[str, Any]] = []
+        self.instance_dir: Path | None = None
 
     def __enter__(self) -> _FakePage:
         return self
@@ -166,6 +167,32 @@ def test_cmd_snap_find_passes_pattern_and_prints_filtered_text(
     assert "--find cannot be combined with --json" in capsys.readouterr().err
     assert page.cmd_snap(_parse(["snap", "--find", "save", "--diff"])) == 1
     assert "--find cannot be combined with --diff" in capsys.readouterr().err
+
+
+def test_cmd_snap_appends_pending_login_notice(
+    fake_page: _FakePage,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_page.instance_dir = tmp_path
+    profile_auth.save_pending_login(
+        tmp_path,
+        url="https://app.example.test",
+        source_instance="work",
+        cookies=[
+            {
+                "name": "SID",
+                "value": "secret",
+                "domain": "app.example.test",
+                "path": "/",
+            }
+        ],
+    )
+    assert page.cmd_snap(_parse(["snap"])) == 0
+    out = capsys.readouterr().out
+    assert "! login-detected" in out
+    assert "chrome-cdp login --save --name work --yes" in out
+    assert "secret" not in out
 
 
 def test_cmd_snap_json_with_auth(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:

@@ -17,6 +17,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - `wait --network-idle` (tracking both live CDP `Network` events and `page_hooks.js` in-flight `fetch`/`XHR` counters across CLI invocations) and `scroll into-view --text TEXT` (`js/scroll_text.js`, supporting open Shadow DOM and same-origin iframes), across CLI, `run`, and MCP.
 - `open --selector` and `open --max-depth` snapshot scoping across CLI, `run`, and MCP `browser_open`.
 - `snap --find REGEX` searches the compressed AX snapshot with a case-insensitive regex and prints only matching lines plus two context lines per match, while still updating cached refs and the full diff baseline.
+- Isolated login promotion via `login --isolated` and `login --save`: isolated logins leave the persistent profile untouched, store a private pending snapshot, and append a non-secret `! login-detected` reminder to CLI/MCP snapshot output; after user confirmation (`[y/N]` or `--yes`) cookies are merged through CDP into the global `default` profile with rollback on partial failure. Saved session-only cookies persist in a private `0600` state file and are restored on start.
 
 ### Fixed
 - Snapshot description diffs now render `old.description` under `(was: desc:...)`, and StaticText deduplication no longer drops short tokens such as `"No"` or `"on"` when they match inside longer words of an ancestor name.
@@ -36,6 +37,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ### Changed
 - Split `browser.py` authentication (`auth.py`), diagnostics (`diagnostics.py`), input dispatch (`input_events.py`), and bundled JS helpers (`js/page_hooks.js`, `js/hit_test.js`) into focused modules while keeping backwards-compatible module re-exports.
 - README comparison table now reflects `chrome-devtools-mcp`'s opt-in network mocks and Chrome 144+ `--autoConnect` takeover, and Playwright MCP's `browser_find` search without diffs.
+- Docs and security notes now describe the private `pending-login.json` and `session-cookies.json` state files used by explicit isolated login promotion.
 
 ## [0.7.0] - 2026-12-13
 

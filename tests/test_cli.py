@@ -11,7 +11,18 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import browser, cli, contexts, mcp_native, server, session, snapshot, state, targets
+from chrome_cdp import (
+    browser,
+    cli,
+    contexts,
+    mcp_native,
+    profile_auth,
+    server,
+    session,
+    snapshot,
+    state,
+    targets,
+)
 from chrome_cdp.cli import common, lifecycle, mcp_cmd, supervisor
 
 
@@ -544,6 +555,215 @@ def test_login_restores_session_only_cookies(
     assert "restored 1 session-only cookie(s)" in out
     assert [item["name"] for item in restored] == ["JSESSIONID"]
     assert verified == [("https://sso.test/app", False)]
+
+
+def test_login_isolated_saves_pending_and_reminds_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(server, "activate_target", lambda *_a, **_k: True)
+
+    launches: list[tuple[bool, str]] = []
+
+    def fake_launch(
+        settings: cli.RunSettings,
+        directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        launches.append((settings.headless, kwargs.get("initial_url", "about:blank")))
+        pid = 3003 if settings.headless else 2002
+        st = _make_state(directory, pid=pid, port=settings.port, headless=settings.headless)
+        st.save(state_path)
+        return st, {"Browser": "Chrome/131", "webSocketDebuggerUrl": st.endpoint}
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+
+    isolated_calls: list[tuple[int, str, str]] = []
+
+    def fake_isolated(port: int, url: str, bind: str = "127.0.0.1", **_k: Any) -> dict[str, Any]:
+        isolated_calls.append((port, url, bind))
+        return {"id": "T1", "browserContextId": "CTX", "url": url}
+
+    monkeypatch.setattr(contexts, "create_isolated_target", fake_isolated)
+    cookie = {
+        "name": "JSESSIONID",
+        "value": "abc123",
+        "domain": "sso.test",
+        "path": "/",
+        "secure": True,
+        "httpOnly": True,
+        "session": True,
+        "expires": -1,
+    }
+    seen_contexts: list[str | None] = []
+
+    class _ContextCookieClient:
+        def send(
+            self,
+            method: str,
+            params: dict[str, Any] | None = None,
+            **_kw: Any,
+        ) -> dict[str, Any]:
+            assert method == "Storage.getCookies"
+            seen_contexts.append(str((params or {}).get("browserContextId") or ""))
+            return {"cookies": [cookie]}
+
+        def close(self) -> None:
+            return None
+
+        def __enter__(self) -> _ContextCookieClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(session, "connect_browser", lambda *_a, **_k: _ContextCookieClient())
+
+    assert cli.main(["login", "https://sso.test/app", "--isolated"]) == 0
+    assert launches == [(False, "about:blank"), (True, "about:blank")]
+    assert isolated_calls == [(9222, "https://sso.test/app", "127.0.0.1")]
+    assert seen_contexts and all(item == "CTX" for item in seen_contexts)
+    out = capsys.readouterr().out
+    assert "isolated BrowserContext" in out
+    assert "detected 1 cookie(s) in the isolated login context" in out
+    assert "! login-detected" in out
+    assert "chrome-cdp login --save --yes" in out
+    pending = profile_auth.load_pending_login(home)
+    assert pending is not None
+    assert pending.url == "https://sso.test/app"
+    assert [item["name"] for item in pending.cookies] == ["JSESSIONID"]
+
+
+def test_login_save_confirmation_and_merge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    cookie = {
+        "name": "JSESSIONID",
+        "value": "abc123",
+        "domain": "sso.test",
+        "path": "/",
+        "secure": True,
+        "httpOnly": True,
+        "session": True,
+        "expires": -1,
+    }
+    persistent = {
+        "name": "theme",
+        "value": "dark",
+        "domain": "app.test",
+        "path": "/",
+        "secure": True,
+        "httpOnly": False,
+        "session": False,
+        "expires": 4102444800.0,
+    }
+    profile_auth.save_pending_login(
+        home,
+        url="https://app.test",
+        source_instance="default",
+        cookies=[cookie, persistent],
+    )
+
+    def eof(*_args: Any, **_kwargs: Any) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", eof)
+    assert cli.main(["login", "--save"]) == 1
+    assert "confirmation required" in capsys.readouterr().err
+    assert profile_auth.load_pending_login(home) is not None
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert cli.main(["login", "--save"]) == 0
+    out = capsys.readouterr().out
+    assert "pending login for https://app.test" in out
+    assert "not saved; pending login discarded" in out
+    assert profile_auth.load_pending_login(home) is None
+
+    profile_auth.save_pending_login(
+        home,
+        url="https://app.test",
+        source_instance="default",
+        cookies=[cookie, persistent],
+    )
+    merged: list[list[dict[str, Any]]] = []
+
+    def fake_merge(cookies: list[dict[str, Any]]) -> profile_auth.MergeResult:
+        merged.append(cookies)
+        return profile_auth.MergeResult(
+            added=1,
+            overwritten=1,
+            persistent=1,
+            session_only=1,
+        )
+
+    monkeypatch.setattr(lifecycle, "_merge_login_to_default", fake_merge)
+    assert cli.main(["login", "--save", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "saved 2 cookie(s) to the default profile" in out
+    assert "1 added, 1 overwritten" in out
+    assert "private state file" in out
+    assert [item["name"] for item in merged[0]] == ["JSESSIONID", "theme"]
+    assert profile_auth.load_pending_login(home) is None
+
+    assert cli.main(["login", "--save", "--isolated"]) == 1
+    assert "--save cannot be combined with --isolated" in capsys.readouterr().err
+
+
+def test_merge_login_to_default_targets_global_default_instance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    record = _make_state(home, pid=2002, port=9222)
+    ensured: list[cli.RunSettings] = []
+    stopped: list[str] = []
+    merged: list[tuple[int, str, list[dict[str, Any]], Path]] = []
+
+    def fake_ensure(
+        settings: cli.RunSettings,
+        **kwargs: Any,
+    ) -> tuple[state.State, dict[str, str], bool]:
+        ensured.append(settings)
+        return record, {"Browser": "Chrome/131"}, False
+
+    def fake_merge_cookies(
+        port: int,
+        bind: str,
+        cookies: list[dict[str, Any]],
+        *,
+        session_store_dir: Path,
+        **_kwargs: Any,
+    ) -> profile_auth.MergeResult:
+        merged.append((port, bind, cookies, session_store_dir))
+        return profile_auth.MergeResult(added=1, overwritten=0, persistent=1, session_only=0)
+
+    def fake_stop(name: str) -> None:
+        stopped.append(name)
+
+    monkeypatch.setattr(common, "ensure_detached", fake_ensure)
+    monkeypatch.setattr(common, "stop_instance", fake_stop)
+    monkeypatch.setattr(profile_auth, "merge_cookies", fake_merge_cookies)
+
+    cookie = {"name": "SID", "value": "x", "domain": "app.test", "path": "/"}
+    result = lifecycle._merge_login_to_default([cookie])
+    assert result.added == 1
+    assert ensured[0].name == state.DEFAULT_INSTANCE
+    assert ensured[0].port == 0
+    assert ensured[0].headless is True
+    assert merged == [(9222, "127.0.0.1", [cookie], home)]
+    assert stopped == [state.DEFAULT_INSTANCE]
 
 
 def test_attach_url_normalization() -> None:

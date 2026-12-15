@@ -59,9 +59,23 @@ def connect_browser(
     return cdp.CDPClient.connect(browser_ws_url(port, bind, timeout=timeout), timeout=timeout)
 
 
-def get_cookies(client: cdp.CDPClient, *, timeout: float = 10.0) -> list[dict[str, Any]]:
-    """Return every cookie visible to the browser."""
-    raw = client.send("Storage.getCookies", timeout=timeout)
+def _context_params(browser_context_id: str | None) -> dict[str, Any]:
+    return {"browserContextId": browser_context_id} if browser_context_id else {}
+
+
+def get_cookies(
+    client: cdp.CDPClient,
+    *,
+    timeout: float = 10.0,
+    browser_context_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return cookies visible to the browser or a specific ``BrowserContext``."""
+    params = _context_params(browser_context_id)
+    raw = (
+        client.send("Storage.getCookies", params, timeout=timeout)
+        if params
+        else client.send("Storage.getCookies", timeout=timeout)
+    )
     cookies = raw.get("cookies")
     if not isinstance(cookies, list):
         return []
@@ -104,7 +118,8 @@ def new_session_cookies(
     return changed
 
 
-def _cookie_params(cookie: dict[str, Any]) -> dict[str, Any]:
+def cookie_params(cookie: dict[str, Any]) -> dict[str, Any]:
+    """Return writable CookieParam fields for ``Storage.setCookies``."""
     params = {key: cookie[key] for key in _COOKIE_PARAM_KEYS if key in cookie}
     expires = params.get("expires")
     if isinstance(expires, (int, float)) and expires <= 0:
@@ -112,26 +127,55 @@ def _cookie_params(cookie: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
-def set_cookies(client: cdp.CDPClient, cookies: list[dict[str, Any]]) -> int:
+def set_cookies(
+    client: cdp.CDPClient,
+    cookies: list[dict[str, Any]],
+    *,
+    browser_context_id: str | None = None,
+) -> int:
     """Restore ``cookies`` in the connected browser; returns the restored count."""
     params_list = [
-        _cookie_params(cookie) for cookie in cookies if cookie.get("name") and cookie.get("domain")
+        cookie_params(cookie) for cookie in cookies if cookie.get("name") and cookie.get("domain")
     ]
     if not params_list:
         return 0
+    ctx = _context_params(browser_context_id)
+
+    def _payload(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"cookies": items, **ctx}
+
     try:
-        client.send("Storage.setCookies", {"cookies": params_list}, timeout=10.0)
+        client.send("Storage.setCookies", _payload(params_list), timeout=10.0)
         return len(params_list)
     except cdp.CDPError:
         # A single malformed cookie rejects the whole batch, so retry one by one.
         restored = 0
         for params in params_list:
             try:
-                client.send("Storage.setCookies", {"cookies": [params]}, timeout=10.0)
+                client.send("Storage.setCookies", _payload([params]), timeout=10.0)
             except cdp.CDPError:
                 continue
             restored += 1
         return restored
+
+
+def capture_browser_cookies(
+    port: int,
+    bind: str = "127.0.0.1",
+    *,
+    browser_context_id: str | None = None,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Connect, read, and return all cookies from a browser or a specific context."""
+    try:
+        with connect_browser(port, bind, timeout=min(timeout, 5.0)) as client:
+            return get_cookies(
+                client,
+                timeout=timeout,
+                browser_context_id=browser_context_id,
+            )
+    except (cdp.CDPError, SessionCookieError, OSError, TimeoutError) as exc:
+        raise SessionCookieError(f"cannot read cookies: {exc}") from exc
 
 
 def capture_session_cookies(

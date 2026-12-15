@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from .. import server, state
+from .. import profile_auth, server, session, state
 
 DEFAULT_PORT = 9222
 DEFAULT_BIND = "127.0.0.1"
@@ -547,6 +547,17 @@ def launch_and_record(
         max_memory_mb=settings.max_memory_mb,
     )
     record.save(state_path)
+    try:
+        restored = profile_auth.reinject_saved_session_cookies(
+            directory,
+            record.port,
+            record.bind,
+        )
+    except session.SessionCookieError as exc:
+        print(f"warning: could not restore saved session-only cookies: {exc}", file=sys.stderr)
+    else:
+        if restored:
+            print(f"restored {restored} saved session-only cookie(s)")
     return record, info
 
 

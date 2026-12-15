@@ -96,6 +96,8 @@ const puppeteer = require("puppeteer-core");
 
 ## MCP clients
 
+The native and slim servers include a non-secret `! login-detected` reminder in `browser_open` and `browser_snap` output when an isolated login is pending user confirmation; promote it from the CLI with `chrome-cdp login --save` after the user agrees.
+
 `chrome-cdp mcp` serves stdio JSON-RPC in three modes:
 
 - `--native`: built-in pure-Python server (11 tools, no Node.js required)
@@ -274,7 +276,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
-- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
+- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `pending-login.json`, and `session-cookies.json`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
 - If a port is in use, check `chrome-cdp ls` or inspect listeners with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 - If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.
 - Set `CHROME_CDP_DEBUG=1` to print non-fatal CDP fallback diagnostics to stderr.
