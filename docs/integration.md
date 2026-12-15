@@ -2,24 +2,14 @@
 
 ## Prerequisites
 
-Start the default instance (listens on `http://127.0.0.1:9222`):
+Playwright and Puppeteer need a running browser. Start the default instance on `http://127.0.0.1:9222` and check its status.
 
 ```bash
 chrome-cdp start
 chrome-cdp status
 ```
 
-`chrome-cdp open`, `chrome-cdp run`, `chrome-cdp tabs new`, and `chrome-cdp mcp` start Chrome automatically if it is not running. `chrome-cdp mcp` is lazy: its native and slim servers launch Chrome on the first tool call that needs a browser, not when the stdio server process starts. External clients such as Playwright and Puppeteer expect the browser to be listening already.
-
-`status` and `url` are suitable for readiness checks. Both return status 1 when the instance is stopped, stale, or unreachable (`url` also prints `not running` to stderr). `doctor` returns 1 when any check fails. In shell scripts:
-
-```bash
-until chrome-cdp status >/dev/null 2>&1; do sleep 0.2; done
-```
-
-`start --console` runs the supervisor in the foreground and cannot be combined with `--attach`, because the external browser owns its own process. That combination exits with status 1. Run `chrome-cdp start --attach URL` without `--console` instead.
-
-When using `--port 0` for an OS-assigned port, read the allocated endpoint dynamically:
+With `--port 0`, use `url` to read the port Chrome picked. Add `--ws` for the browser WebSocket URL.
 
 ```bash
 chrome-cdp start work --port 0
@@ -30,16 +20,14 @@ chrome-cdp status work --json
 
 ## When no browser is listening
 
-- `open`, `run`, `tabs new`, and MCP tool calls start Chrome automatically when the configured instance is not running. The built-in MCP servers are lazy: they start Chrome on the first tool call that needs a browser, not when the stdio server starts.
-- `view`, `handoff`, and page commands such as `snap`, `click`, `fill`, and `text` require an already running instance. They exit 1 with a message to run `chrome-cdp start` or `chrome-cdp open URL` first.
-- `status` and `url` exit 1 when the instance is stopped, stale, or unreachable (`url` prints `not running` to stderr). `ls` shows all known instances and their states.
-- `--attach` never launches Chrome; it fails when the external endpoint is unreachable and never signals that browser.
-- `chrome-cdp doctor` checks Chrome discovery, port availability, state permissions, and MCP tooling. `chrome-cdp guide` prints the full agent workflow without needing a browser.
-- If a supervised instance is restarting, wait for the supervisor and retry; `logs -n 100` shows Chrome output.
+`chrome-cdp status` and `chrome-cdp url` exit 1 when the instance is stopped, stale, or unreachable. Use `chrome-cdp ls` to check the instance name and `chrome-cdp status --json` to distinguish these states.
 
-```bash
-chrome-cdp status >/dev/null 2>&1 || chrome-cdp open https://example.com --snap
-```
+- For a managed instance, run `chrome-cdp start` or `chrome-cdp open URL` before retrying `snap`, `click`, `fill`, `text`, `view`, or `handoff`. `open`, `run`, and `tabs new` start Chrome automatically.
+- For a named instance, use the same name throughout, e.g. `chrome-cdp start work --port 0` followed by `chrome-cdp snap --name work`.
+- With `--attach`, start the external browser or restore the SSH tunnel. Check the endpoint with `chrome-cdp doctor --attach URL`, then retry `chrome-cdp start --attach URL`.
+- If the supervisor is restarting Chrome, wait for `status` to return 0 and retry. `chrome-cdp logs -n 100` shows recent Chrome output.
+
+The built-in [MCP servers](#mcp-clients) start Chrome on the first tool call that needs it. `chrome-cdp guide` works without a running browser.
 
 ## Playwright (Python, sync)
 
@@ -91,7 +79,7 @@ const { chromium } = require("playwright");
 })();
 ```
 
-Note that `browser.close()` on a `connectOverCDP` client disconnects Playwright without terminating the supervised Chrome process.
+`browser.close()` on a `connectOverCDP` client disconnects Playwright without terminating the supervised Chrome process.
 
 ## Puppeteer
 
@@ -109,19 +97,23 @@ const puppeteer = require("puppeteer-core");
 
 ## MCP clients
 
-The native and slim servers include a non-secret `! login-detected` reminder in `browser_open` and `browser_snap` output when an isolated login is pending user confirmation; promote it from the CLI with `chrome-cdp login --save` after the user agrees.
+`chrome-cdp mcp` serves JSON-RPC over stdio in three modes.
 
-`chrome-cdp mcp` serves stdio JSON-RPC in three modes:
-
-- `--native`: built-in pure-Python server (12 tools, no Node.js required)
-- `--slim`: built-in pure-Python server (4 tools, smallest schema size)
-- `--devtools`: upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`
+- `--native` runs the built-in Python server with 12 tools.
+- `--slim` exposes only `browser_open`, `browser_snap`, `browser_act`, and `browser_run`.
+- `--devtools` starts or reuses Chrome before launching `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`.
 
 If none of those three flags is passed, `chrome-cdp mcp` uses `--devtools` when `CHROME_CDP_MCP_BIN` or `npx` is present and falls back to `--native` otherwise.
 
-The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser. In `--native` mode, clients negotiating MCP `2025-06-18` or later receive `outputSchema` and `structuredContent` alongside `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`; `--slim` omits `outputSchema` and `structuredContent` to stay compact. Both built-in modes expose the workflow guide as resource `chrome-cdp://guide/core` and prompt `chrome_cdp_workflow`, plus a short `initialize.instructions` hint. Native mode also adds `browser_handoff`: it writes the message, starts a temporary loopback viewer (opening it in the default browser when possible), and blocks until a person presses Done or the timeout expires. Slim mode keeps its four tools; use CLI `chrome-cdp handoff` for human help.
+Both built-in modes reuse the configured instance. Pass `--port`, `--bind`, or `--profile` to control startup. `--supervise`, `--auto-restart`, and `--max-memory` enable a detached supervisor. `--attach` requires an existing browser.
 
-Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) if your client GUI does not inherit your shell `PATH`.
+The resource `chrome-cdp://guide/core` and prompt `chrome_cdp_workflow` return the same text as `chrome-cdp guide`. See the [MCP reference](cli-reference.md#mcp-server) for tool parameters and structured output.
+
+For a task that needs a person, call `browser_handoff` in native mode with a `message`. You can specify a tab with `target` and a `timeout` in seconds (default 300). The server prints the temporary viewer URL to stderr and tries to open it in the default browser. Set the client's tool timeout long enough for the handoff. With `--slim`, run `chrome-cdp handoff` against the same instance.
+
+If `browser_open` or `browser_snap` reports `! login-detected`, an isolated login is pending. Run `chrome-cdp login --save` to review it. Include `--name NAME` if the login came from a named instance.
+
+If your client does not inherit your shell `PATH`, use the absolute path to `chrome-cdp`. To run through `uvx` without a persistent install, set `command` to `uvx` and `args` to `["chrome-cdp", "mcp", "--native"]` in clients with separate `command` and `args` fields.
 
 ### Claude Code / Claude Desktop / Cursor
 
@@ -170,11 +162,11 @@ command = "chrome-cdp"
 args = ["mcp", "--native"]
 ```
 
-To bind an MCP client to a dedicated named instance, append `"--name", "work"` to `args`. When using `--devtools`, you can also forward flags to `chrome-devtools-mcp` after `--` (for example `["mcp", "--devtools", "--", "--isolated"]`).
+To bind an MCP client to a dedicated named instance, append `"--name", "work", "--port", "0"` to `args`. When using `--devtools`, you can forward flags to `chrome-devtools-mcp` after `--`.
 
 ## Multiple instances
 
-Use named instances so each profile, port, log, cache, and lock stays isolated under `~/.local/state/chrome-cdp/instances/<name>/`:
+Each named instance has its own profile, logs, cache, and lock under the [state directory](state-files.md). Use `--port 0` to avoid port conflicts.
 
 ```bash
 chrome-cdp start work --port 0 --auto-restart
@@ -189,7 +181,7 @@ Export `CHROME_CDP_NAME=work` to target a named instance without repeating `--na
 
 ## Attach to an existing Chrome
 
-If you already run Chrome yourself, expose its CDP port and attach without copying or reading its profile:
+Start Chrome with a dedicated profile and a loopback CDP port. Leave it running and use a second terminal for the `chrome-cdp` commands. The port and instance name must be free before you start.
 
 ```bash
 google-chrome --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
@@ -199,11 +191,11 @@ chrome-cdp open https://example.com --snap
 chrome-cdp stop   # clears state only; the external Chrome keeps running
 ```
 
-`--attach` cannot be combined with `--supervise`, `--auto-restart`, or `--max-memory`, and `login` cannot open a window on an attached browser. Use a dedicated profile rather than your daily browser profile.
+`--attach` cannot be combined with `--console`, `--supervise`, `--auto-restart`, or `--max-memory`. Use a dedicated profile and sign in through the external browser. `login` cannot open a window on an attached browser.
 
 `--attach` discovers the browser and its tabs over HTTP. A digits-only argument such as `--attach 9222` is shorthand for `http://127.0.0.1:9222` (ports outside 1..65535 are rejected). A plain `ws://` argument is normalized to an HTTP base URL at the same host and port, using port 80 when the port is omitted, and dropping the path, query, and fragment. A page-level URL such as `ws://127.0.0.1:9222/devtools/page/<id>` therefore becomes browser-level discovery, so select the tab with `chrome-cdp tabs focus <id>` or per command with `--target` instead of encoding it in the URL.
 
-`--attach` does not speak TLS. A hosted browser usually exposes only a browser-level `wss://` URL, which belongs to a client that supports TLS, such as Playwright's `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python). Pass that URL whole, keep any path and query intact, and treat it as a credential. To drive a TLS endpoint through `chrome-cdp`, terminate TLS locally, for example by forwarding a plain-HTTP port over SSH as shown below.
+`--attach` does not support TLS. If a hosted browser provides a `wss://` URL, pass the full URL, including its path and query, to a TLS client such as Playwright's `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python). Treat the URL as a credential.
 
 ## Remote Chrome over SSH
 
@@ -217,7 +209,7 @@ chrome-cdp start --port 9222
 ssh -N -T -o ExitOnForwardFailure=yes -L 9222:127.0.0.1:9222 user@remote-host
 ```
 
-Attach to the forwarded port from your local machine. Playwright and Puppeteer reach the same address.
+Leave the tunnel open and attach to the forwarded port from a second local terminal. Playwright and Puppeteer reach the same address.
 
 ```bash
 chrome-cdp start --attach http://127.0.0.1:9222
@@ -289,9 +281,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
-- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `pending-login.json`, `session-cookies.json`, and `handoff.json`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
-- If a command reports that no browser is listening, run `chrome-cdp start` or `chrome-cdp open URL` first; `view`, `handoff`, and page actions require a running instance while `open`, `run`, `tabs new`, and MCP tool calls start Chrome lazily. `--attach` never launches a browser.
-- `view` and `handoff` bind only to `127.0.0.1` and print a URL containing a random token. Keep that URL local; do not expose it on a network. For remote viewing, use an SSH tunnel to the loopback port.
+- Run `chrome-cdp doctor` to check Chrome discovery, port availability, [state permissions](state-files.md), and MCP tooling. `doctor --json` prints the report even when a check fails and the command exits 1.
+- `view` and `handoff` bind only to `127.0.0.1`. For remote viewing, forward the viewer port over SSH using the same local and remote port number. Open the printed URL unchanged so the browser's origin matches the viewer. Keep the token private.
 - If a port is in use, check `chrome-cdp ls` or inspect listeners with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 - If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.
 - Set `CHROME_CDP_DEBUG=1` to print non-fatal CDP fallback diagnostics to stderr.

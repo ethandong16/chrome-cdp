@@ -5,15 +5,17 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
-- Loopback live viewer via `chrome-cdp view` (and `--json` / `--open`): serves a token-protected page on `127.0.0.1` with live page frames, click/scroll/keyboard/text input, and pending handoff messages; no token or viewer config is written to disk.
-- Human handoff via `chrome-cdp handoff "message" [--timeout SECONDS]`, native MCP `browser_handoff`, and transient `0600` `handoff.json` state: a person presses Done in the viewer and the command/tool blocks until then or times out; MCP opens the temporary viewer in the default browser when possible. `--slim` stays at four tools and uses CLI `handoff`.
-- Agent workflow guide via `chrome-cdp guide`, MCP resource `chrome-cdp://guide/core`, MCP prompt `chrome_cdp_workflow`, and `initialize.instructions`; native MCP now exposes 12 tools (slim remains 4).
-- Release workflow generates and verifies `SHA256SUMS` in the verify stage so dry-run artifacts and GitHub releases include checksums; README and SECURITY document verifying downloaded artifacts.
-- Documentation explains what to do when no browser is listening, including which commands auto-start Chrome, which require a running instance, `status`/`url` exit behavior, `--attach`, and `doctor`; `require_running` errors now suggest both `start` and `open URL`.
+- `chrome-cdp view` serves a token-protected viewer on `127.0.0.1` for watching and controlling a tab. `--open` opens the viewer in the default browser and `--json` prints connection details.
+- `chrome-cdp handoff` and the native MCP tool `browser_handoff` wait for a person to press Done in the viewer. The default timeout is 300 seconds. Native MCP now has 12 tools and slim mode still has four.
+- `chrome-cdp guide` prints the agent workflow. Both built-in MCP modes expose it through the `chrome-cdp://guide/core` resource and `chrome_cdp_workflow` prompt, with a summary in `initialize.instructions`.
 
 ### Changed
-- `doctor` and `state.tighten_permissions()` include `handoff.json`; docs and state/security references describe the transient handoff file and loopback viewer token model.
-- Updated measured MCP schema sizes for the 12-tool native server (`26,400` characters; slim remains 4 tools at `4,594` characters).
+- Commands that require a running browser now suggest `chrome-cdp start` or `chrome-cdp open URL` when the instance is stopped.
+- `doctor` and `state.tighten_permissions()` now cover the temporary `handoff.json` file.
+- Release verification now generates and checks `SHA256SUMS`, so dry-run artifacts also include checksums.
+
+### Fixed
+- The viewer skips reverse DNS lookup when binding to loopback, avoiding startup delays on macOS.
 
 ## [0.9.0] - 2026-12-15
 
