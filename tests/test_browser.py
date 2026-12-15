@@ -1333,6 +1333,64 @@ def test_select_by_value_calls_page_function(tmp_path: Path) -> None:
     assert calls and calls[0]["arguments"][0]["value"] == "ops"
 
 
+def test_semantic_role_and_text_locators(tmp_path: Path) -> None:
+    raw = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Demo"},
+            "childIds": ["2", "3", "4"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "button"},
+            "name": {"value": "Save Profile"},
+            "backendDOMNodeId": 55,
+        },
+        {
+            "nodeId": "3",
+            "role": {"value": "textbox"},
+            "name": {"value": "Email"},
+            "backendDOMNodeId": 56,
+        },
+        {
+            "nodeId": "4",
+            "role": {"value": "StaticText"},
+            "name": {"value": "Next Step"},
+            "backendDOMNodeId": 57,
+        },
+    ]
+    client: Any = _MockCDP(lambda _m, _p: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(page, "_collect_full_ax_tree", lambda **_kw: raw)
+        monkeypatch.setattr(
+            page,
+            "_center_for_backend_node",
+            lambda backend_id: (float(backend_id), 10.0),
+        )
+        cx, cy, backend_id, label = page._resolve_target_point(
+            role="button",
+            text="Save Profile",
+        )
+        assert (cx, cy, backend_id) == (55.0, 10.0, 55)
+        assert "role='button'" in label and "Save Profile" in label
+
+        _cx, _cy, backend_id, _label = page._resolve_target_point(text="Email")
+        assert backend_id == 56
+        _cx, _cy, backend_id, _label = page._resolve_target_point(role="textbox", text="mail")
+        assert backend_id == 56
+        with pytest.raises(browser.BrowserError, match="no element matched"):
+            page._resolve_target_point(role="button", text="Missing")
+        with pytest.raises(browser.BrowserError, match="cannot be combined"):
+            page._resolve_target_point(selector="#x", role="button")
+        with pytest.raises(browser.BrowserError, match="ambiguous"):
+            page._resolve_target_point(text="e")
+    finally:
+        monkeypatch.undo()
+
+
 def test_scroll_sends_wheel_and_supports_into_view(tmp_path: Path) -> None:
     wheels: list[dict[str, Any]] = []
 

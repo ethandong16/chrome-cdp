@@ -213,6 +213,39 @@ def test_cmd_snap_json_with_auth(fake_page: _FakePage, capsys: pytest.CaptureFix
     assert payload["auth"]["reason"] == "login form"
 
 
+def test_cmd_semantic_locator_flags(fake_page: _FakePage) -> None:
+    assert page.cmd_click(_parse(["click", "--role", "button", "--text", "Save"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["role"] == "button"
+    assert kwargs["text"] == "Save"
+
+    assert page.cmd_fill(_parse(["fill", "--role", "textbox", "--text", "Email", "a@b.c"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["role"] == "textbox"
+    assert kwargs["text"] == "Email"
+
+    assert page.cmd_hover(_parse(["hover", "--role", "link", "--text", "More"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["role"] == "link"
+    assert kwargs["text"] == "More"
+
+    assert (
+        page.cmd_select(_parse(["select", "--role", "combobox", "--text", "Role", "--value", "x"]))
+        == 0
+    )
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["role"] == "combobox"
+    assert kwargs["text"] == "Role"
+
+    assert (
+        page.cmd_drag(_parse(["drag", "--role", "slider", "--text", "Volume", "--to-xy", "1,2"]))
+        == 0
+    )
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["role"] == "slider"
+    assert kwargs["text"] == "Volume"
+
+
 def test_cmd_click_ref_and_selector_with_dialog(fake_page: _FakePage) -> None:
     assert page.cmd_click(_parse(["click", "e1"])) == 0
     _name, _args, kwargs = _last_call(fake_page)

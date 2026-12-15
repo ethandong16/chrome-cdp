@@ -98,6 +98,7 @@ chrome-cdp snap [-i] [--all-refs] [--diff] [--selector CSS] [--max-depth N] [--u
 chrome-cdp click e4 [--double] [--right] [--on-dialog accept|dismiss] [--dialog-prompt TEXT] [--upload FILE...]
 chrome-cdp click --selector "#host >>> #shadow-btn"
 chrome-cdp click --xy 420,310
+chrome-cdp click --role button --text "Save Profile"   # Semantic accessible role/name locator
 chrome-cdp upload e5 avatar.png                  # Or upload --selector "#file" a.png b.png (supports hidden inputs)
 chrome-cdp download e5 --out ./downloads         # Click target, wait for completed file download
 chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
@@ -129,7 +130,9 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 
 `net --body` reports response bodies captured from persisted fetch/XHR page hooks and live CDP network events. Bodies are included inline up to `--max-chars` (default 2000; set `0` to disable) and, when `--out DIR` is passed, full bodies are written to files under `DIR` with `body_path` and character counts returned instead of dumping large payloads into the model context.
 
-`hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
+`--role` and `--text` provide semantic locators when no stable ref or CSS selector is available: `click --role button --text Save`, `fill --role textbox --text Email a@b.com`, or `click --text "Next"`. The role and accessible name/text are matched against a fresh transient AX tree, preferring exact names and interactive elements; ambiguous or missing matches fail with a clear error. Semantic locators cannot be combined with ref/selector/xy targets.
+
+`hover` dispatches a real `mouseMoved` event over a ref, selector, viewport point, or semantic locator, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
 
 `wait --network-idle` tracks in-flight `fetch`/XHR and CDP network requests only; for `setTimeout`-driven DOM updates, use `wait --text` or `wait --selector`. If an action opens an unexpected JavaScript dialog without `--on-dialog`, `chrome-cdp` auto-dismisses it so the tab does not wedge (re-run with `--on-dialog accept|dismiss` to handle it intentionally). `open` also appends `! http-status <code>: <url>` when the main document responds with HTTP 4xx or 5xx.
 

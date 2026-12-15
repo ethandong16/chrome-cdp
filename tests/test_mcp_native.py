@@ -564,6 +564,17 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     assert fake.calls[-1][0] == "scroll"
     assert fake.calls[-1][3]["touch"] is True
 
+    srv._handle_act(page, {"action": "click", "role": "button", "text": "Save"})
+    assert fake.calls[-1][0] == "click"
+    assert fake.calls[-1][1]["role"] == "button"
+    assert fake.calls[-1][1]["text"] == "Save"
+
+    srv._handle_act(page, {"action": "fill", "role": "textbox", "text": "Email", "value": "a@b"})
+    assert fake.calls[-1][0] == "fill"
+    assert fake.calls[-1][1] == "a@b"
+    assert fake.calls[-1][2]["role"] == "textbox"
+    assert fake.calls[-1][2]["text"] == "Email"
+
     with pytest.raises(browser.BrowserError):
         srv._handle_act(page, {"action": "fill", "ref": "e1"})
 

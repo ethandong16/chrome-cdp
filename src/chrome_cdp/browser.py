@@ -1469,13 +1469,81 @@ class BrowserPage:
             raise BrowserError(f"ref {ref!r} does not map to a DOM node")
         raise BrowserError("upload requires a ref (e.g. e1) or --selector")
 
+    def _resolve_semantic_node(
+        self,
+        *,
+        role: str | None = None,
+        text: str | None = None,
+    ) -> tuple[int, str]:
+        if role is None and text is None:
+            raise BrowserError("semantic locator requires role or text")
+        self.enable("Accessibility")
+        latest = self._load_latest_snapshot()
+        raw_nodes = self._collect_full_ax_tree()
+        transient = snapshot.build_snapshot_from_ax_tree(raw_nodes, previous=latest)
+
+        def _norm(value: str) -> str:
+            return " ".join(value.split()).casefold()
+
+        candidates = [node for node in transient.nodes if node.backend_node_id is not None]
+        if role is not None:
+            role_norm = role.strip().casefold()
+            if not role_norm:
+                raise BrowserError("semantic locator role cannot be empty")
+            matches = [node for node in candidates if node.role.casefold() == role_norm]
+        else:
+            matches = candidates
+        if text is not None:
+            target = _norm(text)
+            if not target:
+                raise BrowserError("semantic locator text cannot be empty")
+            exact = [node for node in matches if _norm(node.name) == target]
+            if exact:
+                matches = exact
+            else:
+                matches = [node for node in matches if target in _norm(node.name)]
+                if len(matches) > 1:
+                    interactive = [node for node in matches if node.interactive]
+                    if interactive:
+                        matches = interactive
+        desc = "role=" + repr(role) if role is not None else ""
+        if text is not None:
+            desc = f"{desc} text={text!r}".strip()
+        if not matches:
+            raise BrowserError(
+                f"no element matched semantic locator ({desc}); run `chrome-cdp snap` to inspect"
+            )
+        if len(matches) > 1:
+            labels = ", ".join(f'[{node.role} "{node.name[:30]}"]' for node in matches[:5])
+            raise BrowserError(
+                f"ambiguous semantic locator ({desc}): matched {len(matches)} elements: {labels}"
+            )
+        node = matches[0]
+        if node.backend_node_id is None:
+            raise BrowserError(f"semantic locator ({desc}) has no DOM node")
+        label = f"semantic {desc} [{node.role}"
+        if node.name:
+            label += f' "{node.name[:40]}"'
+        label += "]"
+        return node.backend_node_id, label
+
     def _resolve_target_point(
         self,
         *,
         ref: str | None = None,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
     ) -> tuple[float, float, int | None, str]:
+        if role is not None or text is not None:
+            if ref is not None or selector is not None or xy is not None:
+                raise BrowserError(
+                    "semantic locator (--role/--text) cannot be combined with ref, selector, or xy"
+                )
+            backend_id, label = self._resolve_semantic_node(role=role, text=text)
+            cx, cy = self._center_for_backend_node(backend_id)
+            return cx, cy, backend_id, label
         if xy is not None:
             return xy[0], xy[1], None, f"({xy[0]:.0f},{xy[1]:.0f})"
         if selector is not None:
@@ -1896,6 +1964,8 @@ class BrowserPage:
         *,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
         button: str = "left",
         double: bool = False,
         wait_after: float = 0.15,
@@ -1920,7 +1990,13 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
 
-        cx, cy, backend_id, label = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+        cx, cy, backend_id, label = self._resolve_target_point(
+            ref=ref,
+            selector=selector,
+            xy=xy,
+            role=role,
+            text=text,
+        )
         if (
             abs_upload_files is None
             and not double
@@ -2057,6 +2133,8 @@ class BrowserPage:
         *,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
         out_dir: Path | None = None,
         timeout: float = 15.0,
         diff: bool = False,
@@ -2068,6 +2146,8 @@ class BrowserPage:
             ref=ref,
             selector=selector,
             xy=xy,
+            role=role,
+            text=text,
             wait_after=0.05,
             diff=diff,
             full_snap=full_snap,
@@ -2087,16 +2167,24 @@ class BrowserPage:
         *,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
         wait_after: float = 0.1,
         diff: bool = True,
         full_snap: bool = False,
         stats: bool = False,
     ) -> ActionResult:
-        """Move the real mouse pointer over a ref, selector, or viewport point."""
+        """Move the real mouse pointer over a ref, selector, viewport point, or locator."""
         self.enable("Page")
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
-        cx, cy, _backend_id, label = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+        cx, cy, _backend_id, label = self._resolve_target_point(
+            ref=ref,
+            selector=selector,
+            xy=xy,
+            role=role,
+            text=text,
+        )
         self.client.send(
             "Input.dispatchMouseEvent",
             {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
@@ -2233,6 +2321,8 @@ class BrowserPage:
         ref: str | None = None,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
         append: bool = False,
         delay_ms: int = 0,
         submit: bool = False,
@@ -2255,11 +2345,21 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
 
-        has_target = ref is not None or selector is not None or xy is not None
+        has_target = (
+            ref is not None
+            or selector is not None
+            or xy is not None
+            or role is not None
+            or text is not None
+        )
         dialog_event: dict[str, Any] | None = None
         if has_target:
             cx, cy, backend_id, label = self._resolve_target_point(
-                ref=ref, selector=selector, xy=xy
+                ref=ref,
+                selector=selector,
+                xy=xy,
+                role=role,
+                text=text,
             )
             if backend_id is not None:
                 self._validate_hit_target(backend_id)
@@ -2377,6 +2477,8 @@ class BrowserPage:
         *,
         ref: str | None = None,
         selector: str | None = None,
+        role: str | None = None,
+        text: str | None = None,
         value: str | None = None,
         label: str | None = None,
         index: int | None = None,
@@ -2391,7 +2493,12 @@ class BrowserPage:
         self.enable("Runtime")
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
-        _, _, backend_id, desc = self._resolve_target_point(ref=ref, selector=selector)
+        _, _, backend_id, desc = self._resolve_target_point(
+            ref=ref,
+            selector=selector,
+            role=role,
+            text=text,
+        )
         if backend_id is None:
             raise BrowserError("select requires a DOM element ref or --selector")
 
@@ -2491,6 +2598,8 @@ class BrowserPage:
         to_selector: str | None = None,
         xy: tuple[float, float] | None = None,
         to_xy: tuple[float, float] | None = None,
+        role: str | None = None,
+        text: str | None = None,
         touch: bool = False,
         button: str = "left",
         steps: int = 10,
@@ -2516,6 +2625,8 @@ class BrowserPage:
             ref=ref,
             selector=selector,
             xy=xy,
+            role=role,
+            text=text,
         )
         tx, ty, _to_backend, to_label = self._resolve_target_point(
             ref=to_ref,

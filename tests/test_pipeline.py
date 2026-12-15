@@ -401,7 +401,7 @@ def test_pipeline_reports_real_action_name_on_step_validation_error() -> None:
     page: Any = _StubPage()
     report = pipeline.run_pipeline(
         page,
-        [{"fill": {"selector": "#q", "text": "hello"}}],
+        [{"fill": {"selector": "#q", "txt": "hello"}}],
     )
     assert report["ok"] is False
     assert report["steps"][0]["action"] == "fill"

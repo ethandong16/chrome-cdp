@@ -262,6 +262,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "ref": {"type": "string"},
                         "selector": {"type": "string"},
                         "xy": _STEP_XY_SCHEMA,
+                        "role": {"type": "string"},
+                        "text": {"type": "string"},
                         "button": {"type": "string", "enum": ["left", "right", "middle"]},
                         "double": {"type": "boolean"},
                         "wait_after": {"type": "number"},
@@ -309,6 +311,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "ref": {"type": "string"},
                         "selector": {"type": "string"},
                         "xy": _STEP_XY_SCHEMA,
+                        "role": {"type": "string"},
+                        "text": {"type": "string"},
                         "diff": {"type": "boolean"},
                     }
                 ),
@@ -322,6 +326,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 "to_selector": {"type": "string"},
                 "xy": _STEP_XY_SCHEMA,
                 "to_xy": _STEP_XY_SCHEMA,
+                "role": {"type": "string"},
+                "text": {"type": "string"},
                 "touch": {"type": "boolean"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"]},
                 "steps": {"type": "integer"},
@@ -335,6 +341,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 "ref": {"type": "string"},
                 "selector": {"type": "string"},
                 "xy": _STEP_XY_SCHEMA,
+                "role": {"type": "string"},
+                "text": {"type": "string"},
                 "out": {"type": "string"},
                 "timeout": {"type": "number"},
                 "diff": {"type": "boolean"},
@@ -346,6 +354,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 "ref": {"type": "string"},
                 "selector": {"type": "string"},
                 "xy": _STEP_XY_SCHEMA,
+                "role": {"type": "string"},
+                "text": {"type": "string"},
                 "append": {"type": "boolean"},
                 "delay_ms": {"type": "integer"},
                 "submit": {"type": "boolean"},
@@ -373,6 +383,8 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
             {
                 "ref": {"type": "string"},
                 "selector": {"type": "string"},
+                "role": {"type": "string"},
+                "text": {"type": "string"},
                 "value": {"type": "string"},
                 "label": {"type": "string"},
                 "index": {"type": "integer"},
@@ -584,6 +596,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "maxItems": 2,
                     "description": "Viewport coordinates [x, y]",
                 },
+                "role": {
+                    "type": "string",
+                    "description": "Accessible role locator (e.g. button, textbox)",
+                },
                 "to_ref": {"type": "string", "description": "Destination ref for drag"},
                 "to_selector": {
                     "type": "string",
@@ -625,7 +641,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "amount": {"type": "integer", "description": "Scroll delta in px (default 500)"},
                 "text": {
                     "type": "string",
-                    "description": "Visible text target for scroll direction='into-view'",
+                    "description": (
+                        "Accessible name/text locator (optional with role), or visible text "
+                        "for scroll direction='into-view'"
+                    ),
                 },
                 "out": {
                     "type": "string",
@@ -1109,6 +1128,8 @@ class NativeMCPServer:
         action = str(args.get("action", "")).strip()
         ref = str(args["ref"]) if args.get("ref") is not None else None
         selector = str(args["selector"]) if args.get("selector") is not None else None
+        role = str(args["role"]) if args.get("role") is not None else None
+        locator_text = str(args["text"]) if args.get("text") is not None else None
         xy = _parse_xy_arg(args.get("xy"))
         diff = bool(args.get("diff", True))
         full = bool(args.get("full", False))
@@ -1121,6 +1142,8 @@ class NativeMCPServer:
                 "ref": ref,
                 "selector": selector,
                 "xy": xy,
+                "role": role,
+                "text": locator_text,
                 "diff": diff,
                 "full_snap": full,
                 "stats": stats,
@@ -1136,6 +1159,8 @@ class NativeMCPServer:
                 ref=ref,
                 selector=selector,
                 xy=xy,
+                role=role,
+                text=locator_text,
                 out_dir=(
                     Path(str(args["out"])).expanduser() if args.get("out") is not None else None
                 ),
@@ -1161,6 +1186,8 @@ class NativeMCPServer:
                 ref=ref,
                 selector=selector,
                 xy=xy,
+                role=role,
+                text=locator_text,
                 double=True,
                 diff=diff,
                 full_snap=full,
@@ -1173,6 +1200,8 @@ class NativeMCPServer:
                 ref=ref,
                 selector=selector,
                 xy=xy,
+                role=role,
+                text=locator_text,
                 button="right",
                 diff=diff,
                 full_snap=full,
@@ -1185,6 +1214,8 @@ class NativeMCPServer:
                 ref=ref,
                 selector=selector,
                 xy=xy,
+                role=role,
+                text=locator_text,
                 diff=diff,
                 full_snap=full,
                 stats=stats,
@@ -1199,6 +1230,8 @@ class NativeMCPServer:
                 ),
                 xy=xy,
                 to_xy=_parse_xy_arg(args.get("to_xy")),
+                role=role,
+                text=locator_text,
                 touch=bool(args.get("touch", False)),
                 button=str(args.get("button", "left")),
                 steps=int(args.get("steps", 10)),
@@ -1215,6 +1248,8 @@ class NativeMCPServer:
                 ref=ref,
                 selector=selector,
                 xy=xy,
+                role=role,
+                text=locator_text,
                 append=bool(args.get("append", False)),
                 delay_ms=int(args["delay_ms"]) if args.get("delay_ms") is not None else 0,
                 submit=bool(args.get("submit", False)),
@@ -1237,6 +1272,8 @@ class NativeMCPServer:
             return page.select(
                 ref=ref,
                 selector=selector,
+                role=role,
+                text=locator_text,
                 value=str(args["value"]) if args.get("value") is not None else None,
                 label=str(args["label"]) if args.get("label") is not None else None,
                 index=int(args["index"]) if args.get("index") is not None else None,
@@ -1255,7 +1292,7 @@ class NativeMCPServer:
                 "stats": stats,
             }
             if args.get("text") is not None:
-                scroll_kwargs["text"] = str(args["text"])
+                scroll_kwargs["text"] = locator_text
             return page.scroll(**scroll_kwargs)
         raise browser.BrowserError(f"unknown browser_act action: {action!r}")
 

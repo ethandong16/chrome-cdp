@@ -160,6 +160,8 @@ def cmd_click(args: argparse.Namespace) -> int:
                 ref=args.ref,
                 selector=args.selector,
                 xy=xy,
+                role=args.role,
+                text=args.text,
                 button=button,
                 double=bool(args.double),
                 diff=not bool(args.no_diff),
@@ -184,6 +186,8 @@ def cmd_download(args: argparse.Namespace) -> int:
                 ref=args.ref,
                 selector=args.selector,
                 xy=xy,
+                role=args.role,
+                text=args.text,
                 out_dir=out_dir,
                 timeout=float(args.timeout),
                 diff=bool(args.diff),
@@ -230,6 +234,8 @@ def cmd_hover(args: argparse.Namespace) -> int:
                 ref=args.ref,
                 selector=args.selector,
                 xy=xy,
+                role=args.role,
+                text=args.text,
                 diff=not bool(args.no_diff),
                 full_snap=bool(args.full),
                 stats=bool(args.stats),
@@ -340,13 +346,20 @@ def cmd_fill(args: argparse.Namespace) -> int:
         if args.value is not None:
             ref: str | None = args.target_or_value
             value = args.value
-        elif args.selector or xy is not None or args.append:
+        elif (
+            args.selector
+            or xy is not None
+            or args.append
+            or getattr(args, "role", None)
+            or getattr(args, "text", None)
+        ):
             ref = None
             value = args.target_or_value
         else:
             raise browser.BrowserError(
                 "usage: chrome-cdp fill <ref> <value>, "
-                "fill --selector CSS <value>, or fill --append <value>"
+                "fill --selector CSS <value>, fill --role ROLE --text TEXT <value>, "
+                "or fill --append <value>"
             )
         with _open_page(args, auto_start=False) as page:
             res = page.fill(
@@ -354,6 +367,8 @@ def cmd_fill(args: argparse.Namespace) -> int:
                 ref=ref,
                 selector=args.selector,
                 xy=xy,
+                role=getattr(args, "role", None),
+                text=getattr(args, "text", None),
                 append=bool(args.append),
                 delay_ms=int(args.delay_ms),
                 submit=bool(args.submit),
@@ -392,6 +407,8 @@ def cmd_select(args: argparse.Namespace) -> int:
             res = page.select(
                 ref=args.ref,
                 selector=args.selector,
+                role=args.role,
+                text=args.text,
                 value=args.value,
                 label=args.label,
                 index=args.index,
@@ -437,6 +454,8 @@ def cmd_drag(args: argparse.Namespace) -> int:
                 to_selector=args.to_selector,
                 xy=xy,
                 to_xy=to_xy,
+                role=args.role,
+                text=args.text,
                 touch=bool(args.touch),
                 button=args.button,
                 steps=int(args.steps),
@@ -606,6 +625,14 @@ def _add_target_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", help="tab index, target ID prefix, or URL/title substring")
 
 
+def _add_semantic_locator_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--role", help="accessible role locator (e.g. button, textbox)")
+    parser.add_argument(
+        "--text",
+        help="accessible name/text locator (optionally combined with --role)",
+    )
+
+
 def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     open_p = sub.add_parser("open", help="navigate to a URL (auto-starts Chrome if stopped)")
     _add_target_flags(open_p)
@@ -659,6 +686,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     click_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
     click_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
     click_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    _add_semantic_locator_flags(click_p)
     click_p.add_argument("--button", choices=("left", "right", "middle"), default="left")
     click_p.add_argument("--right", action="store_true", help="shorthand for --button right")
     click_p.add_argument("--double", action="store_true", help="double-click")
@@ -685,6 +713,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     download_p.add_argument("ref", nargs="?", help="cached ref to click")
     download_p.add_argument("--selector", help="CSS selector to click (supports >>> shadow)")
     download_p.add_argument("--xy", metavar="X,Y", help="viewport coordinates X,Y")
+    _add_semantic_locator_flags(download_p)
     download_p.add_argument("--out", metavar="DIR", help="directory for downloaded files")
     download_p.add_argument(
         "--timeout", type=float, default=15.0, help="download timeout in seconds (default: 15)"
@@ -716,6 +745,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     hover_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
     hover_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
     hover_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    _add_semantic_locator_flags(hover_p)
     hover_p.add_argument("--no-diff", action="store_true")
     hover_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
     hover_p.add_argument("--stats", action="store_true")
@@ -764,6 +794,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     fill_p.add_argument("value", nargs="?", help="text to insert when first arg is a ref")
     fill_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
     fill_p.add_argument("--xy", help="viewport coordinates X,Y")
+    _add_semantic_locator_flags(fill_p)
     fill_p.add_argument(
         "--append",
         action="store_true",
@@ -802,6 +833,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     _add_target_flags(sel_p)
     sel_p.add_argument("ref", nargs="?")
     sel_p.add_argument("--selector")
+    _add_semantic_locator_flags(sel_p)
     sel_p.add_argument("--value")
     sel_p.add_argument("--label")
     sel_p.add_argument("--index", type=int)
@@ -839,6 +871,7 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     drag_p.add_argument("--to-selector", help="destination CSS selector (supports >>> shadow)")
     drag_p.add_argument("--xy", metavar="X,Y", help="source viewport coordinates")
     drag_p.add_argument("--to-xy", metavar="X,Y", help="destination viewport coordinates")
+    _add_semantic_locator_flags(drag_p)
     drag_p.add_argument(
         "--touch",
         action="store_true",
