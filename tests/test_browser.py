@@ -1354,6 +1354,113 @@ def test_scroll_sends_wheel_and_supports_into_view(tmp_path: Path) -> None:
     assert any(c[0] == "DOM.scrollIntoViewIfNeeded" for c in client.calls)
 
 
+def test_drag_sends_interpolated_mouse_and_touch_sequences(tmp_path: Path) -> None:
+    client: Any = _MockCDP(lambda _method, _params: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.drag(
+        xy=(10.0, 20.0),
+        to_xy=(50.0, 80.0),
+        steps=4,
+        duration_ms=0,
+        wait_after=0.0,
+        diff=False,
+    )
+    assert "dragged" in res.summary
+    mouse = [params for method, params in client.calls if method == "Input.dispatchMouseEvent"]
+    assert [event["type"] for event in mouse] == [
+        "mouseMoved",
+        "mousePressed",
+        "mouseMoved",
+        "mouseMoved",
+        "mouseMoved",
+        "mouseMoved",
+        "mouseReleased",
+    ]
+    assert mouse[1]["button"] == "left" and mouse[1]["buttons"] == 1
+    assert [(event["x"], event["y"]) for event in mouse[2:6]] == [
+        (20.0, 35.0),
+        (30.0, 50.0),
+        (40.0, 65.0),
+        (50.0, 80.0),
+    ]
+    assert all(event["buttons"] == 1 for event in mouse[2:6])
+    assert mouse[-1]["x"] == 50.0 and mouse[-1]["y"] == 80.0
+    assert mouse[-1]["buttons"] == 0
+
+    touch_client: Any = _MockCDP(lambda _method, _params: {})
+    touch_page = browser.BrowserPage(touch_client, "T2", instance_dir=tmp_path)
+    touch_res = touch_page.drag(
+        xy=(0.0, 0.0),
+        to_xy=(30.0, 60.0),
+        touch=True,
+        steps=3,
+        duration_ms=0,
+        wait_after=0.0,
+        diff=False,
+    )
+    assert "(touch)" in touch_res.summary
+    touches = [
+        params for method, params in touch_client.calls if method == "Input.dispatchTouchEvent"
+    ]
+    assert [event["type"] for event in touches] == [
+        "touchStart",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchEnd",
+    ]
+    assert touches[0]["touchPoints"][0]["x"] == 0.0
+    assert touches[-2]["touchPoints"][0]["x"] == 30.0
+    assert touches[-2]["touchPoints"][0]["y"] == 60.0
+    assert touches[-1]["touchPoints"] == []
+
+    with pytest.raises(browser.BrowserError, match="requires a destination"):
+        page.drag(xy=(1.0, 2.0), diff=False)
+    with pytest.raises(browser.BrowserError, match="steps"):
+        page.drag(xy=(1.0, 2.0), to_xy=(3.0, 4.0), steps=0, diff=False)
+    with pytest.raises(browser.BrowserError, match="invalid mouse button"):
+        page.drag(xy=(1.0, 2.0), to_xy=(3.0, 4.0), button="bogus", diff=False)
+
+
+def test_scroll_touch_swipes_in_opposite_direction(tmp_path: Path) -> None:
+    client: Any = _MockCDP(lambda _method, _params: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    res = page.scroll("down", 300, xy=(100.0, 120.0), touch=True, diff=False)
+    assert "scrolled down 300px (touch)" in res.summary
+    touches = [params for method, params in client.calls if method == "Input.dispatchTouchEvent"]
+    assert [event["type"] for event in touches] == [
+        "touchStart",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchMove",
+        "touchEnd",
+    ]
+    assert touches[0]["touchPoints"][0]["x"] == 100.0
+    assert touches[0]["touchPoints"][0]["y"] == 120.0
+    assert touches[-2]["touchPoints"][0]["x"] == 100.0
+    assert touches[-2]["touchPoints"][0]["y"] == -180.0
+    assert touches[-1]["touchPoints"] == []
+
+    client.calls.clear()
+    page.scroll("right", 120, xy=(10.0, 20.0), touch=True, diff=False)
+    vertical_touches = [
+        params for method, params in client.calls if method == "Input.dispatchTouchEvent"
+    ]
+    assert vertical_touches[-2]["touchPoints"][0]["x"] == -110.0
+    assert vertical_touches[-2]["touchPoints"][0]["y"] == 20.0
+    with pytest.raises(browser.BrowserError, match="touch"):
+        page.scroll("into-view", ref="e1", touch=True, diff=False)
+
+
 def test_scroll_rejects_unknown_direction(tmp_path: Path) -> None:
     client: Any = _MockCDP(_action_handler())
     page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)

@@ -15,6 +15,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "click",
         "upload",
         "hover",
+        "drag",
         "fill",
         "press",
         "select",
@@ -72,6 +73,22 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "upload": frozenset({"ref", "selector", "files", "wait_after", "diff"}),
     "hover": frozenset({"ref", "selector", "xy", "diff"}),
+    "drag": frozenset(
+        {
+            "ref",
+            "to_ref",
+            "selector",
+            "to_selector",
+            "xy",
+            "to_xy",
+            "touch",
+            "button",
+            "steps",
+            "duration_ms",
+            "wait_after",
+            "diff",
+        }
+    ),
     "fill": frozenset(
         {
             "value",
@@ -88,7 +105,7 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "press": frozenset({"key", "diff", "on_dialog", "dialog_prompt"}),
     "select": frozenset({"ref", "selector", "value", "label", "index", "diff"}),
-    "scroll": frozenset({"direction", "amount", "ref", "selector", "text", "xy", "diff"}),
+    "scroll": frozenset({"direction", "amount", "ref", "selector", "text", "xy", "touch", "diff"}),
     "wait": frozenset({"text", "selector", "url", "js", "ms", "network_idle", "gone", "timeout"}),
     "eval": frozenset({"expr", "expression", "await"}),
     "text": frozenset({"selector", "markdown"}),
@@ -239,6 +256,24 @@ def _exec_action(
         )
         return res.summary, res.format_text(), res.dialog
 
+    if action == "drag":
+        opts = dict(payload)
+        res = page.drag(
+            ref=opts.get("ref"),
+            to_ref=opts.get("to_ref"),
+            selector=opts.get("selector"),
+            to_selector=opts.get("to_selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            to_xy=_xy_from_spec(opts.get("to_xy")),
+            touch=bool(opts.get("touch", False)),
+            button=str(opts.get("button", "left")),
+            steps=int(opts.get("steps", 10)),
+            duration_ms=int(opts.get("duration_ms", 250)),
+            wait_after=float(opts.get("wait_after", 0.15)),
+            diff=bool(opts.get("diff", default_diff)),
+        )
+        return res.summary, res.format_text(), res.dialog
+
     if action == "fill":
         opts = dict(payload)
         raw_delay = opts.get("delay_ms", 0)
@@ -288,6 +323,7 @@ def _exec_action(
             selector=opts.get("selector"),
             text=opts.get("text"),
             xy=_xy_from_spec(opts.get("xy")),
+            touch=bool(opts.get("touch", False)),
             diff=bool(opts.get("diff", False)),
         )
         return res.summary, res.diff or res.summary, res.dialog

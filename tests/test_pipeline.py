@@ -40,6 +40,14 @@ class _StubPage:
         self.seen.append(("hover", kw))
         return browser.ActionResult(summary="hovered", diff='~ "menu"')
 
+    def drag(self, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("drag", kw))
+        return browser.ActionResult(summary="dragged", diff="+ dragged")
+
+    def scroll(self, direction: str = "down", amount: int = 500, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("scroll", direction, amount, kw))
+        return browser.ActionResult(summary=f"scrolled {direction}")
+
     def text(self, selector: str | None = None, markdown: bool = False) -> str:
         self.seen.append(("text", selector, markdown))
         return "Hello World"
@@ -106,6 +114,27 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["ok"] is False
     assert "unknown step action" in continued["steps"][0]["error"]
     assert continued["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_runs_drag_and_touch_scroll_steps() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {"drag": {"ref": "e1", "to_ref": "e2", "touch": True, "steps": 4, "duration_ms": 0}},
+            {"scroll": {"direction": "left", "amount": 200, "touch": True}},
+        ],
+    )
+    assert report["ok"] is True
+    assert [step["action"] for step in report["steps"]] == ["drag", "scroll"]
+    drag_call = next(item for item in page.seen if item[0] == "drag")
+    assert drag_call[1]["ref"] == "e1"
+    assert drag_call[1]["to_ref"] == "e2"
+    assert drag_call[1]["touch"] is True
+    assert drag_call[1]["steps"] == 4
+    scroll_call = next(item for item in page.seen if item[0] == "scroll")
+    assert scroll_call[1:3] == ("left", 200)
+    assert scroll_call[3]["touch"] is True
 
 
 def test_pipeline_rejects_unknown_step_options() -> None:

@@ -380,7 +380,34 @@ def cmd_scroll(args: argparse.Namespace) -> int:
                 selector=args.selector,
                 text=args.text,
                 xy=xy,
+                touch=bool(getattr(args, "touch", False)),
                 diff=bool(args.diff),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_drag(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        to_xy = browser.parse_xy(args.to_xy) if args.to_xy else None
+        with _open_page(args, auto_start=False) as page:
+            res = page.drag(
+                ref=args.from_ref,
+                to_ref=args.to_ref,
+                selector=args.selector,
+                to_selector=args.to_selector,
+                xy=xy,
+                to_xy=to_xy,
+                touch=bool(args.touch),
+                button=args.button,
+                steps=int(args.steps),
+                duration_ms=int(args.duration_ms),
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
                 stats=bool(args.stats),
             )
         _print_action(res, as_json=bool(args.json))
@@ -731,10 +758,42 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         help="scroll first visible element containing TEXT into view (with into-view)",
     )
     scr_p.add_argument("--xy")
+    scr_p.add_argument(
+        "--touch",
+        action="store_true",
+        help="use a touch swipe instead of mouse wheel",
+    )
     scr_p.add_argument("--diff", action="store_true")
     scr_p.add_argument("--stats", action="store_true")
     scr_p.add_argument("--json", action="store_true")
     scr_p.set_defaults(func=cmd_scroll)
+
+    drag_p = sub.add_parser("drag", help="drag between refs, selectors, or viewport points")
+    _add_target_flags(drag_p)
+    drag_p.add_argument("from_ref", nargs="?", help="source cached ref")
+    drag_p.add_argument("to_ref", nargs="?", help="destination cached ref")
+    drag_p.add_argument("--selector", help="source CSS selector (supports >>> shadow)")
+    drag_p.add_argument("--to-selector", help="destination CSS selector (supports >>> shadow)")
+    drag_p.add_argument("--xy", metavar="X,Y", help="source viewport coordinates")
+    drag_p.add_argument("--to-xy", metavar="X,Y", help="destination viewport coordinates")
+    drag_p.add_argument(
+        "--touch",
+        action="store_true",
+        help="use touch events instead of mouse events",
+    )
+    drag_p.add_argument("--button", choices=("left", "right", "middle"), default="left")
+    drag_p.add_argument("--steps", type=int, default=10, help="number of move steps (default: 10)")
+    drag_p.add_argument(
+        "--duration-ms",
+        type=int,
+        default=250,
+        help="total drag duration in milliseconds (default: 250)",
+    )
+    drag_p.add_argument("--no-diff", action="store_true")
+    drag_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
+    drag_p.add_argument("--stats", action="store_true")
+    drag_p.add_argument("--json", action="store_true")
+    drag_p.set_defaults(func=cmd_drag)
 
     wait_p = sub.add_parser(
         "wait",

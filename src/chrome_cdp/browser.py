@@ -2276,6 +2276,153 @@ class BrowserPage:
             stats=stats,
         )
 
+    def _dispatch_touch_swipe(
+        self,
+        sx: float,
+        sy: float,
+        tx: float,
+        ty: float,
+        *,
+        steps: int,
+        duration_ms: int,
+    ) -> None:
+        """Dispatch a touchStart/move/end sequence from one point to another."""
+        interval = duration_ms / 1000.0 / steps
+        point: dict[str, Any] = {
+            "x": sx,
+            "y": sy,
+            "id": 1,
+            "radiusX": 1,
+            "radiusY": 1,
+            "force": 1,
+        }
+        self.client.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchStart", "touchPoints": [dict(point)]},
+        )
+        for index in range(1, steps + 1):
+            ratio = index / steps
+            point["x"] = sx + (tx - sx) * ratio
+            point["y"] = sy + (ty - sy) * ratio
+            if interval > 0:
+                time.sleep(interval)
+            self.client.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchMove", "touchPoints": [dict(point)]},
+            )
+        self.client.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchEnd", "touchPoints": []},
+        )
+
+    def drag(
+        self,
+        ref: str | None = None,
+        to_ref: str | None = None,
+        *,
+        selector: str | None = None,
+        to_selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        to_xy: tuple[float, float] | None = None,
+        touch: bool = False,
+        button: str = "left",
+        steps: int = 10,
+        duration_ms: int = 250,
+        wait_after: float = 0.15,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Drag from one element or point to another with mouse or touch events."""
+        if button not in _BUTTON_MASKS:
+            raise BrowserError(f"invalid mouse button {button!r}: expected left, right, or middle")
+        if steps < 1:
+            raise BrowserError("drag steps must be at least 1")
+        if duration_ms < 0:
+            raise BrowserError("drag duration-ms must be non-negative")
+        if to_ref is None and to_selector is None and to_xy is None:
+            raise BrowserError("drag requires a destination (to_ref, to_selector, or to_xy)")
+        self.enable("Page")
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        sx, sy, backend_id, label = self._resolve_target_point(
+            ref=ref,
+            selector=selector,
+            xy=xy,
+        )
+        tx, ty, _to_backend, to_label = self._resolve_target_point(
+            ref=to_ref,
+            selector=to_selector,
+            xy=to_xy,
+        )
+        if backend_id is not None:
+            self._validate_hit_target(backend_id)
+
+        if touch:
+            self._dispatch_touch_swipe(
+                sx,
+                sy,
+                tx,
+                ty,
+                steps=steps,
+                duration_ms=duration_ms,
+            )
+        else:
+            interval = duration_ms / 1000.0 / steps
+            mask = _BUTTON_MASKS[button]
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": sx, "y": sy, "button": "none", "buttons": 0},
+            )
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mousePressed",
+                    "x": sx,
+                    "y": sy,
+                    "button": button,
+                    "buttons": mask,
+                    "clickCount": 1,
+                },
+            )
+            for index in range(1, steps + 1):
+                ratio = index / steps
+                px = sx + (tx - sx) * ratio
+                py = sy + (ty - sy) * ratio
+                if interval > 0:
+                    time.sleep(interval)
+                self.client.send(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseMoved",
+                        "x": px,
+                        "y": py,
+                        "button": button,
+                        "buttons": mask,
+                    },
+                )
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mouseReleased",
+                    "x": tx,
+                    "y": ty,
+                    "button": button,
+                    "buttons": 0,
+                    "clickCount": 1,
+                },
+            )
+        suffix = " (touch)" if touch else ""
+        return self._after_action(
+            f"dragged {label} to {to_label}{suffix}",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+        )
+
     def scroll(
         self,
         direction: str = "down",
@@ -2285,14 +2432,19 @@ class BrowserPage:
         selector: str | None = None,
         text: str | None = None,
         xy: tuple[float, float] | None = None,
+        touch: bool = False,
         diff: bool = False,
         stats: bool = False,
     ) -> ActionResult:
-        """Scroll the viewport via mouse wheel or scroll an element into view."""
+        """Scroll the viewport via mouse wheel, touch gesture, or scroll into view."""
         self.enable("Page")
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
+        if touch and direction.lower() == "into-view":
+            raise BrowserError("scroll --touch cannot be used with direction 'into-view'")
         if text is not None:
+            if touch:
+                raise BrowserError("scroll --touch cannot be combined with --text")
             if ref is not None or selector is not None or xy is not None:
                 raise BrowserError("scroll --text cannot be combined with ref, selector, or xy")
             if direction.lower() != "into-view":
@@ -2346,12 +2498,24 @@ class BrowserPage:
             px = float(dims["w"]) / 2.0 if isinstance(dims, dict) else 400.0
             py = float(dims["h"]) / 2.0 if isinstance(dims, dict) else 300.0
 
-        self.client.send(
-            "Input.dispatchMouseEvent",
-            {"type": "mouseWheel", "x": px, "y": py, "deltaX": dx, "deltaY": dy},
-        )
+        if touch:
+            # Swipe the finger opposite the scroll direction to move page content.
+            self._dispatch_touch_swipe(
+                px,
+                py,
+                px - dx,
+                py - dy,
+                steps=10,
+                duration_ms=250,
+            )
+        else:
+            self.client.send(
+                "Input.dispatchMouseEvent",
+                {"type": "mouseWheel", "x": px, "y": py, "deltaX": dx, "deltaY": dy},
+            )
+        suffix = " (touch)" if touch else ""
         return self._after_action(
-            f"scrolled {dir_lower} {amount}px",
+            f"scrolled {dir_lower} {amount}px{suffix}",
             baseline=baseline,
             latest=latest,
             diff=diff,

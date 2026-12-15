@@ -102,12 +102,16 @@ chrome-cdp upload e5 avatar.png                  # Or upload --selector "#file" 
 chrome-cdp hover e4 [--no-diff] [--full] [--stats]   # Move the pointer without clicking
 chrome-cdp hover --selector "#menu"
 chrome-cdp hover --xy 420,310
+chrome-cdp drag e4 e5 [--touch] [--steps 10] [--duration-ms 250]  # Refs, selectors, or coordinates
+chrome-cdp drag e4 --to-xy 420,310
+chrome-cdp drag --selector "#slider" --to-xy 240,40 --touch
 chrome-cdp fill e2 "hello world" [--submit] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp fill --selector "#email" "a@b.com"
 chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
 chrome-cdp press Control+a [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp select e3 --value ops                 # Or --label / --index
 chrome-cdp scroll down 600                       # Or into-view --ref e8 / --selector CSS / --text "Heading"
+chrome-cdp scroll left 300 --ref e4 --touch      # Touch swipe scroll (uses dispatchTouchEvent)
 chrome-cdp wait --text "Results" [--gone] [--timeout 15]
 chrome-cdp wait --network-idle [--timeout 15]    # Wait until in-flight fetch/XHR and CDP requests settle
 chrome-cdp eval "document.title" [--no-await]
@@ -116,6 +120,8 @@ chrome-cdp shot [OUT] [--som] [--full-page] [--selector CSS] [--format png|jpeg|
 chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
 chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 500]  # Resource timings and fetch/XHR requests
 ```
+
+`drag` moves from a source target (`from_ref`, `--selector`, `--xy`) to a destination (`to_ref`, `--to-selector`, `--to-xy`) with an interpolated mouse press/move/release sequence; pass `--touch` for `touchStart`/`touchMove`/`touchEnd` events, and use `--steps` / `--duration-ms` to tune the path and timing. `scroll --touch` sends an `Input.dispatchTouchEvent` swipe at the target point opposite the scroll direction instead of a mouse wheel event and cannot be combined with `into-view` or `--text`.
 
 `hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
 
@@ -127,7 +133,7 @@ chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `upload`, `hover`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `upload`, `hover`, `drag`, `fill`, `press`, `select`, `scroll`, `wait`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[
@@ -175,6 +181,8 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 - `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`). `browser_open`, `browser_run`, and `browser_tabs` (`action="new"` and `action="prune"`) accept `isolated: true` to run in or clean up isolated CDP `BrowserContext` instances.
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
+
+In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, and `scroll` accepts `touch: true` for a touch scroll swipe; the same fields are available in `browser_run` `drag` and `scroll` steps.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 

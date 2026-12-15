@@ -109,6 +109,10 @@ class _FakePage:
         self.calls.append(("scroll", direction, amount, kwargs))
         return browser.ActionResult(summary=f"scrolled {direction}", diff="+ scrolled")
 
+    def drag(self, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("drag", kwargs))
+        return browser.ActionResult(summary="dragged", diff="+ dragged")
+
     def eval_js(self, expr: str, **kwargs: Any) -> Any:
         self.calls.append(("eval", expr))
         return {"answer": 42} if expr == "obj" else "Example Title"
@@ -504,6 +508,32 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
 
     srv._handle_act(page, {"action": "scroll", "direction": "up", "amount": 120})
     assert fake.calls[-1][0:3] == ("scroll", "up", 120)
+
+    srv._handle_act(
+        page,
+        {
+            "action": "drag",
+            "ref": "e1",
+            "to_ref": "e2",
+            "touch": True,
+            "steps": 4,
+            "duration_ms": 0,
+        },
+    )
+    assert fake.calls[-1][0] == "drag"
+    assert fake.calls[-1][1]["ref"] == "e1"
+    assert fake.calls[-1][1]["to_ref"] == "e2"
+    assert fake.calls[-1][1]["touch"] is True
+    assert fake.calls[-1][1]["steps"] == 4
+    assert fake.calls[-1][1]["duration_ms"] == 0
+
+    srv._handle_act(page, {"action": "drag", "xy": [1, 2], "to_xy": [30, 40]})
+    assert fake.calls[-1][1]["xy"] == (1.0, 2.0)
+    assert fake.calls[-1][1]["to_xy"] == (30.0, 40.0)
+
+    srv._handle_act(page, {"action": "scroll", "direction": "left", "touch": True})
+    assert fake.calls[-1][0] == "scroll"
+    assert fake.calls[-1][3]["touch"] is True
 
     with pytest.raises(browser.BrowserError):
         srv._handle_act(page, {"action": "fill", "ref": "e1"})

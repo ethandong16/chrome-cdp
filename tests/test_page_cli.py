@@ -86,6 +86,10 @@ class _FakePage:
         self._record("scroll", *args, **kwargs)
         return browser.ActionResult(summary="scrolled")
 
+    def drag(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("drag", *args, **kwargs)
+        return browser.ActionResult(summary="dragged")
+
     def wait(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("wait", *args, **kwargs)
         return self.wait_result
@@ -275,7 +279,45 @@ def test_cmd_scroll(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) ->
     assert kwargs["direction"] == "down"
     assert kwargs["amount"] == 300
     assert kwargs["ref"] == "e1"
+    assert kwargs["touch"] is False
     assert capsys.readouterr().out.strip() == "scrolled"
+
+    assert page.cmd_scroll(_parse(["scroll", "down", "200", "--touch"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["touch"] is True
+    capsys.readouterr()
+
+
+def test_cmd_drag(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(
+        [
+            "drag",
+            "e1",
+            "e2",
+            "--touch",
+            "--steps",
+            "5",
+            "--duration-ms",
+            "100",
+            "--button",
+            "left",
+        ]
+    )
+    assert page.cmd_drag(args) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["ref"] == "e1"
+    assert kwargs["to_ref"] == "e2"
+    assert kwargs["touch"] is True
+    assert kwargs["steps"] == 5
+    assert kwargs["duration_ms"] == 100
+    assert kwargs["button"] == "left"
+    assert capsys.readouterr().out.strip() == "dragged"
+
+    assert page.cmd_drag(_parse(["drag", "--selector", "#a", "--to-xy", "20,30"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["selector"] == "#a"
+    assert kwargs["to_xy"] == (20.0, 30.0)
+    assert kwargs["xy"] is None
 
 
 def test_cmd_wait_text_gone_and_selector(

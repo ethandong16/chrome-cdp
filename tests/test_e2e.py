@@ -152,6 +152,29 @@ _EXTRAS_PAGE = """<!doctype html>
 """
 
 
+_SLIDES_PAGE = """<!doctype html>
+<html><head><title>Slides Fixture</title></head>
+<body style="margin:0">
+  <input id="slide-slider" type="range" min="0" max="100" value="0"
+    style="width:200px;height:30px;display:block" />
+  <div id="slide-box" style="width:200px;height:120px;overflow:auto;background:#eee">
+    <div style="width:600px;height:700px;background:linear-gradient(#fff,#ccc)"></div>
+  </div>
+  <div id="slide-track" style="width:220px;height:100px;background:#ddd;touch-action:none"></div>
+  <script>
+    window.__slideInputs = 0;
+    window.__slidePointerTypes = [];
+    const slider = document.getElementById('slide-slider');
+    slider.addEventListener('input', () => { window.__slideInputs += 1; });
+    const track = document.getElementById('slide-track');
+    track.addEventListener('pointerdown', (ev) => {
+      window.__slidePointerTypes.push(ev.pointerType);
+    });
+  </script>
+</body></html>
+"""
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/api/mock-check":
@@ -192,6 +215,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             "/login": _LOGIN_PAGE,
             "/mock-page": _MOCK_PAGE,
             "/extras": _EXTRAS_PAGE,
+            "/slides": _SLIDES_PAGE,
         }
         body = pages.get(self.path, _HTML)
         raw = body.encode("utf-8")
@@ -593,6 +617,77 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert "scrolled text 'Far Section Heading' into view" in r_scroll.stdout
         scroll_y = float(run_cli("eval", "window.scrollY").stdout.strip())
         assert scroll_y > 500.0
+
+        step("10d drag and touch scroll")
+        run_cli("open", f"{local_site}/slides")
+        slider_rect = json.loads(
+            run_cli(
+                "eval",
+                "(() => { const r = document.getElementById('slide-slider')"
+                ".getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; })()",
+            ).stdout
+        )
+        r_drag = run_cli(
+            "drag",
+            "--selector",
+            "#slide-slider",
+            "--to-xy",
+            f"{slider_rect['x'] + slider_rect['w'] - 4},{slider_rect['y'] + slider_rect['h'] / 2}",
+            "--steps",
+            "5",
+            "--duration-ms",
+            "100",
+        )
+        assert "dragged" in r_drag.stdout
+        slider_value = float(
+            run_cli("eval", "document.getElementById('slide-slider').value").stdout.strip()
+        )
+        assert slider_value > 50.0
+
+        box_rect = json.loads(
+            run_cli(
+                "eval",
+                "(() => { const r = document.getElementById('slide-box')"
+                ".getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; })()",
+            ).stdout
+        )
+        r_touch_scroll = run_cli(
+            "scroll",
+            "down",
+            "120",
+            "--xy",
+            f"{box_rect['x'] + box_rect['w'] / 2},{box_rect['y'] + box_rect['h'] / 2}",
+            "--touch",
+        )
+        assert "scrolled down 120px (touch)" in r_touch_scroll.stdout
+        box_top = float(
+            run_cli("eval", "document.getElementById('slide-box').scrollTop").stdout.strip()
+        )
+        assert box_top > 0.0
+
+        track_rect = json.loads(
+            run_cli(
+                "eval",
+                "(() => { const r = document.getElementById('slide-track')"
+                ".getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; })()",
+            ).stdout
+        )
+        r_touch_drag = run_cli(
+            "drag",
+            "--xy",
+            f"{track_rect['x'] + 20},{track_rect['y'] + 20}",
+            "--to-xy",
+            f"{track_rect['x'] + 140},{track_rect['y'] + 20}",
+            "--touch",
+            "--steps",
+            "4",
+            "--duration-ms",
+            "0",
+        )
+        assert "(touch)" in r_touch_drag.stdout
+        pointer_types = run_cli("eval", "window.__slidePointerTypes.join(',')").stdout.strip()
+        assert "touch" in pointer_types
+        run_cli("open", f"{local_site}/extras")
 
         step("10c dogfood regressions: snap --selector, unhandled alert, 404/net, tabs new")
         r_snap_scoped = run_cli("snap", "--selector", "#scope-box", "--max-depth", "3")

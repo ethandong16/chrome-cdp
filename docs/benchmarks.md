@@ -22,7 +22,7 @@ Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row 
 
 - Cold start (`--port 0`): `177.5 ms`; warm `open`: `92.0 ms`
 - 4 sequential CLI calls vs single `run` pipeline: `566.8 ms` vs `366.4 ms`
-- MCP schema size: `--native` 11 tools (`19,870` chars), `--slim` 4 tools (`3,623` chars)
+- MCP schema size: `--native` 11 tools (`21,572` chars), `--slim` 4 tools (`3,992` chars)
 
 This synthetic page runs over loopback and has a small, predictable DOM. Pages where most of the tree changes at once trigger a full-snapshot fallback instead of a short diff.
 

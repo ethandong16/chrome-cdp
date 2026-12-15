@@ -308,6 +308,22 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 ),
             ]
         },
+        "drag": _step_object(
+            {
+                "ref": {"type": "string"},
+                "to_ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "to_selector": {"type": "string"},
+                "xy": _STEP_XY_SCHEMA,
+                "to_xy": _STEP_XY_SCHEMA,
+                "touch": {"type": "boolean"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "steps": {"type": "integer"},
+                "duration_ms": {"type": "integer"},
+                "wait_after": {"type": "number"},
+                "diff": {"type": "boolean"},
+            }
+        ),
         "fill": _step_object(
             {
                 "value": {"type": "string"},
@@ -361,6 +377,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "selector": {"type": "string"},
                         "text": {"type": "string"},
                         "xy": _STEP_XY_SCHEMA,
+                        "touch": {"type": "boolean"},
                         "diff": {"type": "boolean"},
                     }
                 ),
@@ -498,9 +515,9 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_act",
         "description": (
-            "Interact using real CDP mouse/keyboard input and return an incremental AX diff. "
+            "Interact using real CDP mouse/keyboard/touch input and return an incremental AX diff. "
             "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
-            "Actions are click, dblclick, rightclick, upload, hover, fill, press, select, "
+            "Actions are click, dblclick, rightclick, upload, hover, drag, fill, press, select, "
             "and scroll."
         ),
         "inputSchema": {
@@ -514,6 +531,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                         "rightclick",
                         "upload",
                         "hover",
+                        "drag",
                         "fill",
                         "press",
                         "select",
@@ -533,12 +551,38 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "maxItems": 2,
                     "description": "Viewport coordinates [x, y]",
                 },
+                "to_ref": {"type": "string", "description": "Destination ref for drag"},
+                "to_selector": {
+                    "type": "string",
+                    "description": "Destination CSS selector for drag (supports >>> shadow)",
+                },
+                "to_xy": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "Destination viewport coordinates [x, y] for drag",
+                },
+                "touch": {
+                    "type": "boolean",
+                    "description": "Use touch events for drag or touch scroll swipe",
+                },
+                "steps": {"type": "integer", "description": "Drag move steps (default 10)"},
+                "duration_ms": {
+                    "type": "integer",
+                    "description": "Drag duration in milliseconds (default 250)",
+                },
                 "value": {
                     "type": "string",
                     "description": "Required for fill; text to fill or option value for select",
                 },
                 "label": {"type": "string", "description": "Visible option label for select"},
                 "index": {"type": "integer", "description": "0-based option index for select"},
+                "button": {
+                    "type": "string",
+                    "enum": ["left", "right", "middle"],
+                    "description": "Mouse button for drag (default left)",
+                },
                 "key": {"type": "string", "description": "Key chord for press (e.g. Control+a)"},
                 "direction": {
                     "type": "string",
@@ -694,8 +738,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_run",
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, upload, hover, fill, press, select, scroll, wait, eval, "
-            "text, shot. Attach save:'key' to collect outputs."
+            "Steps: open, snap, click, upload, hover, drag, fill, press, select, scroll, wait, "
+            "eval, text, shot. Attach save:'key' to collect outputs."
         ),
         "inputSchema": {
             "type": "object",
@@ -792,6 +836,7 @@ _SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
         "click": {"type": ["string", "object"]},
         "upload": {"type": "object"},
         "hover": {"type": ["string", "object"]},
+        "drag": {"type": "object"},
         "fill": {"type": "object"},
         "press": {"type": ["string", "object"]},
         "select": {"type": "object"},
@@ -1069,6 +1114,24 @@ class NativeMCPServer:
                 full_snap=full,
                 stats=stats,
             )
+        if action == "drag":
+            return page.drag(
+                ref=ref,
+                to_ref=str(args["to_ref"]) if args.get("to_ref") is not None else None,
+                selector=selector,
+                to_selector=(
+                    str(args["to_selector"]) if args.get("to_selector") is not None else None
+                ),
+                xy=xy,
+                to_xy=_parse_xy_arg(args.get("to_xy")),
+                touch=bool(args.get("touch", False)),
+                button=str(args.get("button", "left")),
+                steps=int(args.get("steps", 10)),
+                duration_ms=int(args.get("duration_ms", 250)),
+                diff=diff,
+                full_snap=full,
+                stats=stats,
+            )
         if action == "fill":
             if args.get("value") is None:
                 raise browser.BrowserError("browser_act fill requires 'value'")
@@ -1112,6 +1175,7 @@ class NativeMCPServer:
                 "ref": ref,
                 "selector": selector,
                 "xy": xy,
+                "touch": bool(args.get("touch", False)),
                 "diff": bool(args.get("diff", False)),
                 "stats": stats,
             }
