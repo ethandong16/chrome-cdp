@@ -218,24 +218,123 @@ class BrowserPage:
         self._previous_active_target = previous_active_target
         self._enabled_domains: set[str] = set()
         self._last_dialog: dict[str, Any] | None = None
-        self._last_download: dict[str, Any] | None = None
+        self._downloads: dict[str, dict[str, Any]] = {}
+        self._download_dir: Path = self._default_download_dir()
+        self._download_behavior_dir: str | None = None
         self._main_doc_status: int | None = None
         self._main_doc_status_url = ""
         self._main_frame_id: str | None = None
         self._hooks_installed = False
         self._fetch_interception_active = False
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
-        self.client.on("Page.downloadWillBegin", self._on_download)
-        self.client.on("Browser.downloadWillBegin", self._on_download)
+        self.client.on("Browser.downloadWillBegin", self._on_download_begin)
+        self.client.on("Page.downloadWillBegin", self._on_download_begin)
+        self.client.on("Browser.downloadProgress", self._on_download_progress)
+        self.client.on("Page.downloadProgress", self._on_download_progress)
         self.client.on("Network.responseReceived", self._on_network_response)
+
+    def _default_download_dir(self) -> Path:
+        env_dir = os.environ.get("CHROME_CDP_DOWNLOAD_DIR")
+        if env_dir:
+            return Path(env_dir).expanduser().resolve()
+        if self.instance_dir is not None:
+            return (self.instance_dir / "downloads").resolve()
+        return (Path.cwd() / "downloads").resolve()
+
+    def _ensure_download_behavior(self, directory: Path | None = None) -> Path:
+        target = (
+            directory.expanduser().resolve()
+            if directory is not None
+            else self._default_download_dir()
+        )
+        if self._download_behavior_dir == str(target) and target.exists():
+            return target
+        if self.instance_dir is not None and target == self._default_download_dir():
+            state.ensure_state_dir(target)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        try:
+            self.client.send(
+                "Browser.setDownloadBehavior",
+                {
+                    "behavior": "allow",
+                    "downloadPath": str(target),
+                    "eventsEnabled": True,
+                },
+            )
+        except cdp.CDPError:
+            try:
+                self.client.send(
+                    "Page.setDownloadBehavior",
+                    {"behavior": "allow", "downloadPath": str(target)},
+                )
+            except cdp.CDPError as exc:
+                _debug(f"download behavior setup failed: {exc}")
+                return target
+        self._download_dir = target
+        self._download_behavior_dir = str(target)
+        return target
 
     def _on_dialog(self, event: dict[str, Any]) -> None:
         params = event.get("params")
         self._last_dialog = params if isinstance(params, dict) else {}
 
-    def _on_download(self, event: dict[str, Any]) -> None:
-        params = event.get("params")
-        self._last_download = params if isinstance(params, dict) else {}
+    def _on_download_begin(self, event: dict[str, Any]) -> None:
+        params = _as_dict(event.get("params"))
+        guid = str(params.get("guid") or "")
+        if not guid:
+            return
+        entry = self._downloads.setdefault(guid, {"guid": guid, "state": "inProgress"})
+        if params.get("url"):
+            entry["url"] = str(params["url"])
+        if params.get("suggestedFilename"):
+            entry["filename"] = str(params["suggestedFilename"])
+        entry.setdefault("state", "inProgress")
+
+    def _on_download_progress(self, event: dict[str, Any]) -> None:
+        params = _as_dict(event.get("params"))
+        guid = str(params.get("guid") or "")
+        if not guid:
+            return
+        entry = self._downloads.setdefault(guid, {"guid": guid, "state": "inProgress"})
+        for key in ("state", "receivedBytes", "totalBytes"):
+            if key in params:
+                entry[key] = params[key]
+        if params.get("filePath"):
+            entry["path"] = str(params["filePath"])
+
+    def _collect_downloads(self, timeout: float) -> list[dict[str, Any]]:
+        if not self._downloads:
+            return []
+        deadline = time.monotonic() + max(0.1, timeout)
+        while time.monotonic() < deadline:
+            pending = [
+                item for item in self._downloads.values() if item.get("state") == "inProgress"
+            ]
+            if not pending:
+                break
+            self.client.poll_events(timeout=min(0.1, max(0.01, deadline - time.monotonic())))
+        results: list[dict[str, Any]] = []
+        for guid in list(self._downloads):
+            entry = self._downloads.pop(guid)
+            state_name = str(entry.get("state") or "inProgress")
+            path = entry.get("path")
+            resolved: Path | None
+            if isinstance(path, str) and path:
+                resolved = Path(path)
+            else:
+                filename = str(entry.get("filename") or "").strip()
+                candidate = self._download_dir / Path(filename).name if filename else None
+                resolved = candidate if candidate is not None and candidate.exists() else None
+            if resolved is not None:
+                entry["path"] = str(resolved)
+            if state_name == "inProgress":
+                state_name = (
+                    "completed" if resolved is not None and resolved.exists() else "unfinished"
+                )
+                entry["state"] = state_name
+            results.append(entry)
+        return results
 
     def _on_network_response(self, event: dict[str, Any]) -> None:
         params = _as_dict(event.get("params"))
@@ -322,6 +421,7 @@ class BrowserPage:
                 previous_active_target=prev_active,
             )
             try:
+                page._ensure_download_behavior()
                 page._ensure_page_hooks()
             except BaseException:
                 page.close()
@@ -384,6 +484,7 @@ class BrowserPage:
                 browser_context_id=context_id,
             )
             try:
+                page._ensure_download_behavior()
                 page._ensure_page_hooks()
                 yield page
             finally:
@@ -1119,6 +1220,7 @@ class BrowserPage:
         wait_after: float = 0.12,
         stats: bool = False,
         dialog: dict[str, Any] | None = None,
+        download_timeout: float = 15.0,
     ) -> ActionResult:
         notices: list[str] = []
         if dialog is not None:
@@ -1130,16 +1232,20 @@ class BrowserPage:
             self._last_dialog = None
             cleared = self._maybe_handle_dialog(dlg, None, None)
             return ActionResult(summary=summary, dialog=cleared)
-        if self._last_download is not None:
-            dl = self._last_download
-            self._last_download = None
-            fname = str(dl.get("suggestedFilename") or dl.get("url") or "file")
-            notices.append(
-                f"! download triggered ({fname}): "
-                "file downloads are not supported in headless chrome-cdp"
-            )
+        downloads = self._collect_downloads(download_timeout)
+        for entry in downloads:
+            filename = str(entry.get("filename") or entry.get("url") or "file")
+            path = str(entry.get("path") or "")
+            state_name = str(entry.get("state") or "inProgress")
+            if state_name == "completed" and path:
+                notices.append(f"! downloaded {filename} -> {path}")
+            elif state_name == "canceled":
+                notices.append(f"! download canceled ({filename})")
+            else:
+                notices.append(f"! download {state_name} ({filename})")
+        data: dict[str, Any] = {"downloads": downloads} if downloads else {}
         if not diff and not full_snap:
-            return ActionResult(summary=summary, notices=notices)
+            return ActionResult(summary=summary, notices=notices, data=data)
         try:
             self.enable("Accessibility")
             url, title = self.page_info()
@@ -1156,12 +1262,13 @@ class BrowserPage:
             self._save_snapshot(curr)
             if full_snap or baseline is None:
                 text = snapshot.format_snapshot(curr, include_stats=stats)
-                return ActionResult(summary=summary, diff=text, notices=notices)
+                return ActionResult(summary=summary, diff=text, notices=notices, data=data)
             diff_res = snapshot.diff_snapshots(baseline, curr, include_stats=stats)
             return ActionResult(
                 summary=summary,
                 diff=diff_res.text,
                 notices=notices,
+                data=data,
                 stats={
                     "added": diff_res.added,
                     "removed": diff_res.removed,
@@ -1177,6 +1284,7 @@ class BrowserPage:
                 summary=summary,
                 diff=f"# (snapshot unavailable: {exc})",
                 notices=notices,
+                data=data,
             )
 
     def _scroll_backend_node_to_center(self, backend_id: int) -> None:
@@ -1435,6 +1543,7 @@ class BrowserPage:
         dialog_event: dict[str, Any] | None,
         on_dialog: str | None,
         dialog_prompt: str | None,
+        download_timeout: float = 15.0,
     ) -> ActionResult:
         handled_dialog = self._maybe_handle_dialog(dialog_event, on_dialog, dialog_prompt)
         if handled_dialog is not None and handled_dialog.get("_handled"):
@@ -1446,6 +1555,7 @@ class BrowserPage:
                 full_snap=full_snap,
                 wait_after=wait_after,
                 stats=stats,
+                download_timeout=download_timeout,
             )
             res.dialog = handled_dialog
             return res
@@ -1458,6 +1568,7 @@ class BrowserPage:
             wait_after=wait_after,
             stats=stats,
             dialog=handled_dialog,
+            download_timeout=download_timeout,
         )
 
     def _dismiss_open_dialog(
@@ -1534,6 +1645,7 @@ class BrowserPage:
         """Navigate to ``url`` and wait according to ``wait`` strategy."""
         target_url = targets.normalize_url(url)
         self.enable("Page")
+        self._ensure_download_behavior()
         self._clear_preexisting_dialog(
             on_dialog=on_dialog,
             dialog_prompt=dialog_prompt,
@@ -1541,7 +1653,6 @@ class BrowserPage:
         self.enable("Runtime")
         self.enable("Network")
         self._last_dialog = None
-        self._last_download = None
         self._main_doc_status = None
         self._main_doc_status_url = ""
         self.client.drain_events()
@@ -1779,15 +1890,17 @@ class BrowserPage:
         dialog_prompt: str | None = None,
         upload_files: Sequence[str | Path] | None = None,
         upload_timeout: float = 5.0,
+        download_dir: Path | None = None,
+        download_timeout: float = 15.0,
     ) -> ActionResult:
         """Click an element via real CDP mouse events and return an incremental AX diff."""
         if button not in _BUTTON_MASKS:
             raise BrowserError(f"invalid mouse button {button!r}: expected left, right, or middle")
         abs_upload_files = _resolve_upload_files(upload_files) if upload_files is not None else None
         self.enable("Page")
+        self._ensure_download_behavior(download_dir)
         self._clear_preexisting_dialog()
         self._last_dialog = None
-        self._last_download = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
 
@@ -1919,7 +2032,38 @@ class BrowserPage:
             dialog_event=dialog_event,
             on_dialog=on_dialog,
             dialog_prompt=dialog_prompt,
+            download_timeout=download_timeout,
         )
+
+    def download(
+        self,
+        ref: str | None = None,
+        *,
+        selector: str | None = None,
+        xy: tuple[float, float] | None = None,
+        out_dir: Path | None = None,
+        timeout: float = 15.0,
+        diff: bool = False,
+        full_snap: bool = False,
+        stats: bool = False,
+    ) -> ActionResult:
+        """Click a target and require a completed download in ``out_dir``."""
+        res = self.click(
+            ref=ref,
+            selector=selector,
+            xy=xy,
+            wait_after=0.05,
+            diff=diff,
+            full_snap=full_snap,
+            stats=stats,
+            download_dir=out_dir,
+            download_timeout=timeout,
+        )
+        downloads = list(res.data.get("downloads") or [])
+        completed = [item for item in downloads if item.get("state") == "completed"]
+        if not completed:
+            raise BrowserError("no completed download was triggered by the target")
+        return res
 
     def hover(
         self,
@@ -2084,6 +2228,7 @@ class BrowserPage:
         """
         self.enable("Page")
         self.enable("DOM")
+        self._ensure_download_behavior()
         self._last_dialog = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
@@ -2186,9 +2331,9 @@ class BrowserPage:
     ) -> ActionResult:
         """Press a key or chord such as ``Enter``, ``Escape``, ``Control+a``."""
         self.enable("Page")
+        self._ensure_download_behavior()
         self._clear_preexisting_dialog()
         self._last_dialog = None
-        self._last_download = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         dialog_event = self._dispatch_key_chord(key)

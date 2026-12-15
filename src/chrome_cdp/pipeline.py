@@ -13,6 +13,7 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "open",
         "snap",
         "click",
+        "download",
         "upload",
         "hover",
         "drag",
@@ -71,6 +72,7 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
             "upload",
         }
     ),
+    "download": frozenset({"ref", "selector", "xy", "out", "timeout", "diff"}),
     "upload": frozenset({"ref", "selector", "files", "wait_after", "diff"}),
     "hover": frozenset({"ref", "selector", "xy", "diff"}),
     "drag": frozenset(
@@ -230,6 +232,18 @@ def _exec_action(
             upload_files=(
                 _files_from_spec(opts["upload"]) if opts.get("upload") is not None else None
             ),
+        )
+        return res.summary, res.format_text(), res.dialog
+
+    if action == "download":
+        opts = dict(payload)
+        res = page.download(
+            ref=opts.get("ref"),
+            selector=opts.get("selector"),
+            xy=_xy_from_spec(opts.get("xy")),
+            out_dir=Path(str(opts["out"])).expanduser() if opts.get("out") else None,
+            timeout=float(opts.get("timeout", 15.0)),
+            diff=bool(opts.get("diff", default_diff)),
         )
         return res.summary, res.format_text(), res.dialog
 

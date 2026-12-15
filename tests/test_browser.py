@@ -2230,8 +2230,9 @@ def test_unhandled_and_preexisting_dialogs_auto_dismiss_without_wedging_tab(
     assert "Trigger" in snap_text
 
 
-def test_click_surfaces_download_notice(tmp_path: Path) -> None:
+def test_click_saves_download_and_reports_path(tmp_path: Path) -> None:
     holder: dict[str, Any] = {}
+    target = tmp_path / "report.txt"
 
     def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseReleased":
@@ -2239,7 +2240,24 @@ def test_click_surfaces_download_notice(tmp_path: Path) -> None:
                 cb(
                     {
                         "method": "Page.downloadWillBegin",
-                        "params": {"suggestedFilename": "report.txt", "url": "https://x.test/r"},
+                        "params": {
+                            "guid": "G1",
+                            "suggestedFilename": "report.txt",
+                            "url": "https://x.test/r",
+                        },
+                    }
+                )
+            for cb in list(holder["client"]._listeners.get("Browser.downloadProgress", [])):
+                cb(
+                    {
+                        "method": "Browser.downloadProgress",
+                        "params": {
+                            "guid": "G1",
+                            "state": "completed",
+                            "receivedBytes": 5,
+                            "totalBytes": 5,
+                            "filePath": str(target),
+                        },
                     }
                 )
             return {}
@@ -2248,9 +2266,19 @@ def test_click_surfaces_download_notice(tmp_path: Path) -> None:
     client: Any = _MockCDP(handler)
     holder["client"] = client
     page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
-    res = page.click(xy=(10.0, 20.0), diff=False, wait_after=0.0)
-    assert any("download triggered (report.txt)" in n for n in res.notices)
-    assert "not supported in headless chrome-cdp" in res.format_text()
+    res = page.download(xy=(10.0, 20.0), out_dir=tmp_path / "dl", timeout=1.0)
+    assert any(f"! downloaded report.txt -> {target}" in n for n in res.notices)
+    assert res.data["downloads"][0]["path"] == str(target)
+    assert any(
+        method == "Browser.setDownloadBehavior" and params["downloadPath"] == str(tmp_path / "dl")
+        for method, params in client.calls
+    )
+
+    # A click without any download event still fails the explicit download action.
+    empty_client: Any = _MockCDP(lambda _m, _p: {})
+    page2 = browser.BrowserPage(empty_client, "T2", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="no completed download"):
+        page2.download(xy=(1.0, 1.0), timeout=0.1)
 
 
 def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(

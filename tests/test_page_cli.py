@@ -54,6 +54,10 @@ class _FakePage:
         self._record("click", *args, **kwargs)
         return browser.ActionResult(summary="clicked")
 
+    def download(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("download", *args, **kwargs)
+        return browser.ActionResult(summary="downloaded report.txt")
+
     def upload(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("upload", *args, **kwargs)
         return browser.ActionResult(summary="uploaded")
@@ -286,6 +290,19 @@ def test_cmd_scroll(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) ->
     _name, _args, kwargs = _last_call(fake_page)
     assert kwargs["touch"] is True
     capsys.readouterr()
+
+
+def test_cmd_download(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    args = _parse(
+        ["download", "--selector", "#dl", "--out", "/tmp/dl-out", "--timeout", "5", "--json"]
+    )
+    assert page.cmd_download(args) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["selector"] == "#dl"
+    assert kwargs["out_dir"] == Path("/tmp/dl-out")
+    assert kwargs["timeout"] == 5.0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["summary"] == "downloaded report.txt"
 
 
 def test_cmd_drag(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:

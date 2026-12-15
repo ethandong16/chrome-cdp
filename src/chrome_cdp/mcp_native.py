@@ -324,6 +324,16 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 "diff": {"type": "boolean"},
             }
         ),
+        "download": _step_object(
+            {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "xy": _STEP_XY_SCHEMA,
+                "out": {"type": "string"},
+                "timeout": {"type": "number"},
+                "diff": {"type": "boolean"},
+            }
+        ),
         "fill": _step_object(
             {
                 "value": {"type": "string"},
@@ -517,8 +527,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Interact using real CDP mouse/keyboard/touch input and return an incremental AX diff. "
             "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
-            "Actions are click, dblclick, rightclick, upload, hover, drag, fill, press, select, "
-            "and scroll."
+            "Actions are click, dblclick, rightclick, download, upload, hover, drag, fill, "
+            "press, select, and scroll."
         ),
         "inputSchema": {
             "type": "object",
@@ -529,6 +539,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                         "click",
                         "dblclick",
                         "rightclick",
+                        "download",
                         "upload",
                         "hover",
                         "drag",
@@ -593,6 +604,14 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "text": {
                     "type": "string",
                     "description": "Visible text target for scroll direction='into-view'",
+                },
+                "out": {
+                    "type": "string",
+                    "description": "Directory for download action (default instance downloads dir)",
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Download timeout in seconds (default 15)",
                 },
                 "files": {
                     "type": "array",
@@ -738,8 +757,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_run",
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, upload, hover, drag, fill, press, select, scroll, wait, "
-            "eval, text, shot. Attach save:'key' to collect outputs."
+            "Steps: open, snap, click, download, upload, hover, drag, fill, press, select, "
+            "scroll, wait, eval, text, shot. Attach save:'key' to collect outputs."
         ),
         "inputSchema": {
             "type": "object",
@@ -834,6 +853,7 @@ _SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
         "open": {"type": ["string", "object"]},
         "snap": {"type": ["boolean", "object"]},
         "click": {"type": ["string", "object"]},
+        "download": {"type": "object"},
         "upload": {"type": "object"},
         "hover": {"type": ["string", "object"]},
         "drag": {"type": "object"},
@@ -1069,6 +1089,19 @@ class NativeMCPServer:
             if isinstance(raw_files, list):
                 click_kwargs["upload_files"] = list(raw_files)
             return page.click(**click_kwargs)
+        if action == "download":
+            return page.download(
+                ref=ref,
+                selector=selector,
+                xy=xy,
+                out_dir=(
+                    Path(str(args["out"])).expanduser() if args.get("out") is not None else None
+                ),
+                timeout=float(args.get("timeout", 15.0)),
+                diff=diff,
+                full_snap=full,
+                stats=stats,
+            )
         if action == "upload":
             raw_files = args.get("files")
             if not isinstance(raw_files, list) or not raw_files:

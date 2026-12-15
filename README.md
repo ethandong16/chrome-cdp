@@ -34,6 +34,7 @@ chrome-cdp open https://example.com --snap
 chrome-cdp click e1 --stats
 chrome-cdp drag e1 e2 --steps 10 --duration-ms 250
 chrome-cdp scroll down 400 --touch
+chrome-cdp download --selector "a[download]" --out ./downloads
 chrome-cdp text --markdown
 ```
 

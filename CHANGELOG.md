@@ -7,6 +7,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ### Added
 - Isolated login promotion via `login --isolated` and `login --save`: isolated logins leave the persistent profile untouched, store a private pending snapshot, and append a non-secret `! login-detected` reminder to CLI/MCP snapshot output; after user confirmation (`[y/N]` or `--yes`) cookies are merged through CDP into the global `default` profile with rollback on partial failure. Saved session-only cookies persist in a private `0600` state file and are restored on start.
 - Mouse and touch drag via `chrome-cdp drag` (`browser_act drag` and `run` `drag` steps), plus touch swipe scrolling via `scroll --touch` using CDP touch events; drag accepts ref/selector/coordinate endpoints, configurable steps/duration, and touch mode.
+- File downloads: `click` and other actions save downloads to the instance `downloads/` directory (or `CHROME_CDP_DOWNLOAD_DIR`) and report the completed path; `chrome-cdp download` (`browser_act download` and `run` `download` steps) triggers a target and waits for a completed download with optional `--out DIR` and timeout.
 
 ### Changed
 - Docs and security notes now describe the private `pending-login.json` and `session-cookies.json` state files used by explicit isolated login promotion.

@@ -113,6 +113,10 @@ class _FakePage:
         self.calls.append(("drag", kwargs))
         return browser.ActionResult(summary="dragged", diff="+ dragged")
 
+    def download(self, **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("download", kwargs))
+        return browser.ActionResult(summary="downloaded report.txt")
+
     def eval_js(self, expr: str, **kwargs: Any) -> Any:
         self.calls.append(("eval", expr))
         return {"answer": 42} if expr == "obj" else "Example Title"
@@ -179,7 +183,7 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
     assert "description" in json.dumps(act_schema["inputSchema"])
 
     slim_json = json.dumps(slim_tools)
-    assert len(slim_json) < 4000, f"slim tool list grew to {len(slim_json)} chars"
+    assert len(slim_json) < 5000, f"slim tool list grew to {len(slim_json)} chars"
     slim_run = next(t for t in slim_tools if t["name"] == "browser_run")
     step_schema = slim_run["inputSchema"]["properties"]["steps"]["items"]
     assert step_schema["additionalProperties"] is False
@@ -530,6 +534,15 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     srv._handle_act(page, {"action": "drag", "xy": [1, 2], "to_xy": [30, 40]})
     assert fake.calls[-1][1]["xy"] == (1.0, 2.0)
     assert fake.calls[-1][1]["to_xy"] == (30.0, 40.0)
+
+    srv._handle_act(
+        page,
+        {"action": "download", "selector": "#dl", "out": "/tmp/dl", "timeout": 3},
+    )
+    assert fake.calls[-1][0] == "download"
+    assert fake.calls[-1][1]["selector"] == "#dl"
+    assert fake.calls[-1][1]["out_dir"] == Path("/tmp/dl")
+    assert fake.calls[-1][1]["timeout"] == 3.0
 
     srv._handle_act(page, {"action": "scroll", "direction": "left", "touch": True})
     assert fake.calls[-1][0] == "scroll"

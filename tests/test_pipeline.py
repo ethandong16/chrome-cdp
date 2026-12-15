@@ -36,6 +36,10 @@ class _StubPage:
         self.seen.append(("click", kw.get("selector"), kw.get("on_dialog")))
         return browser.ActionResult(summary="clicked")
 
+    def download(self, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("download", kw))
+        return browser.ActionResult(summary="downloaded report.txt")
+
     def hover(self, **kw: Any) -> browser.ActionResult:
         self.seen.append(("hover", kw))
         return browser.ActionResult(summary="hovered", diff='~ "menu"')
@@ -114,6 +118,20 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["ok"] is False
     assert "unknown step action" in continued["steps"][0]["error"]
     assert continued["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_runs_download_step() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [{"download": {"selector": "#export", "out": "/tmp/exports", "timeout": 4}}],
+    )
+    assert report["ok"] is True
+    assert report["steps"][0]["action"] == "download"
+    call = next(item for item in page.seen if item[0] == "download")
+    assert call[1]["selector"] == "#export"
+    assert call[1]["out_dir"] == Path("/tmp/exports")
+    assert call[1]["timeout"] == 4.0
 
 
 def test_pipeline_runs_drag_and_touch_scroll_steps() -> None:

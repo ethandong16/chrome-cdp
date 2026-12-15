@@ -175,6 +175,26 @@ def cmd_click(args: argparse.Namespace) -> int:
     return _run_guarded(_do)
 
 
+def cmd_download(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        xy = browser.parse_xy(args.xy) if args.xy else None
+        out_dir = Path(args.out).expanduser() if args.out else None
+        with _open_page(args, auto_start=False) as page:
+            res = page.download(
+                ref=args.ref,
+                selector=args.selector,
+                xy=xy,
+                out_dir=out_dir,
+                timeout=float(args.timeout),
+                diff=bool(args.diff),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
 def cmd_upload(args: argparse.Namespace) -> int:
     def _do() -> int:
         if args.selector:
@@ -642,6 +662,20 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     click_p.add_argument("--stats", action="store_true")
     click_p.add_argument("--json", action="store_true")
     click_p.set_defaults(func=cmd_click)
+
+    download_p = sub.add_parser("download", help="click a target and wait for a completed download")
+    _add_target_flags(download_p)
+    download_p.add_argument("ref", nargs="?", help="cached ref to click")
+    download_p.add_argument("--selector", help="CSS selector to click (supports >>> shadow)")
+    download_p.add_argument("--xy", metavar="X,Y", help="viewport coordinates X,Y")
+    download_p.add_argument("--out", metavar="DIR", help="directory for downloaded files")
+    download_p.add_argument(
+        "--timeout", type=float, default=15.0, help="download timeout in seconds (default: 15)"
+    )
+    download_p.add_argument("--diff", action="store_true")
+    download_p.add_argument("--stats", action="store_true")
+    download_p.add_argument("--json", action="store_true")
+    download_p.set_defaults(func=cmd_download)
 
     upload_p = sub.add_parser("upload", help="assign local file(s) to a file input via CDP")
     _add_target_flags(upload_p)
