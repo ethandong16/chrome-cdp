@@ -1014,6 +1014,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "active_target",
         "pending-login.json",
         "session-cookies.json",
+        "handoff.json",
     ):
         file_path = directory / file_name
         if not file_path.exists():

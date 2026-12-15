@@ -745,8 +745,10 @@ def require_running(
                 f"(pid {current.supervisor_pid}); wait a moment and retry"
             )
         suffix = f" {name}" if name != state.DEFAULT_INSTANCE else ""
+        named_flag = f" --name {name}" if name != state.DEFAULT_INSTANCE else ""
         raise server.ServerError(
-            f"instance {name!r} is not running; run `chrome-cdp start{suffix}`"
+            f"instance {name!r} is not running; run `chrome-cdp start{suffix}` or "
+            f"`chrome-cdp open URL{named_flag}` first (see `chrome-cdp guide`)"
         )
     settings = resolve_settings(args)
     record, _, _ = ensure_detached(settings)

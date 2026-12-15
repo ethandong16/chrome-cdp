@@ -185,9 +185,9 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
 ) -> None:
     native_tools = mcp_native.tool_definitions(slim=False)
     slim_tools = mcp_native.tool_definitions(slim=True)
-    assert len(native_tools) == 11
+    assert len(native_tools) == 12
     native_names = {t["name"] for t in native_tools}
-    assert {"browser_console", "browser_net"} <= native_names
+    assert {"browser_console", "browser_net", "browser_handoff"} <= native_names
     assert "browser_pdf" not in native_names
     assert len(slim_tools) == 4
     assert {t["name"] for t in slim_tools} == {
@@ -197,6 +197,7 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
         "browser_run",
     }
     assert "browser_console" not in {t["name"] for t in slim_tools}
+    assert "browser_handoff" not in {t["name"] for t in slim_tools}
     assert all("outputSchema" not in t for t in slim_tools)
     for tool in native_tools:
         assert tool["inputSchema"]["additionalProperties"] is False
@@ -452,6 +453,11 @@ def test_invalid_jsonrpc_and_params(tmp_path: Path) -> None:
         ("browser_console", {"limit": []}),
         ("browser_net", {"wait_ms": True}),
         ("browser_wait", {"timeout": "fast"}),
+        ("browser_handoff", {}),
+        ("browser_handoff", {"message": "   "}),
+        ("browser_handoff", {"message": "Log in", "timeout": 0}),
+        ("browser_handoff", {"message": "Log in", "timeout": True}),
+        ("browser_handoff", {"message": "Log in", "target": 1}),
         ("browser_act", {"action": "click", "xy": ["a", "b"]}),
         ("browser_act", {"action": "scroll", "amount": "lots"}),
     ],

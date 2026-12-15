@@ -5,6 +5,7 @@ Enabled when ``CHROME_CDP_E2E=1`` is set in the environment.
 
 from __future__ import annotations
 
+import http.client
 import http.server
 import json
 import os
@@ -14,8 +15,10 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
+from queue import Empty, Queue
 
 import pytest
 
@@ -475,7 +478,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert len(after_tabs) < len(before_tabs)
 
         step("9 mcp")
-        # 9. Native (11 tools) & slim (4 tools) zero-Node MCP stdio server.
+        # 9. Native (12 tools) & slim (4 tools) zero-Node MCP stdio server.
         run_cli("open", local_site)
         mcp_in = (
             "\n".join(
@@ -510,7 +513,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             for line in run_cli("mcp", "--native", stdin_text=mcp_in).stdout.splitlines()
             if line.strip()
         ]
-        assert len(replies[1]["result"]["tools"]) == 11
+        assert len(replies[1]["result"]["tools"]) == 12
         assert replies[2]["result"]["content"][0]["text"] == "E2E Playground"
 
         slim_in = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
@@ -752,6 +755,187 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         run_cli("stop", "--all")
         run_cli("rm", "worker1")
     finally:
+        run_cli("stop", "--all", check=False)
+
+
+def test_e2e_viewer_and_handoff(tmp_path: Path, local_site: str) -> None:
+    try:
+        server.find_chrome()
+    except server.ServerError as exc:
+        pytest.skip(str(exc))
+
+    env = os.environ.copy()
+    env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    env["PYTHONUTF8"] = "1"
+    env["HTTP_PROXY"] = "http://127.0.0.1:1"
+    env["ALL_PROXY"] = "http://127.0.0.1:1"
+
+    def run_cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "chrome_cdp.cli", *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=35,
+        )
+        if check and proc.returncode != 0:
+            raise AssertionError(
+                f"command failed {args} (rc={proc.returncode})\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
+        return proc
+
+    def readline_timeout(proc: subprocess.Popen[str], timeout: float = 10.0) -> str:
+        box: Queue[str] = Queue(maxsize=1)
+
+        def _read() -> None:
+            assert proc.stdout is not None
+            box.put(proc.stdout.readline())
+
+        reader = threading.Thread(target=_read, daemon=True)
+        reader.start()
+        try:
+            return box.get(timeout=timeout)
+        except Empty:
+            raise AssertionError("timed out waiting for viewer URL") from None
+
+    def http_call(
+        url: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, object] | None = None,
+    ) -> tuple[int, str, bytes]:
+        parsed = urllib.parse.urlsplit(url)
+        assert parsed.hostname and parsed.port is not None
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+        headers: dict[str, str] = {}
+        body: bytes | None = None
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, resp.getheader("Content-Type") or "", resp.read()
+        finally:
+            conn.close()
+
+    def stop_process(proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    view_proc: subprocess.Popen[str] | None = None
+    handoff_proc: subprocess.Popen[str] | None = None
+    try:
+        run_cli("start", "--port", "0")
+        run_cli("open", local_site)
+        rect = json.loads(
+            run_cli(
+                "eval",
+                "(() => { const r = document.getElementById('board').getBoundingClientRect(); "
+                "return {x:r.x + r.width / 2, y:r.y + r.height / 2}; })()",
+            ).stdout
+        )
+
+        view_proc = subprocess.Popen(
+            [sys.executable, "-m", "chrome_cdp.cli", "view", "--json"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        info = json.loads(readline_timeout(view_proc))
+        viewer_url = str(info["url"])
+        parsed_view = urllib.parse.urlsplit(viewer_url)
+        token = urllib.parse.parse_qs(parsed_view.query)["token"][0]
+        base = f"http://127.0.0.1:{info['port']}"
+
+        status, _ctype, body = http_call(f"{base}/api/state?token={token}")
+        assert status == 200
+        state_payload = json.loads(body)
+        assert state_payload["connected"] is True
+        assert "Playground" in state_payload["title"]
+
+        status, ctype, frame = http_call(f"{base}/api/frame?token={token}")
+        assert status == 200 and ctype == "image/jpeg"
+        assert frame.startswith(b"\xff\xd8") and len(frame) > 1000
+
+        status, _ctype, body = http_call(
+            f"{base}/api/input?token={token}",
+            method="POST",
+            payload={"action": "click", "x": rect["x"], "y": rect["y"]},
+        )
+        assert status == 200
+        assert run_cli("eval", "window.__canvasClicks").stdout.strip() == "1"
+
+        handoff_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "chrome_cdp.cli",
+                "handoff",
+                "Please press Done",
+                "--timeout",
+                "20",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        handoff_url = ""
+        for _ in range(5):
+            line = readline_timeout(handoff_proc)
+            assert line, "handoff exited before printing its viewer URL"
+            if line.startswith("viewer"):
+                handoff_url = line.split(None, 1)[1].strip()
+                break
+        assert handoff_url
+        parsed_handoff = urllib.parse.urlsplit(handoff_url)
+        handoff_token = urllib.parse.parse_qs(parsed_handoff.query)["token"][0]
+        handoff_base = f"http://127.0.0.1:{parsed_handoff.port}"
+
+        status, _ctype, body = http_call(f"{handoff_base}/api/state?token={handoff_token}")
+        assert status == 200
+        pending = json.loads(body)["handoff"]
+        assert pending["message"] == "Please press Done"
+        assert pending["status"] == "pending"
+
+        # The persistent viewer also sees the pending handoff.
+        status, _ctype, body = http_call(f"{base}/api/state?token={token}")
+        assert status == 200
+        assert json.loads(body)["handoff"]["id"] == pending["id"]
+
+        status, _ctype, body = http_call(
+            f"{base}/api/handoff/done?token={token}",
+            method="POST",
+            payload={"id": pending["id"]},
+        )
+        assert status == 200
+        out, _err = handoff_proc.communicate(timeout=15)
+        assert handoff_proc.returncode == 0
+        assert "handoff completed" in out
+
+        status, _ctype, body = http_call(f"{base}/api/state?token={token}")
+        assert status == 200 and json.loads(body)["handoff"] is None
+    finally:
+        if handoff_proc is not None:
+            stop_process(handoff_proc)
+        if view_proc is not None:
+            stop_process(view_proc)
         run_cli("stop", "--all", check=False)
 
 

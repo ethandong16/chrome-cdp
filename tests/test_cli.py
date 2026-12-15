@@ -1241,6 +1241,7 @@ def test_doctor_checks_file_modes_and_mcp_tooling(
         assert report["state_files"]["state.json"]["mode"] == "0o644"
         assert report["state_files"]["chrome.log"]["ok"] is True
         assert report["state_files"]["lock"]["exists"] is False
+        assert report["state_files"]["handoff.json"]["exists"] is False
         assert report["mcp"]["ok"] is True
         assert report["mcp"]["devtools_ok"] is True
         assert report["mcp"]["npx"] == "/usr/bin/npx"
@@ -1459,10 +1460,12 @@ def test_mcp_devtools_windows_uses_subprocess_run(
     assert ran == [["npx.cmd", "-y", "chrome-devtools-mcp"]]
 
 
-def test_help_hides_internal_supervise_and_lists_11_native_tools() -> None:
+def test_help_hides_internal_supervise_and_lists_12_native_tools() -> None:
     parser = cli.build_parser()
     top_help = parser.format_help()
     assert "_supervise" not in top_help
+    for command in ("view", "handoff", "guide"):
+        assert command in top_help
 
     mcp_help = next(
         action.choices["mcp"].format_help()
@@ -1471,7 +1474,7 @@ def test_help_hides_internal_supervise_and_lists_11_native_tools() -> None:
         and isinstance(action.choices, dict)
         and "mcp" in action.choices
     )
-    assert "11 tools" in mcp_help
+    assert "12 tools" in mcp_help
 
 
 def test_warn_if_mismatched_covers_supervisor_and_launch_flags(

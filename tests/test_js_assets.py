@@ -19,6 +19,7 @@ ASSET_NAMES = [
     "som_cleanup.js",
     "page_hooks.js",
     "hit_test.js",
+    "viewer.js",
 ]
 NODE = shutil.which("node")
 requires_node = pytest.mark.skipif(NODE is None, reason="node is not installed")

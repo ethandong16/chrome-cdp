@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -14,12 +15,14 @@ from . import (
     browser,
     cdp,
     contexts,
+    guide,
     pipeline,
     profile_auth,
     server,
     snapshot,
     state,
     targets,
+    viewer,
 )
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
@@ -886,6 +889,30 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "browser_handoff",
+        "description": (
+            "Ask a person to intervene in the live page (login, CAPTCHA, payment or other "
+            "confirmation). Opens a loopback viewer showing the page and the message with a "
+            "Done button, then waits until the person presses Done or the timeout expires."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "description": "Instructions shown to the person in the viewer",
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Seconds to wait for Done (default 300)",
+                },
+                "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
+            },
+            "required": ["message"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "browser_console",
         "description": (
             "Read browser diagnostics: console messages, page errors, and failed resource logs. "
@@ -1016,7 +1043,7 @@ def _slim_tool(tool: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_definitions(*, slim: bool = False) -> list[dict[str, Any]]:
-    """Return MCP tool definitions (11 in native mode, 4 in slim mode)."""
+    """Return MCP tool definitions (12 in native mode, 4 in slim mode)."""
     if slim:
         return [_slim_tool(tool) for tool in _ALL_TOOLS if tool["name"] in _SLIM_NAMES]
     tools: list[dict[str, Any]] = []
@@ -1630,6 +1657,29 @@ class NativeMCPServer:
                 res = self._handle_act(page, args)
             return _text_result(res.format_text())
 
+        if name == "browser_handoff":
+            message = str(args.get("message", "")).strip()
+            timeout = float(args.get("timeout", viewer.DEFAULT_HANDOFF_TIMEOUT))
+            target_spec = str(args["target"]) if args.get("target") is not None else None
+            st, directory = self._ensure_browser()
+
+            def _ready(url: str, _handoff: viewer.Handoff) -> None:
+                print(f"chrome-cdp viewer: {url}", file=sys.stderr, flush=True)
+
+            outcome = viewer.run_handoff(
+                st.port,
+                st.bind,
+                directory,
+                message=message,
+                target_spec=target_spec,
+                timeout=timeout,
+                on_viewer_ready=_ready,
+                open_viewer=True,
+            )
+            if outcome.status == "done":
+                return _text_result(f"handoff completed\nviewer: {outcome.viewer_url}")
+            return _text_result(outcome.error or f"handoff {outcome.status}", is_error=True)
+
         if name == "browser_console":
             with self._connect(args) as page:
                 entries = page.console_logs(wait_ms=int(args.get("wait_ms", 500)))
@@ -1838,6 +1888,20 @@ class NativeMCPServer:
                         return "browser_act scroll cannot combine 'text' with ref, selector, or xy"
             else:
                 return f"unknown browser_act action: {action!r}"
+        elif name == "browser_handoff":
+            message = args.get("message")
+            if not isinstance(message, str) or not message.strip():
+                return "browser_handoff requires a non-empty 'message'"
+            timeout = args.get("timeout")
+            if timeout is not None and (
+                isinstance(timeout, bool)
+                or not isinstance(timeout, (int, float))
+                or not math.isfinite(float(timeout))
+                or float(timeout) <= 0
+            ):
+                return "browser_handoff 'timeout' must be a positive number"
+            if args.get("target") is not None and not isinstance(args.get("target"), str):
+                return "browser_handoff 'target' must be a string"
         elif name == "browser_tabs":
             action = args.get("action", "list")
             if not isinstance(action, str):
@@ -1933,11 +1997,16 @@ class NativeMCPServer:
                 "id": msg_id,
                 "result": {
                     "protocolVersion": negotiated,
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
+                    },
                     "serverInfo": {
                         "name": "chrome-cdp-native-slim" if self._slim else "chrome-cdp-native",
                         "version": __version__,
                     },
+                    "instructions": guide.MCP_INSTRUCTIONS,
                 },
             }
         elif method == "ping":
@@ -1945,9 +2014,74 @@ class NativeMCPServer:
         elif method == "tools/list":
             reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": self._tools}}
         elif method == "resources/list":
-            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}}
+            reply = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "resources": [
+                        {
+                            "uri": guide.GUIDE_RESOURCE_URI,
+                            "name": "core",
+                            "description": "chrome-cdp agent workflow guide",
+                            "mimeType": "text/markdown",
+                        }
+                    ]
+                },
+            }
+        elif method == "resources/read":
+            uri = params.get("uri")
+            if not isinstance(uri, str) or not uri:
+                reply = _error_response(msg_id, -32602, "Invalid params: 'uri' is required")
+            elif uri != guide.GUIDE_RESOURCE_URI:
+                reply = _error_response(msg_id, -32002, f"Resource not found: {uri}")
+            else:
+                reply = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "contents": [
+                            {
+                                "uri": guide.GUIDE_RESOURCE_URI,
+                                "mimeType": "text/markdown",
+                                "text": guide.CORE_GUIDE,
+                            }
+                        ]
+                    },
+                }
         elif method == "prompts/list":
-            reply = {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}}
+            reply = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "prompts": [
+                        {
+                            "name": guide.GUIDE_PROMPT_NAME,
+                            "description": "chrome-cdp agent workflow guide",
+                            "arguments": [],
+                        }
+                    ]
+                },
+            }
+        elif method == "prompts/get":
+            name = params.get("name")
+            if not isinstance(name, str) or not name:
+                reply = _error_response(msg_id, -32602, "Invalid params: 'name' is required")
+            elif name != guide.GUIDE_PROMPT_NAME:
+                reply = _error_response(msg_id, -32602, f"Unknown prompt: {name}")
+            else:
+                reply = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "description": "chrome-cdp agent workflow guide",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {"type": "text", "text": guide.CORE_GUIDE},
+                            }
+                        ],
+                    },
+                }
         elif method == "tools/call":
             reply = self._handle_tools_call(msg_id, params)
         else:

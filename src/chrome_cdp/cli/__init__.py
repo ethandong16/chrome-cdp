@@ -9,7 +9,7 @@ import os
 import sys
 
 from .. import __version__
-from . import common, lifecycle, mcp_cmd, page, supervisor, tabs
+from . import common, guide, lifecycle, mcp_cmd, page, supervisor, tabs, viewer
 
 DEFAULT_PORT = common.DEFAULT_PORT
 DEFAULT_BIND = common.DEFAULT_BIND
@@ -176,6 +176,10 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p.set_defaults(func=lifecycle.cmd_doctor)
 
     tabs.register_tabs_parser(sub)
+    viewer.register_viewer_parsers(sub)
+
+    guide_p = sub.add_parser("guide", help="print the agent workflow guide")
+    guide_p.set_defaults(func=guide.cmd_guide)
 
     mcp_p = sub.add_parser(
         "mcp",
@@ -186,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode_group.add_argument(
         "--native",
         action="store_true",
-        help="use built-in zero-Node MCP server (11 tools)",
+        help="use built-in zero-Node MCP server (12 tools)",
     )
     mode_group.add_argument(
         "--slim",

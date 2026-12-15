@@ -130,6 +130,7 @@ def tighten_permissions(directory: Path) -> None:
         "active_target",
         "pending-login.json",
         "session-cookies.json",
+        "handoff.json",
     ):
         path = directory / name
         if not path.exists():
