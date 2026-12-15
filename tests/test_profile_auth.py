@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import cdp, profile_auth, session
+from chrome_cdp import browser, cdp, profile_auth, session, storage_state
 
 _SESSION_COOKIE = {
     "name": "JSESSIONID",
@@ -265,6 +265,79 @@ def test_reinject_saved_session_cookies(
 
     # A missing store is a no-op and does not connect to the browser.
     assert profile_auth.reinject_saved_session_cookies(tmp_path / "missing", 9333) == 0
+
+
+def test_merge_storage_restores_through_temporary_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _Browser:
+        def __enter__(self) -> _Browser:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def send(
+            self,
+            method: str,
+            params: dict[str, Any] | None = None,
+            **_kw: Any,
+        ) -> dict[str, Any]:
+            calls.append((method, dict(params or {})))
+            if method == "Target.createTarget":
+                return {"targetId": "TMP1"}
+            return {}
+
+    class _PageClient:
+        def __enter__(self) -> _PageClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def send(
+            self, method: str, params: dict[str, Any] | None = None, **_kw: Any
+        ) -> dict[str, Any]:
+            calls.append((method, dict(params or {})))
+            return {}
+
+        def close(self) -> None:
+            return None
+
+    class _FakePage:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self.client = _PageClient()
+
+        def eval_js(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"href": "https://app.test/", "ready": "complete"}
+
+        def restore_storage(self, entry: dict[str, Any]) -> dict[str, Any]:
+            assert entry["origin"] == "https://app.test"
+            return {
+                "ok": True,
+                "local_count": 1,
+                "session_count": 1,
+                "indexeddb": [{"name": "db", "records": 2}],
+            }
+
+    monkeypatch.setattr(session, "connect_browser", lambda *_a, **_k: _Browser())
+    monkeypatch.setattr(
+        cdp.CDPClient,
+        "connect",
+        classmethod(lambda cls, *_a, **_k: _PageClient()),
+    )
+    monkeypatch.setattr(browser, "BrowserPage", _FakePage)
+    counts = storage_state.merge_storage(
+        9222,
+        "127.0.0.1",
+        [
+            {"origin": "about:blank", "local": {}},
+            {"origin": "https://app.test", "local": {"a": "b"}, "session": {"s": "t"}},
+        ],
+    )
+    assert counts == (1, 2, 1, 2)
+    assert any(method == "Page.navigate" for method, _ in calls)
+    assert any(method == "Target.closeTarget" for method, _ in calls)
 
 
 def test_cookie_identity_includes_partition_key() -> None:
