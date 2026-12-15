@@ -1333,6 +1333,90 @@ def test_select_by_value_calls_page_function(tmp_path: Path) -> None:
     assert calls and calls[0]["arguments"][0]["value"] == "ops"
 
 
+def test_form_fields_and_fill_form_with_validation_notice(tmp_path: Path) -> None:
+    state = {"filled": False}
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method != "Runtime.evaluate":
+            return {}
+        expr = str(params.get("expression", ""))
+        if "form_probe" in expr or "('fill'" in expr or "('fields'" in expr:
+            if "('fill'" in expr:
+                state["filled"] = True
+                return {
+                    "result": {
+                        "value": {
+                            "ok": True,
+                            "filled": [
+                                {
+                                    "target": "Email",
+                                    "label": "Email",
+                                    "type": "email",
+                                    "before": "",
+                                    "after": "a@b.c",
+                                }
+                            ],
+                        }
+                    }
+                }
+            if state["filled"]:
+                return {
+                    "result": {
+                        "value": [
+                            {
+                                "label": "Email",
+                                "name": "email",
+                                "type": "email",
+                                "value": "a@b.c",
+                                "invalid": True,
+                                "validation_message": "missing domain",
+                            }
+                        ]
+                    }
+                }
+            return {
+                "result": {
+                    "value": [
+                        {
+                            "label": "Email",
+                            "name": "email",
+                            "type": "email",
+                            "value": "",
+                            "required": True,
+                            "invalid": True,
+                            "validation_message": "required",
+                            "visible": True,
+                        }
+                    ]
+                }
+            }
+        return {"result": {"value": None}}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    fields = page.form_fields()
+    assert fields[0]["label"] == "Email"
+    assert fields[0]["required"] is True
+    assert page.form_validation_errors()[0]["validation_message"] == "required"
+
+    res = page.fill_form({"Email": "a@b.c"}, diff=False, wait_after=0.0)
+    assert "filled 1 form field(s)" in res.summary
+    assert res.data["filled"][0]["after"] == "a@b.c"
+    assert any("! form-invalid: 1 field(s): Email: missing domain" in n for n in res.notices)
+    assert res.data["invalid_fields"][0]["validation_message"] == "missing domain"
+
+    error_client: Any = _MockCDP(
+        lambda method, _params: (
+            {"result": {"value": {"ok": False, "errors": ["field not found: Missing"]}}}
+            if method == "Runtime.evaluate"
+            else {}
+        )
+    )
+    error_page = browser.BrowserPage(error_client, "T2", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="field not found: Missing"):
+        error_page.fill_form({"Missing": "x"}, diff=False, wait_after=0.0)
+
+
 def test_semantic_role_and_text_locators(tmp_path: Path) -> None:
     raw = [
         {

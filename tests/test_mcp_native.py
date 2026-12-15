@@ -133,6 +133,13 @@ class _FakePage:
         self.calls.append(("download", kwargs))
         return browser.ActionResult(summary="downloaded report.txt")
 
+    def form_fields(self) -> list[dict[str, Any]]:
+        return [{"label": "Email", "type": "email", "value": "a@b"}]
+
+    def fill_form(self, values: dict[str, Any], **kwargs: Any) -> browser.ActionResult:
+        self.calls.append(("fill_form", values, kwargs))
+        return browser.ActionResult(summary=f"filled {len(values)} form field(s)")
+
     def eval_js(self, expr: str, **kwargs: Any) -> Any:
         self.calls.append(("eval", expr))
         return {"answer": 42} if expr == "obj" else "Example Title"
@@ -550,6 +557,15 @@ def test_handle_act_covers_all_actions(tmp_path: Path) -> None:
     srv._handle_act(page, {"action": "drag", "xy": [1, 2], "to_xy": [30, 40]})
     assert fake.calls[-1][1]["xy"] == (1.0, 2.0)
     assert fake.calls[-1][1]["to_xy"] == (30.0, 40.0)
+
+    form_res = srv._handle_act(page, {"action": "form"})
+    assert '"Email"' in form_res.diff
+    fill_res = srv._handle_act(
+        page, {"action": "fill_form", "values": {"Email": "x@y.z"}, "diff": False}
+    )
+    assert fill_res.summary == "filled 1 form field(s)"
+    assert fake.calls[-1][0] == "fill_form"
+    assert fake.calls[-1][1] == {"Email": "x@y.z"}
 
     srv._handle_act(
         page,

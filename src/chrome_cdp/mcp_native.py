@@ -284,6 +284,14 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                 ),
             ]
         },
+        "form": _step_object({}),
+        "fill_form": _step_object(
+            {
+                "values": {"type": "object"},
+                "fields": {"type": "object"},
+                "diff": {"type": "boolean"},
+            }
+        ),
         "upload": _step_object(
             {
                 "ref": {"type": "string"},
@@ -561,8 +569,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Interact using real CDP mouse/keyboard/touch input and return an incremental AX diff. "
             "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
-            "Actions are click, dblclick, rightclick, download, upload, hover, drag, fill, "
-            "press, select, and scroll."
+            "Actions are click, dblclick, rightclick, download, upload, form, fill_form, hover, "
+            "drag, fill, press, select, and scroll."
         ),
         "inputSchema": {
             "type": "object",
@@ -575,6 +583,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                         "rightclick",
                         "download",
                         "upload",
+                        "form",
+                        "fill_form",
                         "hover",
                         "drag",
                         "fill",
@@ -624,6 +634,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "value": {
                     "type": "string",
                     "description": "Required for fill; text to fill or option value for select",
+                },
+                "values": {
+                    "type": "object",
+                    "description": "Field map for fill_form, keyed by label/name/id/placeholder",
                 },
                 "label": {"type": "string", "description": "Visible option label for select"},
                 "index": {"type": "integer", "description": "0-based option index for select"},
@@ -798,8 +812,9 @@ _ALL_TOOLS: list[dict[str, Any]] = [
         "name": "browser_run",
         "description": (
             "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, download, upload, hover, drag, fill, press, select, "
-            "scroll, wait, expect, eval, text, shot. Attach save:'key' to collect outputs."
+            "Steps: open, snap, click, download, upload, form, fill_form, hover, drag, fill, "
+            "press, select, scroll, wait, expect, eval, text, shot. Attach save:'key' to "
+            "collect outputs."
         ),
         "inputSchema": {
             "type": "object",
@@ -915,6 +930,8 @@ _SLIM_RUN_STEP_SCHEMA: dict[str, Any] = {
         "click": {"type": ["string", "object"]},
         "download": {"type": "object"},
         "upload": {"type": "object"},
+        "form": {"type": "object"},
+        "fill_form": {"type": "object"},
         "hover": {"type": ["string", "object"]},
         "drag": {"type": "object"},
         "fill": {"type": "object"},
@@ -1154,6 +1171,25 @@ class NativeMCPServer:
             if isinstance(raw_files, list):
                 click_kwargs["upload_files"] = list(raw_files)
             return page.click(**click_kwargs)
+        if action == "form":
+            fields = page.form_fields()
+            return browser.ActionResult(
+                summary=f"{len(fields)} form field(s)",
+                diff=json.dumps(fields, ensure_ascii=False, indent=2),
+                data={"fields": fields},
+            )
+        if action == "fill_form":
+            values = args.get("values")
+            if not isinstance(values, dict) or not values:
+                raise browser.BrowserError(
+                    "browser_act fill_form requires a non-empty 'values' object"
+                )
+            return page.fill_form(
+                values,
+                diff=diff,
+                full_snap=full,
+                stats=stats,
+            )
         if action == "download":
             return page.download(
                 ref=ref,

@@ -177,6 +177,90 @@ def cmd_click(args: argparse.Namespace) -> int:
     return _run_guarded(_do)
 
 
+def cmd_form(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        with _open_page(args, auto_start=False) as page:
+            fields = page.form_fields()
+        if args.json:
+            print(json.dumps(fields, ensure_ascii=False, indent=2))
+        elif not fields:
+            print("(no form fields)")
+        else:
+            headers = ("TYPE", "LABEL", "VALUE", "FLAGS")
+            rows: list[tuple[str, str, str, str]] = []
+            for item in fields:
+                flags: list[str] = []
+                if item.get("required"):
+                    flags.append("required")
+                if item.get("disabled"):
+                    flags.append("disabled")
+                if item.get("read_only"):
+                    flags.append("readonly")
+                if item.get("invalid"):
+                    flags.append("invalid")
+                if item.get("visible") is False:
+                    flags.append("hidden")
+                value = item.get("value")
+                if isinstance(value, list):
+                    value_text = ", ".join(str(part) for part in value)
+                elif isinstance(value, bool):
+                    value_text = "true" if value else "false"
+                else:
+                    value_text = str(value or "")
+                label = str(item.get("label") or item.get("name") or item.get("id") or "")
+                rows.append(
+                    (
+                        str(item.get("type") or item.get("tag") or "-"),
+                        label,
+                        value_text,
+                        " ".join(flags),
+                    )
+                )
+            widths = [
+                max(len(head), *(len(row[index]) for row in rows))
+                for index, head in enumerate(headers)
+            ]
+            print("  ".join(headers[i].ljust(widths[i]) for i in range(4)).rstrip())
+            for row in rows:
+                print("  ".join(row[i].ljust(widths[i]) for i in range(4)).rstrip())
+            invalid = [item for item in fields if item.get("invalid")]
+            if invalid:
+                print(f"! form-invalid: {len(invalid)} field(s)")
+        return 0
+
+    return _run_guarded(_do)
+
+
+def cmd_fill_form(args: argparse.Namespace) -> int:
+    def _do() -> int:
+        payload = _load_json_payload(args.source)
+        if not isinstance(payload, (dict, list)):
+            raise browser.BrowserError(
+                "fill_form expects a JSON object mapping fields to values or a list of entries"
+            )
+        values: dict[str, Any] | list[dict[str, Any]]
+        if (
+            isinstance(payload, dict)
+            and "values" in payload
+            and isinstance(payload["values"], (dict, list))
+        ):
+            raw_values = payload["values"]
+            values = raw_values if isinstance(raw_values, (dict, list)) else {}
+        else:
+            values = payload if isinstance(payload, (dict, list)) else {}
+        with _open_page(args, auto_start=False) as page:
+            res = page.fill_form(
+                values,
+                diff=not bool(args.no_diff),
+                full_snap=bool(args.full),
+                stats=bool(args.stats),
+            )
+        _print_action(res, as_json=bool(args.json))
+        return 0
+
+    return _run_guarded(_do)
+
+
 def cmd_download(args: argparse.Namespace) -> int:
     def _do() -> int:
         xy = browser.parse_xy(args.xy) if args.xy else None
@@ -572,15 +656,19 @@ def cmd_shot(args: argparse.Namespace) -> int:
     return _run_guarded(_do)
 
 
-def _load_steps(source: str) -> list[dict[str, Any]]:
+def _load_json_payload(source: str, *, label: str = "JSON") -> Any:
     raw = sys.stdin.read() if source == "-" else None
     if raw is None:
         candidate = Path(source).expanduser()
         raw = candidate.read_text(encoding="utf-8") if candidate.is_file() else source
     try:
-        parsed = json.loads(raw)
+        return json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise browser.BrowserError(f"invalid JSON pipeline: {exc}") from exc
+        raise browser.BrowserError(f"invalid {label}: {exc}") from exc
+
+
+def _load_steps(source: str) -> list[dict[str, Any]]:
+    parsed = _load_json_payload(source, label="JSON pipeline")
     if isinstance(parsed, dict) and isinstance(parsed.get("steps"), list):
         parsed = parsed["steps"]
     if not isinstance(parsed, list):
@@ -707,6 +795,20 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     click_p.add_argument("--stats", action="store_true")
     click_p.add_argument("--json", action="store_true")
     click_p.set_defaults(func=cmd_click)
+
+    form_p = sub.add_parser("form", help="list form fields, values, options, and validation state")
+    _add_target_flags(form_p)
+    form_p.add_argument("--json", action="store_true")
+    form_p.set_defaults(func=cmd_form)
+
+    fill_form_p = sub.add_parser("fill_form", help="fill multiple form fields from a JSON object")
+    _add_target_flags(fill_form_p)
+    fill_form_p.add_argument("source", help="JSON object/list, .json file path, or '-' for stdin")
+    fill_form_p.add_argument("--no-diff", action="store_true")
+    fill_form_p.add_argument("--full", action="store_true")
+    fill_form_p.add_argument("--stats", action="store_true")
+    fill_form_p.add_argument("--json", action="store_true")
+    fill_form_p.set_defaults(func=cmd_fill_form)
 
     download_p = sub.add_parser("download", help="click a target and wait for a completed download")
     _add_target_flags(download_p)

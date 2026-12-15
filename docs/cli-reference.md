@@ -110,6 +110,8 @@ chrome-cdp drag --selector "#slider" --to-xy 240,40 --touch
 chrome-cdp fill e2 "hello world" [--submit] [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp fill --selector "#email" "a@b.com"
 chrome-cdp fill --append "more text" [--delay-ms 20]  # Appends without clearing (uses focus if untargeted)
+chrome-cdp form [--json]                         # Inspect fields, options, values, and validation state
+chrome-cdp fill_form '{"Email":"a@b.com","Role":"Developer","Accept terms":true}'
 chrome-cdp press Control+a [--on-dialog accept|dismiss] [--dialog-prompt TEXT]
 chrome-cdp select e3 --value ops                 # Or --label / --index
 chrome-cdp scroll down 600                       # Or into-view --ref e8 / --selector CSS / --text "Heading"
@@ -130,6 +132,8 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 
 `net --body` reports response bodies captured from persisted fetch/XHR page hooks and live CDP network events. Bodies are included inline up to `--max-chars` (default 2000; set `0` to disable) and, when `--out DIR` is passed, full bodies are written to files under `DIR` with `body_path` and character counts returned instead of dumping large payloads into the model context.
 
+`form` lists form controls with their label, name, id, type, current value, select options, required/disabled/read-only flags, visibility, invalid state, and validation message. `fill_form` accepts a JSON object keyed by label, name, id, or placeholder (or a `{"values": {...}}` wrapper) and fills text/date/contenteditable/select/checkbox/radio fields in one step, dispatching input and change events. If filled fields are invalid afterward, the action appends a `! form-invalid` notice with the affected labels and messages.
+
 `--role` and `--text` provide semantic locators when no stable ref or CSS selector is available: `click --role button --text Save`, `fill --role textbox --text Email a@b.com`, or `click --text "Next"`. The role and accessible name/text are matched against a fresh transient AX tree, preferring exact names and interactive elements; ambiguous or missing matches fail with a clear error. Semantic locators cannot be combined with ref/selector/xy targets.
 
 `hover` dispatches a real `mouseMoved` event over a ref, selector, viewport point, or semantic locator, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
@@ -142,7 +146,7 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 
 `snap` flags `<canvas>`, WebGL, complex `<svg>`, and cross-origin `<iframe>` elements with `[cN]` coordinate hints. `shot out.png --som` injects temporary numbered bounding boxes (`[mN]` for interactive controls including open Shadow DOM and same-origin iframes, `[cN]` for canvas/vision regions), takes the screenshot, and removes the overlay in a `finally` block. Both `click m3` and `click c1` read from the cached coordinates.
 
-To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `download`, `upload`, `hover`, `drag`, `fill`, `press`, `select`, `scroll`, `wait`, `expect`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
+To batch multiple actions in one command, pass a JSON array to `run` (inline JSON, a `.json` file path, or `-` for stdin). Supported step keys are `open`, `snap`, `click`, `download`, `upload`, `form`, `fill_form`, `hover`, `drag`, `fill`, `press`, `select`, `scroll`, `wait`, `expect`, `eval`, `text`, and `shot`. Attach `"save": "key"` to collect step output into the returned `saved` object:
 
 ```bash
 chrome-cdp run '[
@@ -196,7 +200,7 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
-In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
+In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, `form` and `fill_form` (`values` object), and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 

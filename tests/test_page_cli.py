@@ -82,6 +82,23 @@ class _FakePage:
         self._record("press", *args, **kwargs)
         return browser.ActionResult(summary="pressed")
 
+    def form_fields(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self._record("form_fields", *args, **kwargs)
+        return [
+            {"type": "email", "label": "Email", "value": "a@b.c", "required": True},
+            {
+                "type": "textbox",
+                "label": "Name",
+                "value": "",
+                "invalid": True,
+                "validation_message": "required",
+            },
+        ]
+
+    def fill_form(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
+        self._record("fill_form", *args, **kwargs)
+        return browser.ActionResult(summary="filled 2 form field(s)")
+
     def select(self, *args: Any, **kwargs: Any) -> browser.ActionResult:
         self._record("select", *args, **kwargs)
         return browser.ActionResult(summary="selected")
@@ -323,6 +340,22 @@ def test_cmd_scroll(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) ->
     _name, _args, kwargs = _last_call(fake_page)
     assert kwargs["touch"] is True
     capsys.readouterr()
+
+
+def test_cmd_form_and_fill_form(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
+    assert page.cmd_form(_parse(["form", "--json"])) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload[0]["label"] == "Email"
+
+    assert page.cmd_form(_parse(["form"])) == 0
+    out = capsys.readouterr().out
+    assert "Email" in out and "invalid" in out and "! form-invalid: 1 field(s)" in out
+
+    assert page.cmd_fill_form(_parse(["fill_form", '{"Email": "x@y.z"}', "--no-diff"])) == 0
+    _name, args, kwargs = _last_call(fake_page)
+    assert args[0] == {"Email": "x@y.z"}
+    assert kwargs["diff"] is False
+    assert capsys.readouterr().out.strip() == "filled 2 form field(s)"
 
 
 def test_cmd_download(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:

@@ -17,6 +17,8 @@ SUPPORTED_ACTIONS: frozenset[str] = frozenset(
         "click",
         "download",
         "upload",
+        "form",
+        "fill_form",
         "hover",
         "drag",
         "fill",
@@ -79,6 +81,8 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "download": frozenset({"ref", "selector", "xy", "role", "text", "out", "timeout", "diff"}),
     "upload": frozenset({"ref", "selector", "files", "wait_after", "diff"}),
+    "form": frozenset(),
+    "fill_form": frozenset({"values", "fields", "diff"}),
     "hover": frozenset({"ref", "selector", "xy", "role", "text", "diff"}),
     "drag": frozenset(
         {
@@ -272,6 +276,26 @@ def _exec_action(
             text=opts.get("text"),
             out_dir=Path(str(opts["out"])).expanduser() if opts.get("out") else None,
             timeout=float(opts.get("timeout", 15.0)),
+            diff=bool(opts.get("diff", default_diff)),
+        )
+        return res.summary, res.format_text(), res.dialog
+
+    if action == "form":
+        fields = page.form_fields()
+        return f"form ({len(fields)} field(s))", fields, None
+
+    if action == "fill_form":
+        opts = dict(payload)
+        if "values" in opts:
+            values = opts["values"]
+        elif "fields" in opts:
+            values = opts["fields"]
+        else:
+            values = {key: value for key, value in opts.items() if key != "diff"}
+        if not isinstance(values, (dict, list)):
+            raise browser.BrowserError("fill_form values must be an object or list")
+        res = page.fill_form(
+            values,
             diff=bool(opts.get("diff", default_diff)),
         )
         return res.summary, res.format_text(), res.dialog
@@ -575,7 +599,7 @@ def run_pipeline(
                 }
                 if dialog is not None:
                     entry["dialog"] = dialog
-                if action in ("eval", "snap", "text") and save_key is None:
+                if action in ("eval", "snap", "text", "form") and save_key is None:
                     entry["output"] = out_val
                 log.append(entry)
             except (

@@ -41,6 +41,13 @@ class _StubPage:
         self.seen.append(("download", kw))
         return browser.ActionResult(summary="downloaded report.txt")
 
+    def form_fields(self) -> list[dict[str, Any]]:
+        return [{"label": "Email", "type": "email", "value": "a@b.c"}]
+
+    def fill_form(self, values: Any, **kw: Any) -> browser.ActionResult:
+        self.seen.append(("fill_form", values, kw))
+        return browser.ActionResult(summary=f"filled {len(values)} form field(s)")
+
     def hover(self, **kw: Any) -> browser.ActionResult:
         self.seen.append(("hover", kw))
         return browser.ActionResult(summary="hovered", diff='~ "menu"')
@@ -133,6 +140,22 @@ def test_pipeline_stops_or_continues_on_error_and_rejects_unknown() -> None:
     assert continued["ok"] is False
     assert "unknown step action" in continued["steps"][0]["error"]
     assert continued["saved"] == {"after": "Hello World"}
+
+
+def test_pipeline_form_and_fill_form_steps() -> None:
+    page: Any = _StubPage()
+    report = pipeline.run_pipeline(
+        page,
+        [
+            {"form": {}},
+            {"fill_form": {"values": {"Email": "x@y.z"}}},
+        ],
+    )
+    assert report["ok"] is True
+    assert report["steps"][0]["output"][0]["label"] == "Email"
+    assert report["steps"][1]["action"] == "fill_form"
+    call = next(item for item in page.seen if item[0] == "fill_form")
+    assert call[1] == {"Email": "x@y.z"}
 
 
 def test_pipeline_expect_assertions() -> None:

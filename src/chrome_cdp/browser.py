@@ -2273,6 +2273,88 @@ class BrowserPage:
         finally:
             self._release_object(object_id)
 
+    def form_fields(self) -> list[dict[str, Any]]:
+        """Return descriptors for visible form controls across open shadow roots and frames."""
+        self.enable("Runtime")
+        raw = self.eval_js(
+            f"({snapshot.FORM_PROBE_JS})('fields', null)",
+            await_promise=False,
+        )
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict)]
+
+    def form_validation_errors(self) -> list[dict[str, Any]]:
+        """Return invalid form fields with their validation messages."""
+        return [item for item in self.form_fields() if item.get("invalid")]
+
+    def fill_form(
+        self,
+        values: dict[str, Any] | list[dict[str, Any]],
+        *,
+        diff: bool = True,
+        full_snap: bool = False,
+        stats: bool = False,
+        wait_after: float = 0.12,
+    ) -> ActionResult:
+        """Fill multiple form fields by label/name/id/placeholder in one action."""
+        pairs: list[dict[str, Any]]
+        if isinstance(values, dict):
+            pairs = [{"target": str(key), "value": value} for key, value in values.items()]
+        elif isinstance(values, list):
+            pairs = []
+            for item in values:
+                if not isinstance(item, dict):
+                    raise BrowserError("fill_form entries must be objects with target/value")
+                target = item.get("target", item.get("name", item.get("label")))
+                if target is None:
+                    raise BrowserError("fill_form entry requires target, name, or label")
+                pairs.append({"target": str(target), "value": item.get("value")})
+        else:
+            raise BrowserError("fill_form requires an object of fields or a list of entries")
+        if not pairs:
+            raise BrowserError("fill_form requires at least one field")
+        self.enable("Page")
+        self.enable("Runtime")
+        self._ensure_download_behavior()
+        baseline = self._load_baseline_snapshot()
+        latest = self._load_latest_snapshot()
+        raw = self.eval_js(
+            f"({snapshot.FORM_PROBE_JS})('fill', {json.dumps(pairs, ensure_ascii=False)})",
+            await_promise=False,
+        )
+        if not isinstance(raw, dict) or not raw.get("ok"):
+            errors = raw.get("errors") if isinstance(raw, dict) else None
+            if isinstance(errors, list) and errors:
+                detail = "; ".join(str(item) for item in errors)
+            else:
+                detail = "form fill failed"
+            raise BrowserError(f"fill_form failed: {detail}")
+        filled = raw.get("filled")
+        filled_items = (
+            [item for item in filled if isinstance(item, dict)] if isinstance(filled, list) else []
+        )
+        res = self._after_action(
+            f"filled {len(filled_items)} form field(s)",
+            baseline=baseline,
+            latest=latest,
+            diff=diff,
+            full_snap=full_snap,
+            wait_after=wait_after,
+            stats=stats,
+        )
+        res.data["filled"] = filled_items
+        invalid = self.form_validation_errors()
+        if invalid:
+            labels = ", ".join(
+                f"{item.get('label') or item.get('name') or '?'}: "
+                f"{item.get('validation_message') or 'invalid'}"
+                for item in invalid[:5]
+            )
+            res.notices.append(f"! form-invalid: {len(invalid)} field(s): {labels}")
+            res.data["invalid_fields"] = invalid
+        return res
+
     def _dispatch_key_chord(self, spec: str) -> dict[str, Any] | None:
         key, code, vk, text, modifiers = parse_key_chord(spec)
         down_params: dict[str, Any] = {
