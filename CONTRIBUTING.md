@@ -39,7 +39,7 @@ Live headless Chrome end-to-end suite (requires a local Chrome/Chromium binary):
 CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v
 ```
 
-Regenerate the README demo (requires `vhs` 0.11+, `ttyd`, `ffmpeg`, and `ffprobe`):
+To regenerate the README demo, put `chrome-cdp`, `vhs` 0.11+, `ttyd`, `ffmpeg`, `ffprobe`, and `fuser` on `PATH`. Make sure port 18765 is free.
 
 ```bash
 bash scripts/render-demo.sh
@@ -47,7 +47,7 @@ bash scripts/render-demo.sh
 
 The wrapper records `docs/demo.tape` into `docs/demo.gif` and `docs/demo.mp4` against the local fixtures, then stops the temporary instances. It uses an isolated `.demo-state` directory and port 18765, so it never touches a personal browser profile.
 
-Playwright smoke test against a running instance:
+The Playwright smoke test uses Python 3.12+. `uv` installs Playwright in the script's environment.
 
 ```bash
 uv run chrome-cdp start
@@ -58,26 +58,29 @@ Reproducible benchmarks:
 
 ```bash
 uv run python benchmarks/compare.py --rounds 3 --warmup 1
-chrome-cdp start bench-pub --port 0
+uv run chrome-cdp start bench-pub --port 0
 uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3 --json
 ```
 
 ## Releasing
 
-Push an annotated tag. CI runs `ruff`, `ruff format --check`, `mypy`, `pytest`, checks the bundled JS assets, and verifies that the tag matches `pyproject.toml`, `src/chrome_cdp/__init__.py`, and `CHANGELOG.md`. It builds the wheel and sdist once, passes them to the release and PyPI jobs as artifacts, then attaches the wheel, sdist, and `SHA256SUMS` to a GitHub Release with build provenance attestation.
+Keep `version` in `pyproject.toml`, `__version__` in `src/chrome_cdp/__init__.py`, `uv.lock`, and the release heading in `CHANGELOG.md` in sync. Once the version bump is committed, push an annotated tag.
 
 ```bash
-git tag -a v0.3.0 -m "chrome-cdp 0.3.0"
-git push origin v0.3.0
+version=$(uv version --short)
+git tag -a "v$version" -m "chrome-cdp $version"
+git push origin "v$version"
 ```
+
+The release workflow runs Ruff, mypy, pytest, and JavaScript syntax checks. It verifies the tag against the package version and changelog, builds the wheel and sdist once, and checks the bundled assets and `SHA256SUMS`. A tag push publishes the wheel, sdist, and checksums to GitHub Releases with build provenance attestations for both distributions.
+
+To verify an existing tag without publishing, run `gh workflow run release.yml -f tag="v$version" -f dry_run=true`. The `dist` artifact includes the wheel, sdist, and `SHA256SUMS`.
 
 Publishing to PyPI runs only when the repository variable `PYPI_PUBLISH` is set to `true`. Leave it unset until Trusted Publishing is configured on PyPI:
 
 1. On PyPI, open Publishing under Account settings and add a pending publisher for project `chrome-cdp` with owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, and environment `pypi`.
 2. Set the variable: `gh variable set PYPI_PUBLISH --body true`.
-3. Publish an existing tag without moving it: `gh workflow run release.yml -f tag=v0.3.0` (or push the next version tag).
-
-When bumping the version, keep `version` in `pyproject.toml`, `__version__` in `src/chrome_cdp/__init__.py`, `uv.lock` (CI runs `uv sync --frozen`), `CHANGELOG.md`, and the git tag in sync.
+3. To publish an existing tag to PyPI, run `gh workflow run release.yml -f tag="v$version"`. This uploads only the wheel and sdist and leaves the GitHub Release unchanged.
 
 ### Pinned GitHub Actions
 

@@ -1,15 +1,14 @@
 # Benchmarks
 
-
-Every number in this section comes from one of the three scripts below, and each subsection states the command that produces its table. Numbers are medians from a single Linux machine, so treat them as relative size and latency comparisons rather than universal figures. Reproduce them on your hardware before quoting them.
+These measurements come from one Linux machine. Browser versions and hardware can affect the results.
 
 ## Synthetic dashboard (`benchmarks/compare.py`, 30 rows)
 
-Run `uv run python benchmarks/compare.py`. It checks for a Chrome, Chromium, Brave, or Edge binary first and prints an actionable error if none is found. `--rounds` (default 1) and `--warmup` control repetition and report the median of measured rounds.
+Run `uv run python benchmarks/compare.py` with Chrome, Chromium, Brave, or Edge installed. `--rounds` defaults to one measured round. `--warmup` sets how many rounds to discard before computing the median.
 
-The latency numbers include Python process startup and module imports for each CLI call, so they measure the real command overhead rather than only CDP round-trip time.
+Latency includes Python startup and module imports for each CLI call.
 
-Measured locally on Linux with Chrome 158.0.8127.107 against a synthetic 30-row dashboard page using `uv run python benchmarks/compare.py`:
+The 30-row dashboard ran on Chrome 158.0.8127.107.
 
 | Payload | Chars | vs raw AX | vs full snap |
 | --- | ---: | ---: | ---: |
@@ -37,29 +36,27 @@ uv run python benchmarks/local_fixtures.py --check
 
 `--rounds` (default 3) repeats the measurements and reports the median. `--json PATH` writes the aggregated result. `--check` exits nonzero when the dashboard snapshot-to-raw ratio exceeds `0.25` or the dashboard click diff exceeds 10 percent of the full snapshot. It uses those two dashboard thresholds because a single text change is a much larger fraction of the smaller shadow, frame, and canvas pages.
 
-Measured on Linux with Chrome 158.0.8127.107 using `uv run python benchmarks/local_fixtures.py` (3 rounds, median, 2026-12-09):
+The table gives medians from three rounds on Chrome 158.0.8127.107 on 2026-12-09. Raw HTML is in bytes. CLI output is in characters. The `diff/full` ratio uses the full snapshot after the click.
 
-| Fixture | Raw HTML | `open --snap --stats` | snap/raw | `snap -i` | `text --markdown` | click diff | diff/full |
+| Fixture | Raw HTML | `open --snap --stats` | snap/raw | `snap -i --stats` | `text --markdown` | click diff | diff/full |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | dashboard | 53,888 | 7,820 | 14.5% | 2,032 | 4,269 | 108 | 1.4% |
 | shadow | 3,173 | 611 | 19.3% | 311 | 287 | 78 | 14.1% |
 | frames | 1,338 | 764 | 57.1% | 474 | 259 | 111 | 15.6% |
 | canvas | 5,803 | 642 | 11.1% | 378 | 143 | 120 | 32.9% |
 
-The fixture pages are static, so these sizes should stay stable across machines. Latency is not measured here. Use `benchmarks/compare.py` for CLI latency and the `run` pipeline comparison.
-
 ## Public websites (`benchmarks/real_sites.py`)
 
 Start the dedicated instance before running the script:
 
 ```bash
-chrome-cdp start bench-pub --port 0
+uv run chrome-cdp start bench-pub --port 0 --viewport 1280x800
 uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3
 ```
 
-The script connects to an already running instance and exits with status 2 with a startup hint if `bench-pub` is not running. It clears the instance snapshot cache between rounds so each round starts from a clean ref map, and `--json` prints the full results to stdout. Network access to the public test sites is required.
+The script needs network access and a running instance. It exits with status 2 if `bench-pub` is unavailable and clears the instance snapshot cache between rounds. `--json` prints results after the progress messages. Use `--out PATH` for a standalone JSON file.
 
-Measured on Linux with Chrome 158 (`1280x800`, 3 rounds median p50, 2026-12-07) using `uv run python benchmarks/real_sites.py`. These numbers depend on live third-party sites and can change as those sites change their markup, scripts, or network behavior:
+The results are medians from three rounds on Chrome 158 (`1280x800`) on 2026-12-07. Live sites change over time.
 
 | Site | Pass | Raw AX JSON | HTML | `snap` (vs AX) | `snap -i` | Action diff | `snap` p50 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
