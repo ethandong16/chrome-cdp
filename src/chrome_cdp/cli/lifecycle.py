@@ -12,10 +12,22 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, browser, cdp, contexts, profile_auth, server, session, state, targets
+from .. import (
+    __version__,
+    browser,
+    cdp,
+    contexts,
+    profile_auth,
+    server,
+    session,
+    state,
+    storage_state,
+    targets,
+)
 from . import common, supervisor
 
 
@@ -237,8 +249,11 @@ def _verify_login(record: state.State, target_url: str, keep_headed: bool) -> No
         )
 
 
-def _merge_login_to_default(cookies: list[dict[str, Any]]) -> profile_auth.MergeResult:
-    """Merge isolated login cookies into the global default instance profile."""
+def _merge_login_to_default(
+    cookies: list[dict[str, Any]],
+    storage: list[dict[str, Any]] | None = None,
+) -> profile_auth.MergeResult:
+    """Merge isolated login cookies and origin storage into the default profile."""
     default_dir, _, _ = common.state_paths(state.DEFAULT_INSTANCE)
     default_settings = common.RunSettings(
         port=0,
@@ -256,12 +271,29 @@ def _merge_login_to_default(cookies: list[dict[str, Any]]) -> profile_auth.Merge
             "cannot merge into its managed profile"
         )
     try:
-        return profile_auth.merge_cookies(
+        result = profile_auth.merge_cookies(
             record.port,
             record.bind,
             cookies,
             session_store_dir=default_dir,
         )
+        if storage:
+            try:
+                origins, keys, databases, records = storage_state.merge_storage(
+                    record.port,
+                    record.bind,
+                    storage,
+                )
+            except storage_state.StorageMergeError as exc:
+                raise profile_auth.ProfileAuthError(str(exc)) from exc
+            result = replace(
+                result,
+                storage_origins=origins,
+                storage_keys=keys,
+                indexeddb_databases=databases,
+                indexeddb_records=records,
+            )
+        return result
     finally:
         if not reused:
             common.stop_instance(state.DEFAULT_INSTANCE)
@@ -275,10 +307,20 @@ def _cmd_login_save(args: argparse.Namespace, settings: common.RunSettings) -> i
         return 1
     summary = profile_auth.summarize_cookies(pending.cookies)
     domains = ", ".join(summary.domains) or "unknown"
+    storage_summary = profile_auth.summarize_storage(pending.storage)
+    storage_note = ""
+    if storage_summary.origins:
+        storage_note = (
+            f"; storage {storage_summary.origins} origin(s), "
+            f"{storage_summary.local_keys} local key(s), "
+            f"{storage_summary.session_keys} session key(s), "
+            f"{storage_summary.indexeddb_databases} IndexedDB DB(s), "
+            f"{storage_summary.indexeddb_records} record(s)"
+        )
     print(
         f"pending login for {pending.url} (source instance {pending.source_instance!r}): "
         f"{summary.total} cookie(s) ({summary.persistent} persistent, "
-        f"{summary.session_only} session-only; domains: {domains})"
+        f"{summary.session_only} session-only; domains: {domains}{storage_note})"
     )
     if not getattr(args, "yes", False):
         try:
@@ -295,7 +337,7 @@ def _cmd_login_save(args: argparse.Namespace, settings: common.RunSettings) -> i
             print("not saved; pending login discarded")
             return 0
     try:
-        result = _merge_login_to_default(pending.cookies)
+        result = _merge_login_to_default(pending.cookies, pending.storage)
     except (server.ServerError, profile_auth.ProfileAuthError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -305,6 +347,12 @@ def _cmd_login_save(args: argparse.Namespace, settings: common.RunSettings) -> i
         f"({summary.persistent} persistent, {summary.session_only} session-only; "
         f"{result.added} added, {result.overwritten} overwritten)"
     )
+    if result.storage_origins:
+        print(
+            f"restored storage for {result.storage_origins} origin(s) "
+            f"({result.storage_keys} key(s), {result.indexeddb_databases} IndexedDB DB(s), "
+            f"{result.indexeddb_records} record(s))"
+        )
     if result.session_only:
         print("session-only cookies are stored in a private state file and restored on start")
     return 0
@@ -374,6 +422,40 @@ def cmd_login(args: argparse.Namespace) -> int:
     captured: list[dict[str, Any]] = []
     new_cookies: list[dict[str, Any]] = []
     cookie_client: cdp.CDPClient | None = None
+    storage_page: browser.BrowserPage | None = None
+    storage_by_origin: dict[str, dict[str, Any]] = {}
+
+    def _capture_storage(include_idb: bool) -> None:
+        if storage_page is None:
+            return
+        try:
+            data = storage_page.capture_storage(include_indexeddb=include_idb)
+        except (browser.BrowserError, cdp.CDPError, OSError, TimeoutError):
+            return
+        origin = str(data.get("origin") or "")
+        if not origin or origin == "null":
+            return
+        existing = storage_by_origin.get(origin, {})
+        local = (
+            data.get("local") if isinstance(data.get("local"), dict) else existing.get("local", {})
+        )
+        session = (
+            data.get("session")
+            if isinstance(data.get("session"), dict)
+            else existing.get("session", {})
+        )
+        entry: dict[str, Any] = {
+            "origin": origin,
+            "local": local if isinstance(local, dict) else {},
+            "session": session if isinstance(session, dict) else {},
+        }
+        indexeddb = data.get("indexeddb")
+        if include_idb and isinstance(indexeddb, list):
+            entry["indexeddb"] = indexeddb
+        elif isinstance(existing.get("indexeddb"), list):
+            entry["indexeddb"] = existing["indexeddb"]
+        if entry["local"] or entry["session"] or entry.get("indexeddb"):
+            storage_by_origin[origin] = entry
 
     def _on_sig(_signum: int, _frame: Any) -> None:
         nonlocal interrupted
@@ -412,6 +494,29 @@ def cmd_login(args: argparse.Namespace) -> int:
                         isolated_target_id,
                         bind=headed_record.bind,
                     )
+                ws_raw = str(isolated_target.get("webSocketDebuggerUrl") or "")
+                if ws_raw:
+                    try:
+                        page_client = cdp.CDPClient.connect(
+                            targets.rewrite_ws_url(
+                                ws_raw,
+                                headed_record.bind,
+                                headed_record.port,
+                            ),
+                            timeout=5.0,
+                        )
+                        storage_page = browser.BrowserPage(
+                            page_client,
+                            isolated_target_id,
+                            instance_dir=directory,
+                            port=headed_record.port,
+                            bind=headed_record.bind,
+                        )
+                    except (cdp.CDPError, OSError, TimeoutError) as exc:
+                        print(
+                            f"warning: isolated storage capture unavailable: {exc}",
+                            file=sys.stderr,
+                        )
         print(f"opened headed browser for {settings.name!r} at {headed_record.endpoint_url}")
         print(
             "Complete your login in the browser window, "
@@ -444,6 +549,8 @@ def cmd_login(args: argparse.Namespace) -> int:
                 print(f"warning: {label} unavailable: {exc}", file=sys.stderr)
                 cookie_client = None
         last_poll = time.monotonic()
+        last_storage_poll = time.monotonic()
+        last_idb_poll = 0.0
         while not interrupted and server.alive(headed_record.pid):
             now = time.monotonic()
             if cookie_client is not None and now - last_poll >= 1.0:
@@ -460,6 +567,12 @@ def cmd_login(args: argparse.Namespace) -> int:
                 except cdp.CDPError as exc:
                     if os.environ.get("CHROME_CDP_DEBUG"):
                         print(f"[chrome-cdp debug] cookie poll stopped: {exc}", file=sys.stderr)
+            if storage_page is not None and now - last_storage_poll >= 1.0:
+                last_storage_poll = now
+                include_idb = now - last_idb_poll >= 2.0
+                if include_idb:
+                    last_idb_poll = now
+                _capture_storage(include_idb)
             time.sleep(0.25)
         if cookie_client is not None:
             try:
@@ -475,16 +588,28 @@ def cmd_login(args: argparse.Namespace) -> int:
                 if os.environ.get("CHROME_CDP_DEBUG"):
                     print(f"[chrome-cdp debug] final cookie read failed: {exc}", file=sys.stderr)
         if isolated_mode:
+            _capture_storage(True)
             isolated_cookies = list(latest)
-            if isolated_cookies:
+            storage_entries = [storage_by_origin[key] for key in sorted(storage_by_origin)]
+            if isolated_cookies or storage_entries:
                 pending = profile_auth.save_pending_login(
                     directory,
                     url=target_url,
                     source_instance=settings.name,
                     cookies=isolated_cookies,
+                    storage=storage_entries,
                 )
                 isolated_notice = profile_auth.format_pending_login_notice(pending)
-                print(f"detected {len(isolated_cookies)} cookie(s) in the isolated login context")
+                storage_summary = profile_auth.summarize_storage(storage_entries)
+                if storage_entries:
+                    print(
+                        f"detected {len(isolated_cookies)} cookie(s) and storage for "
+                        f"{storage_summary.origins} origin(s) in the isolated login context"
+                    )
+                else:
+                    print(
+                        f"detected {len(isolated_cookies)} cookie(s) in the isolated login context"
+                    )
         else:
             captured = session.session_cookies(latest)
             new_cookies = session.new_session_cookies(baseline, latest)
@@ -498,6 +623,8 @@ def cmd_login(args: argparse.Namespace) -> int:
         common.tail_to_stream(log_path)
         return 1
     finally:
+        if storage_page is not None:
+            storage_page.close()
         if cookie_client is not None:
             cookie_client.close()
         signal.signal(signal.SIGINT, prev_int)

@@ -74,6 +74,37 @@ def test_pending_login_roundtrip_notice_and_permissions(tmp_path: Path) -> None:
     assert "chrome-cdp login --save --name work --yes" in notice
     assert "secret-session" not in notice
     assert "dark" not in notice
+    assert profile_auth.summarize_storage([]).origins == 0
+
+    with_storage = profile_auth.save_pending_login(
+        tmp_path,
+        url="https://app.example.com/",
+        source_instance="work",
+        cookies=[_SESSION_COOKIE],
+        storage=[
+            {
+                "origin": "https://app.example.com",
+                "local": {"token": "hidden-token"},
+                "session": {"tab": "x"},
+                "indexeddb": [
+                    {
+                        "name": "auth",
+                        "version": 1,
+                        "stores": [{"name": "tokens", "records": [{"key": "k", "value": "v"}]}],
+                    }
+                ],
+            }
+        ],
+    )
+    storage_summary = profile_auth.summarize_storage(with_storage.storage)
+    assert storage_summary.origins == 1
+    assert storage_summary.local_keys == 1
+    assert storage_summary.session_keys == 1
+    assert storage_summary.indexeddb_databases == 1
+    assert storage_summary.indexeddb_records == 1
+    storage_notice = profile_auth.format_pending_login_notice(with_storage)
+    assert "1 origin(s)" in storage_notice and "1 IndexedDB DB(s)/1 record(s)" in storage_notice
+    assert "hidden-token" not in storage_notice
 
     path = tmp_path / profile_auth.PENDING_LOGIN_FILE
     if sys.platform != "win32":

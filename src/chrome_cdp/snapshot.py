@@ -1134,6 +1134,7 @@ PAGE_HOOKS_JS = load_js("page_hooks.js")
 HIT_TEST_JS = load_js("hit_test.js")
 SCROLL_TEXT_JS = load_js("scroll_text.js")
 FORM_PROBE_JS = load_js("form_probe.js")
+STORAGE_PROBE_JS = load_js("storage_probe.js")
 
 
 def build_som_inject_js(max_marks: int = 120) -> str:

@@ -6,7 +6,7 @@ Default instance state lives in `~/.local/state/chrome-cdp/` (mode `0700` on Lin
 - `state.json` (`0600` on POSIX): PID, supervisor PID, port, bind address, WebSocket URL, launch flags, profile path, and log path.
 - `lock` (`0600` on POSIX): exclusive coordination lock (`flock` on POSIX, `msvcrt.locking` on Windows).
 - `active_target` (`0600`): remembered active tab target ID.
-- `pending-login.json` (`0600`, created only by `login --isolated`): unsaved isolated login URL, cookie metadata, and cookie values until the user confirms `login --save` or declines.
+- `pending-login.json` (`0600`, created only by `login --isolated`): unsaved isolated login URL plus cookie values and per-origin localStorage/sessionStorage/IndexedDB snapshots until the user confirms `login --save` or declines.
 - `session-cookies.json` (`0600`, created only by `login --save`): explicitly saved session-only cookies restored when the instance starts.
 - `chrome.log` (`0600`): browser stdout/stderr, rotated to `chrome.log.1` at 5 MiB.
 - `supervisor.log` (`0600`): supervisor crash-restart and memory watchdog log.

@@ -21,6 +21,7 @@ from chrome_cdp import (
     session,
     snapshot,
     state,
+    storage_state,
     targets,
 )
 from chrome_cdp.cli import common, lifecycle, mcp_cmd, supervisor
@@ -698,8 +699,12 @@ def test_login_save_confirmation_and_merge(
     )
     merged: list[list[dict[str, Any]]] = []
 
-    def fake_merge(cookies: list[dict[str, Any]]) -> profile_auth.MergeResult:
+    def fake_merge(
+        cookies: list[dict[str, Any]],
+        storage: list[dict[str, Any]] | None = None,
+    ) -> profile_auth.MergeResult:
         merged.append(cookies)
+        assert storage == []
         return profile_auth.MergeResult(
             added=1,
             overwritten=1,
@@ -749,20 +754,37 @@ def test_merge_login_to_default_targets_global_default_instance(
         merged.append((port, bind, cookies, session_store_dir))
         return profile_auth.MergeResult(added=1, overwritten=0, persistent=1, session_only=0)
 
+    storage_merged: list[tuple[int, str, list[dict[str, Any]]]] = []
+
+    def fake_merge_storage(
+        port: int,
+        bind: str,
+        entries: list[dict[str, Any]],
+    ) -> tuple[int, int, int, int]:
+        storage_merged.append((port, bind, entries))
+        return 1, 2, 1, 3
+
     def fake_stop(name: str) -> None:
         stopped.append(name)
 
     monkeypatch.setattr(common, "ensure_detached", fake_ensure)
     monkeypatch.setattr(common, "stop_instance", fake_stop)
     monkeypatch.setattr(profile_auth, "merge_cookies", fake_merge_cookies)
+    monkeypatch.setattr(storage_state, "merge_storage", fake_merge_storage)
 
     cookie = {"name": "SID", "value": "x", "domain": "app.test", "path": "/"}
-    result = lifecycle._merge_login_to_default([cookie])
+    storage = [{"origin": "https://app.test", "local": {"token": "x"}, "session": {}}]
+    result = lifecycle._merge_login_to_default([cookie], storage)
     assert result.added == 1
+    assert result.storage_origins == 1
+    assert result.storage_keys == 2
+    assert result.indexeddb_databases == 1
+    assert result.indexeddb_records == 3
     assert ensured[0].name == state.DEFAULT_INSTANCE
     assert ensured[0].port == 0
     assert ensured[0].headless is True
     assert merged == [(9222, "127.0.0.1", [cookie], home)]
+    assert storage_merged == [(9222, "127.0.0.1", storage)]
     assert stopped == [state.DEFAULT_INSTANCE]
 
 

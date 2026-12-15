@@ -2273,6 +2273,30 @@ class BrowserPage:
         finally:
             self._release_object(object_id)
 
+    def capture_storage(self, *, include_indexeddb: bool = False) -> dict[str, Any]:
+        """Capture current-origin localStorage/sessionStorage and optional IndexedDB."""
+        self.enable("Runtime")
+        mode = "full" if include_indexeddb else "light"
+        raw = self.eval_js(
+            f"({snapshot.STORAGE_PROBE_JS})({json.dumps(mode)}, null)",
+            await_promise=True,
+            timeout=15.0,
+        )
+        return raw if isinstance(raw, dict) else {}
+
+    def restore_storage(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Write captured localStorage/sessionStorage/IndexedDB into the current origin."""
+        self.enable("Runtime")
+        raw = self.eval_js(
+            f"({snapshot.STORAGE_PROBE_JS})('restore', {json.dumps(state, ensure_ascii=False)})",
+            await_promise=True,
+            timeout=20.0,
+        )
+        if not isinstance(raw, dict) or not raw.get("ok"):
+            error = raw.get("error") if isinstance(raw, dict) else "storage restore failed"
+            raise BrowserError(f"restore storage failed: {error}")
+        return raw
+
     def form_fields(self) -> list[dict[str, Any]]:
         """Return descriptors for visible form controls across open shadow roots and frames."""
         self.enable("Runtime")

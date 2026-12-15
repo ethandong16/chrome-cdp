@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +28,24 @@ class CookieSummary:
 
 
 @dataclass(frozen=True)
+class StorageSummary:
+    origins: int
+    local_keys: int
+    session_keys: int
+    indexeddb_databases: int
+    indexeddb_records: int
+
+
+@dataclass(frozen=True)
 class MergeResult:
     added: int
     overwritten: int
     persistent: int
     session_only: int
+    storage_origins: int = 0
+    storage_keys: int = 0
+    indexeddb_databases: int = 0
+    indexeddb_records: int = 0
 
 
 @dataclass(frozen=True)
@@ -41,6 +54,7 @@ class PendingLogin:
     source_instance: str
     created_at: float
     cookies: list[dict[str, Any]]
+    storage: list[dict[str, Any]] = field(default_factory=list)
 
 
 def summarize_cookies(cookies: list[dict[str, Any]]) -> CookieSummary:
@@ -75,24 +89,64 @@ def cookie_identity(cookie: dict[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
+def summarize_storage(entries: list[dict[str, Any]]) -> StorageSummary:
+    """Return non-secret counts for captured origin storage entries."""
+    local_keys = 0
+    session_keys = 0
+    databases = 0
+    records = 0
+    origins = 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("origin"):
+            continue
+        origins += 1
+        local = entry.get("local")
+        session = entry.get("session")
+        if isinstance(local, dict):
+            local_keys += len(local)
+        if isinstance(session, dict):
+            session_keys += len(session)
+        dbs = entry.get("indexeddb")
+        if isinstance(dbs, list):
+            databases += len(dbs)
+            for db in dbs:
+                if not isinstance(db, dict):
+                    continue
+                stores = db.get("stores")
+                if isinstance(stores, list):
+                    for store in stores:
+                        if isinstance(store, dict) and isinstance(store.get("records"), list):
+                            records += len(store["records"])
+    return StorageSummary(
+        origins=origins,
+        local_keys=local_keys,
+        session_keys=session_keys,
+        indexeddb_databases=databases,
+        indexeddb_records=records,
+    )
+
+
 def save_pending_login(
     directory: Path,
     *,
     url: str,
     source_instance: str,
     cookies: list[dict[str, Any]],
+    storage: list[dict[str, Any]] | None = None,
 ) -> PendingLogin:
     """Persist an isolated login snapshot in a private state file."""
     state.ensure_state_dir(directory)
     normalized_url = url or "about:blank"
     instance = source_instance or state.DEFAULT_INSTANCE
     created_at = time.time()
+    storage_entries = list(storage or [])
     payload: dict[str, Any] = {
         "version": 1,
         "url": normalized_url,
         "source_instance": instance,
         "created_at": created_at,
         "cookies": cookies,
+        "storage": storage_entries,
     }
     state.write_private_text(
         directory / PENDING_LOGIN_FILE,
@@ -103,6 +157,7 @@ def save_pending_login(
         source_instance=instance,
         created_at=created_at,
         cookies=list(cookies),
+        storage=storage_entries,
     )
 
 
@@ -119,6 +174,12 @@ def load_pending_login(directory: Path) -> PendingLogin | None:
     if not isinstance(raw_cookies, list):
         return None
     cookies = [item for item in raw_cookies if isinstance(item, dict)]
+    raw_storage = raw.get("storage")
+    storage = (
+        [item for item in raw_storage if isinstance(item, dict)]
+        if isinstance(raw_storage, list)
+        else []
+    )
     created = raw.get("created_at")
     created_at = (
         float(created)
@@ -130,6 +191,7 @@ def load_pending_login(directory: Path) -> PendingLogin | None:
         source_instance=str(raw.get("source_instance") or state.DEFAULT_INSTANCE),
         created_at=created_at,
         cookies=cookies,
+        storage=storage,
     )
 
 
@@ -151,11 +213,19 @@ def format_pending_login_notice(pending: PendingLogin) -> str:
     """Format a short, token-free reminder for the agent and user."""
     summary = summarize_cookies(pending.cookies)
     domains = ", ".join(summary.domains) or "unknown"
+    storage = summarize_storage(pending.storage)
+    storage_note = ""
+    if storage.origins:
+        storage_note = (
+            f"; storage: {storage.origins} origin(s), {storage.local_keys} local key(s), "
+            f"{storage.session_keys} session key(s), "
+            f"{storage.indexeddb_databases} IndexedDB DB(s)/{storage.indexeddb_records} record(s)"
+        )
     return (
         f"! login-detected: isolated login for {pending.url} has {summary.total} cookie(s) "
         f"({summary.persistent} persistent, {summary.session_only} session-only; "
-        f"domains: {domains}). Ask the user whether to save this login to the default "
-        f"profile; if yes, run `{save_command(pending.source_instance)} --yes`."
+        f"domains: {domains}{storage_note}). Ask the user whether to save this login to the "
+        f"default profile; if yes, run `{save_command(pending.source_instance)} --yes`."
     )
 
 

@@ -1333,6 +1333,55 @@ def test_select_by_value_calls_page_function(tmp_path: Path) -> None:
     assert calls and calls[0]["arguments"][0]["value"] == "ops"
 
 
+def test_capture_and_restore_storage(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method != "Runtime.evaluate":
+            return {}
+        expr = str(params.get("expression", ""))
+        seen.append(expr)
+        if "('restore'," in expr:
+            return {"result": {"value": {"ok": True, "local_count": 1, "session_count": 1}}}
+        if '("full", null)' in expr:
+            return {
+                "result": {
+                    "value": {
+                        "origin": "https://app.test",
+                        "local": {"token": "x"},
+                        "session": {"tab": "y"},
+                        "indexeddb": [{"name": "auth", "version": 1, "stores": []}],
+                    }
+                }
+            }
+        return {
+            "result": {
+                "value": {
+                    "origin": "https://app.test",
+                    "local": {"token": "x"},
+                    "session": {},
+                }
+            }
+        }
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    light = page.capture_storage()
+    assert light["local"] == {"token": "x"}
+    full = page.capture_storage(include_indexeddb=True)
+    assert full["indexeddb"][0]["name"] == "auth"
+    restored = page.restore_storage(full)
+    assert restored["ok"] is True
+    assert any("('restore'," in expr for expr in seen)
+
+    error_client: Any = _MockCDP(
+        lambda _m, _p: {"result": {"value": {"ok": False, "error": "origin mismatch"}}}
+    )
+    error_page = browser.BrowserPage(error_client, "T2", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="origin mismatch"):
+        error_page.restore_storage({"origin": "https://other.test"})
+
+
 def test_form_fields_and_fill_form_with_validation_notice(tmp_path: Path) -> None:
     state = {"filled": False}
 
