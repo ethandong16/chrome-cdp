@@ -10,6 +10,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - File downloads: `click` and other actions save downloads to the instance `downloads/` directory (or `CHROME_CDP_DOWNLOAD_DIR`) and report the completed path; `chrome-cdp download` (`browser_act download` and `run` `download` steps) triggers a target and waits for a completed download with optional `--out DIR` and timeout.
 - Network response bodies: `net --body` includes inline responses truncated to `--max-chars`, `--out DIR` writes full bodies to disk and returns paths, persisted fetch/XHR bodies are read from page hooks, and live CDP `Network.getResponseBody` data is captured for matching requests; `browser_net` exposes `body`, `out`, and `max_chars`.
 - `run` and MCP `browser_run` gain an `expect` step supporting text, selector/count/visibility/value, URL/title, JS predicates, console-error and failed-network checks, plus optional polling timeout.
+- `run --artifacts DIR` (and MCP `browser_run` `artifacts`) writes failure evidence on a failed pipeline: `failure.png`, `failure.snap.txt`, `console.json`, `net.json`, and `report.json`, returning their paths in the JSON report.
 
 ### Changed
 - Docs and security notes now describe the private `pending-login.json` and `session-cookies.json` state files used by explicit isolated login promotion.

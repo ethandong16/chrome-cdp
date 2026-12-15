@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -74,7 +75,15 @@ class _StubPage:
     def shot(self, path: Path | None = None, **_kw: Any) -> browser.ShotResult:
         if self.shot_error:
             raise OSError("permission denied writing screenshot")
+        if path is not None:
+            path.write_bytes(b"png")
         return browser.ShotResult(data=b"png", fmt="png", path=path)
+
+    def console_logs(self, wait_ms: int = 0) -> list[dict[str, Any]]:
+        return [{"level": "error", "text": "boom", "source": "app.js", "line": 1}]
+
+    def net_logs(self, wait_ms: int = 0, **_kw: Any) -> list[dict[str, Any]]:
+        return [{"method": "GET", "status": 500, "url": "https://example.com/fail"}]
 
     @contextlib.contextmanager
     def mock_requests(self, rules: list[mock.MockRule]) -> Iterator[mock.MockStats]:
@@ -163,6 +172,38 @@ def test_pipeline_expect_assertions() -> None:
     bad_option = pipeline.run_pipeline(page, [{"expect": {"bogus": True}}])
     assert bad_option["ok"] is False
     assert "unknown option" in bad_option["steps"][0]["error"]
+
+
+def test_pipeline_writes_failure_artifacts(tmp_path: Path) -> None:
+    page: Any = _StubPage()
+    out_dir = tmp_path / "artifacts"
+    report = pipeline.run_pipeline(
+        page,
+        [{"eval": "boom"}],
+        artifact_dir=out_dir,
+    )
+    assert report["ok"] is False
+    assert report["artifacts"]["screenshot"] == str(out_dir / "failure.png")
+    assert report["artifacts"]["snapshot"] == str(out_dir / "failure.snap.txt")
+    assert report["artifacts"]["console"] == str(out_dir / "console.json")
+    assert report["artifacts"]["net"] == str(out_dir / "net.json")
+    assert report["artifacts"]["report"] == str(out_dir / "report.json")
+    for key, path in report["artifacts"].items():
+        assert Path(path).exists(), key
+    saved_report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+    assert saved_report["ok"] is False
+    assert "boom" in saved_report["steps"][0]["error"]
+
+    # Passing runs do not create failure artifacts.
+    passing_dir = tmp_path / "passing"
+    ok_report = pipeline.run_pipeline(
+        page,
+        [{"text": {"selector": "h1"}}],
+        artifact_dir=passing_dir,
+    )
+    assert ok_report["ok"] is True
+    assert "artifacts" not in ok_report
+    assert not passing_dir.exists()
 
 
 def test_pipeline_runs_download_step() -> None:

@@ -592,6 +592,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             }
             if mock_rules is not None:
                 kwargs["mock_rules"] = mock_rules
+            if getattr(args, "artifacts", None):
+                kwargs["artifact_dir"] = Path(args.artifacts).expanduser()
             report = pipeline.run_pipeline(page, steps, **kwargs)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
@@ -921,5 +923,10 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         "--mock",
         metavar="PATH",
         help="JSON file mapping URL patterns to mocked responses, headers, or failures",
+    )
+    run_p.add_argument(
+        "--artifacts",
+        metavar="DIR",
+        help="on failure, write screenshot, snapshot, console, net, and report artifacts to DIR",
     )
     run_p.set_defaults(func=cmd_run)

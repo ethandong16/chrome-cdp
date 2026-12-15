@@ -112,6 +112,7 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
             },
             "saved": {"type": "object"},
+            "artifacts": {"type": "object"},
         },
         "required": ["ok", "url", "title", "steps", "saved"],
         "additionalProperties": False,
@@ -798,6 +799,13 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "isolated": {
                     "type": "boolean",
                     "description": "Run in a temporary isolated BrowserContext disposed on exit",
+                },
+                "artifacts": {
+                    "type": "string",
+                    "description": (
+                        "Write failure artifacts (screenshot, snapshot, console, net, report) "
+                        "to this directory"
+                    ),
                 },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
@@ -1598,6 +1606,11 @@ class NativeMCPServer:
                     steps,
                     stop_on_error=bool(args.get("stop_on_error", True)),
                     default_diff=bool(args.get("diff", False)),
+                    artifact_dir=(
+                        Path(str(args["artifacts"])).expanduser()
+                        if args.get("artifacts") is not None
+                        else None
+                    ),
                 )
             return _text_result(
                 json.dumps(report, ensure_ascii=False, indent=2),

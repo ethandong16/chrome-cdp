@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -438,6 +440,67 @@ def _exec_action(
     raise browser.BrowserError(f"unknown step action {action!r} (supported: {supported})")
 
 
+def _write_artifact_text(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    if os.name != "nt":
+        path.chmod(0o600)
+
+
+def _capture_failure_artifacts(
+    page: browser.BrowserPage,
+    report: dict[str, Any],
+    directory: Path,
+) -> None:
+    created = not directory.exists()
+    directory.mkdir(parents=True, exist_ok=True)
+    if created and os.name != "nt":
+        directory.chmod(0o700)
+    artifacts: dict[str, str] = {}
+    try:
+        shot_path = directory / "failure.png"
+        page.shot(shot_path, full_page=False)
+        if shot_path.exists():
+            if os.name != "nt":
+                shot_path.chmod(0o600)
+            artifacts["screenshot"] = str(shot_path)
+    except (browser.BrowserError, cdp.CDPError, OSError):
+        pass
+    try:
+        _, snap_text = page.snap(vision_hints=False)
+        snap_path = directory / "failure.snap.txt"
+        _write_artifact_text(snap_path, snap_text)
+        artifacts["snapshot"] = str(snap_path)
+    except (browser.BrowserError, cdp.CDPError, OSError):
+        pass
+    try:
+        console = page.console_logs(wait_ms=0)
+        console_path = directory / "console.json"
+        _write_artifact_text(
+            console_path,
+            json.dumps(console, ensure_ascii=False, indent=2),
+        )
+        artifacts["console"] = str(console_path)
+    except (browser.BrowserError, cdp.CDPError, OSError):
+        pass
+    try:
+        net_entries = page.net_logs(wait_ms=0)
+        net_path = directory / "net.json"
+        _write_artifact_text(
+            net_path,
+            json.dumps(net_entries[-100:], ensure_ascii=False, indent=2),
+        )
+        artifacts["net"] = str(net_path)
+    except (browser.BrowserError, cdp.CDPError, OSError):
+        pass
+    report_path = directory / "report.json"
+    artifacts["report"] = str(report_path)
+    report["artifacts"] = artifacts
+    _write_artifact_text(
+        report_path,
+        json.dumps(report, ensure_ascii=False, indent=2),
+    )
+
+
 def run_pipeline(
     page: browser.BrowserPage,
     steps: list[dict[str, Any]],
@@ -445,6 +508,7 @@ def run_pipeline(
     stop_on_error: bool = True,
     default_diff: bool = False,
     mock_rules: list[mock.MockRule] | None = None,
+    artifact_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Execute a sequential list of step objects against ``page``."""
     saved: dict[str, Any] = {}
@@ -521,4 +585,6 @@ def run_pipeline(
     }
     if mock_stats is not None:
         report["mock"] = mock_stats.to_dict()
+    if not ok and artifact_dir is not None:
+        _capture_failure_artifacts(page, report, artifact_dir)
     return report

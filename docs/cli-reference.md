@@ -153,6 +153,8 @@ chrome-cdp run '[
 
 `expect` steps assert conditions and return a clear failed step when they do not hold. They support `text`, `selector`, `count`, `visible`, `gone`, `value`, `url` (regex), `title`, `js`, `console_errors=false`, `net_failed=false`, and `timeout` seconds for polling async updates.
 
+Pass `--artifacts DIR` to `run` to capture failure evidence when a step fails: `failure.png`, `failure.snap.txt`, `console.json`, `net.json`, and `report.json` are written under `DIR` and their paths are added to the JSON report. Passing pipelines do not create an artifact directory.
+
 Pass `--diff` to include AX diffs on each action step, or `--continue-on-error` to keep running after a step fails.
 
 Pass `--isolated` to execute the pipeline inside a temporary CDP `BrowserContext` (`disposeOnDetach: true`) that does not read or modify the default profile's cookies, storage, or active tab; the context and its temporary snapshot cache files are disposed on exit. `--isolated` cannot be combined with `--target`.
@@ -191,7 +193,7 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
-In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; the same fields are available in `browser_run` steps.
+In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 
