@@ -120,11 +120,14 @@ chrome-cdp text [--markdown] [--selector main]
 chrome-cdp shot [OUT] [--som] [--full-page] [--selector CSS] [--format png|jpeg|webp]  # Defaults to ./chrome-cdp-shot.<fmt> unless --base64
 chrome-cdp console [-n 50] [--wait-ms 500]       # Console messages and page errors
 chrome-cdp net [--failed] [--type fetch,xhr] [--match REGEX] [-n 50] [--wait-ms 500]  # Resource timings and fetch/XHR requests
+chrome-cdp net --match "/api/" --body --out ./net-bodies --max-chars 0  # Save full response bodies to disk
 ```
 
 Downloads triggered by actions are saved under the instance's `downloads/` directory (override with `CHROME_CDP_DOWNLOAD_DIR`) and produce a `! downloaded <name> -> <path>` notice. `download` clicks a ref/selector/coordinate target and requires a completed download, optionally into `--out DIR` with `--timeout SECONDS`. Downloaded files remain on disk; only metadata and paths are returned to the agent.
 
 `drag` moves from a source target (`from_ref`, `--selector`, `--xy`) to a destination (`to_ref`, `--to-selector`, `--to-xy`) with an interpolated mouse press/move/release sequence; pass `--touch` for `touchStart`/`touchMove`/`touchEnd` events, and use `--steps` / `--duration-ms` to tune the path and timing. `scroll --touch` sends an `Input.dispatchTouchEvent` swipe at the target point opposite the scroll direction instead of a mouse wheel event and cannot be combined with `into-view` or `--text`.
+
+`net --body` reports response bodies captured from persisted fetch/XHR page hooks and live CDP network events. Bodies are included inline up to `--max-chars` (default 2000; set `0` to disable) and, when `--out DIR` is passed, full bodies are written to files under `DIR` with `body_path` and character counts returned instead of dumping large payloads into the model context.
 
 `hover` dispatches a real `mouseMoved` event over a ref, selector, or viewport point, so CSS hover menus and tooltips open before the next action. `console` merges `console.*` calls, page exceptions, and log entries; `net` merges navigation/resource timings, failed resource loads, and live fetch/XHR events. Both accept `-n` to limit the most recent entries and `--wait-ms` to collect live events before printing. Use `--json` for the raw entry list.
 
@@ -185,7 +188,7 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 - `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
-In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, and `scroll` accepts `touch: true` for a touch scroll swipe; the same fields are available in `browser_run` steps.
+In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, and `scroll` accepts `touch: true` for a touch scroll swipe; `browser_net` accepts `body`, `out`, and `max_chars`; the same fields are available in `browser_run` steps.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 

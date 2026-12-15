@@ -2021,6 +2021,89 @@ def test_click_with_upload_intercepts_file_chooser_and_cleans_up(tmp_path: Path)
     assert intercept_states[-2:] == [True, False]
 
 
+def test_net_logs_captures_inline_and_disk_bodies(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+
+    def _emit(method: str, params: dict[str, Any]) -> None:
+        client = holder["client"]
+        for callback in list(client._listeners.get(method, [])):
+            callback({"method": method, "params": params})
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Network.enable":
+            _emit(
+                "Network.requestWillBeSent",
+                {
+                    "requestId": "live-1",
+                    "type": "Fetch",
+                    "request": {"method": "GET", "url": "https://x.test/api/live"},
+                },
+            )
+            _emit(
+                "Network.responseReceived",
+                {
+                    "requestId": "live-1",
+                    "type": "Fetch",
+                    "response": {
+                        "status": 200,
+                        "url": "https://x.test/api/live",
+                        "mimeType": "application/json",
+                    },
+                },
+            )
+            _emit("Network.loadingFinished", {"requestId": "live-1"})
+        elif method == "Network.getResponseBody":
+            assert params["requestId"] == "live-1"
+            return {"body": '{"live":true}', "base64Encoded": False}
+        elif method == "Runtime.evaluate":
+            return {
+                "result": {
+                    "value": {
+                        "href": "https://x.test/page",
+                        "resources": [],
+                        "requests": [
+                            {
+                                "method": "GET",
+                                "url": "/api/hook",
+                                "status": 200,
+                                "failed": False,
+                                "type": "fetch",
+                                "content_type": "text/plain",
+                                "body": "hook-body-full-text",
+                                "body_length": 19,
+                                "body_truncated": False,
+                            }
+                        ],
+                    }
+                }
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    holder["client"] = client
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    out_dir = tmp_path / "bodies"
+    entries = page.net_logs(
+        wait_ms=0,
+        include_bodies=True,
+        body_out_dir=out_dir,
+        max_body_chars=6,
+    )
+    by_url = {entry["url"]: entry for entry in entries}
+    live = by_url["https://x.test/api/live"]
+    assert live["body"] == '{"live'
+    assert live["body_truncated"] is True
+    assert live["content_type"] == "application/json"
+    live_path = Path(live["body_path"])
+    assert live_path.read_text(encoding="utf-8") == '{"live":true}'
+
+    hook = by_url["https://x.test/api/hook"]
+    assert hook["body"] == "hook-b"
+    assert hook["body_truncated"] is True
+    assert hook["body_chars"] == 19
+    assert Path(hook["body_path"]).read_text(encoding="utf-8") == "hook-body-full-text"
+
+
 def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
     def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "Runtime.evaluate":

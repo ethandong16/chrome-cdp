@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import re
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
+
+from . import cdp
 
 # Console levels reported by the Log domain that differ from Runtime.consoleAPICalled.
 CONSOLE_LEVEL_ALIASES = {"warning": "warn", "verbose": "debug"}
@@ -237,6 +241,29 @@ def normalize_net_types(raw: Sequence[str] | str | None) -> set[str]:
     return result
 
 
+_BODY_EXTENSIONS = {
+    "application/json": ".json",
+    "text/html": ".html",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "application/xml": ".xml",
+    "text/xml": ".xml",
+    "application/javascript": ".js",
+    "text/javascript": ".js",
+}
+
+
+def _safe_body_filename(index: int, url: str, content_type: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    name = Path(parsed.path).name
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "body"
+    if "." not in name:
+        mime = content_type.split(";", 1)[0].strip().lower()
+        ext = _BODY_EXTENSIONS.get(mime, ".txt")
+        name += ext
+    return f"{index:03d}-{name[:120]}"
+
+
 def collect_net_logs(
     client: Any,
     enable_fn: Callable[[str], None],
@@ -246,6 +273,9 @@ def collect_net_logs(
     failed_only: bool = False,
     types: Sequence[str] | str | None = None,
     match: str | None = None,
+    include_bodies: bool = False,
+    body_out_dir: Path | None = None,
+    max_body_chars: int = 2000,
 ) -> list[dict[str, Any]]:
     """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
     allowed_types = normalize_net_types(types)
@@ -280,6 +310,7 @@ def collect_net_logs(
             slot["status"] = status
         slot["url"] = str(response.get("url") or slot.get("url") or "")
         slot["type"] = str(params.get("type") or slot.get("type") or "")
+        slot["mimeType"] = str(response.get("mimeType") or "")
 
     def _on_failed(event: dict[str, Any]) -> None:
         params = as_dict(event.get("params"))
@@ -310,6 +341,7 @@ def collect_net_logs(
 
     merged: dict[str, dict[str, Any]] = {}
     url_order: list[str] = []
+    hook_bodies: dict[str, dict[str, Any]] = {}
 
     def _entry(url: str) -> dict[str, Any]:
         if url not in merged:
@@ -387,9 +419,57 @@ def collect_net_logs(
             if isinstance(status, int):
                 entry["status"] = status
             entry["type"] = str(raw.get("type") or entry["type"] or "resource")
+            if raw.get("content_type"):
+                entry["content_type"] = str(raw.get("content_type"))
             _set_duration(entry, raw.get("duration"))
             if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
                 entry["failed"] = True
+            if include_bodies and isinstance(raw.get("body"), str):
+                hook_bodies[url] = {
+                    "body": raw["body"],
+                    "content_type": str(raw.get("content_type") or ""),
+                    "truncated": bool(raw.get("body_truncated")),
+                    "body_chars": int(raw.get("body_length") or len(raw["body"])),
+                }
+
+    live_bodies: dict[str, dict[str, Any]] = {}
+    if include_bodies:
+        for request_id in live_order:
+            raw = live[request_id]
+            url = _normalize_url(raw.get("url"))
+            status = raw.get("status")
+            if (
+                not url
+                or raw.get("failed")
+                or not raw.get("finished")
+                or not isinstance(status, int)
+                or status < 200
+                or status >= 400
+                or status in (204, 304)
+            ):
+                continue
+            try:
+                body_raw = client.send(
+                    "Network.getResponseBody",
+                    {"requestId": request_id},
+                    timeout=2.0,
+                )
+            except (cdp.CDPError, OSError, TimeoutError):
+                continue
+            body_value = body_raw.get("body")
+            if not isinstance(body_value, str):
+                continue
+            if body_raw.get("base64Encoded"):
+                try:
+                    body_value = base64.b64decode(body_value).decode("utf-8", errors="replace")
+                except (ValueError, TypeError):
+                    continue
+            live_bodies[url] = {
+                "body": body_value,
+                "content_type": str(raw.get("mimeType") or ""),
+                "truncated": False,
+                "body_chars": len(body_value),
+            }
 
     for request_id in live_order:
         raw = live[request_id]
@@ -418,4 +498,26 @@ def collect_net_logs(
         ]
     if match_re is not None:
         results = [entry for entry in results if match_re.search(str(entry.get("url") or ""))]
+    if include_bodies and results:
+        if body_out_dir is not None:
+            body_out_dir.mkdir(parents=True, exist_ok=True)
+        for index, entry in enumerate(results, start=1):
+            url = str(entry.get("url") or "")
+            body_info = live_bodies.get(url) or hook_bodies.get(url)
+            if body_info is None:
+                continue
+            body_text = str(body_info["body"])
+            content_type = str(body_info.get("content_type") or entry.get("content_type") or "")
+            if content_type:
+                entry["content_type"] = content_type
+            entry["body_chars"] = int(body_info.get("body_chars") or len(body_text))
+            entry["body_truncated"] = bool(body_info.get("truncated"))
+            if body_out_dir is not None:
+                body_path = body_out_dir / _safe_body_filename(index, url, content_type)
+                body_path.write_text(body_text, encoding="utf-8")
+                entry["body_path"] = str(body_path)
+            if max_body_chars > 0:
+                entry["body"] = body_text[:max_body_chars]
+                if len(body_text) > max_body_chars:
+                    entry["body_truncated"] = True
     return results

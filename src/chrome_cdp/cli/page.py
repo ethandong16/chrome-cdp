@@ -298,12 +298,17 @@ def _format_net_table(entries: list[dict[str, Any]]) -> str:
 
 def cmd_net(args: argparse.Namespace) -> int:
     def _do() -> int:
+        body_out = Path(args.out).expanduser() if getattr(args, "out", None) else None
+        include_bodies = bool(getattr(args, "body", False) or body_out is not None)
         with _open_page(args, auto_start=False) as page:
             entries = page.net_logs(
                 wait_ms=int(args.wait_ms),
                 failed_only=bool(args.failed),
                 types=args.types,
                 match=args.match,
+                include_bodies=include_bodies,
+                body_out_dir=body_out,
+                max_body_chars=int(getattr(args, "max_chars", 2000)),
             )
         limit = max(0, int(args.limit))
         if limit:
@@ -314,6 +319,16 @@ def cmd_net(args: argparse.Namespace) -> int:
             print("(no network requests)")
         else:
             print(_format_net_table(entries))
+            if include_bodies:
+                for entry in entries:
+                    if "body_path" in entry:
+                        print(
+                            f"body {entry['url']} -> {entry['body_path']} "
+                            f"({entry.get('body_chars', 0)} chars)"
+                        )
+                    elif "body" in entry:
+                        preview = str(entry["body"]).replace("\n", " ")
+                        print(f"body {entry['url']}: {preview}")
         return 0
 
     return _run_guarded(_do)
@@ -724,6 +739,18 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         help="filter by resource type (comma-separated or repeatable, e.g. fetch,xhr)",
     )
     net_p.add_argument("--match", metavar="REGEX", help="filter requests by URL regular expression")
+    net_p.add_argument(
+        "--body",
+        action="store_true",
+        help="include response bodies (inline up to --max-chars)",
+    )
+    net_p.add_argument("--out", metavar="DIR", help="write full response bodies to DIR")
+    net_p.add_argument(
+        "--max-chars",
+        type=int,
+        default=2000,
+        help="max inline body chars per entry (0 disables inline bodies)",
+    )
     net_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
     net_p.add_argument("--wait-ms", type=int, default=500, help="collect live events for this long")
     net_p.add_argument("--json", action="store_true")

@@ -585,6 +585,25 @@ def test_cmd_net_table_failed_filter_and_json(
     payload = json.loads(capsys.readouterr().out)
     assert len(payload) == 1 and payload[0]["status"] == 500
 
+    fake_page.net_result = [
+        {
+            "method": "GET",
+            "status": 200,
+            "type": "fetch",
+            "failed": False,
+            "url": "https://example.test/api/body",
+            "body_path": "/tmp/bodies/001-body.json",
+            "body_chars": 42,
+        }
+    ]
+    assert page.cmd_net(_parse(["net", "--body", "--out", "/tmp/bodies", "--max-chars", "0"])) == 0
+    _name, _args, kwargs = _last_call(fake_page)
+    assert kwargs["include_bodies"] is True
+    assert kwargs["body_out_dir"] == Path("/tmp/bodies")
+    assert kwargs["max_body_chars"] == 0
+    body_out = capsys.readouterr().out
+    assert "body https://example.test/api/body -> /tmp/bodies/001-body.json (42 chars)" in body_out
+
 
 def test_cmd_net_empty_message(fake_page: _FakePage, capsys: pytest.CaptureFixture[str]) -> None:
     assert page.cmd_net(_parse(["net"])) == 0

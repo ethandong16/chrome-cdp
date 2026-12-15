@@ -2111,6 +2111,9 @@ class BrowserPage:
         failed_only: bool = False,
         types: Sequence[str] | str | None = None,
         match: str | None = None,
+        include_bodies: bool = False,
+        body_out_dir: Path | None = None,
+        max_body_chars: int = 2000,
     ) -> list[dict[str, Any]]:
         """Merge resource timings, fetch/XHR ring buffers, and live Network events."""
         try:
@@ -2122,8 +2125,11 @@ class BrowserPage:
                 failed_only=failed_only,
                 types=types,
                 match=match,
+                include_bodies=include_bodies,
+                body_out_dir=body_out_dir,
+                max_body_chars=max_body_chars,
             )
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             raise BrowserError(str(exc)) from exc
 
     def _ensure_input_cleared(self, backend_id: int) -> None:

@@ -77,8 +77,24 @@ class _FakePage:
         failed_only: bool = False,
         types: Any = None,
         match: str | None = None,
+        include_bodies: bool = False,
+        body_out_dir: Path | None = None,
+        max_body_chars: int = 2000,
     ) -> list[dict[str, Any]]:
-        self.calls.append(("net", wait_ms, failed_only, types, match))
+        self.calls.append(
+            (
+                "net",
+                wait_ms,
+                failed_only,
+                types,
+                match,
+                {
+                    "include_bodies": include_bodies,
+                    "body_out_dir": body_out_dir,
+                    "max_body_chars": max_body_chars,
+                },
+            )
+        )
         return [
             {
                 "method": "GET",
@@ -1211,6 +1227,23 @@ def test_mcp_net_filters(
     assert reply is not None and "result" in reply
     net_call = next(c for c in fake.calls if c[0] == "net")
     assert net_call[3] == "fetch,xhr" and net_call[4] == "/upload/"
+
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_net",
+                "arguments": {"body": True, "out": "/tmp/net-bodies", "max_chars": 50},
+            },
+        }
+    )
+    assert reply is not None and "result" in reply
+    assert json.loads(reply["result"]["content"][0]["text"])
+    body_call = next(c for c in reversed(fake.calls) if c[0] == "net" and c[5]["include_bodies"])
+    assert body_call[5]["body_out_dir"] == Path("/tmp/net-bodies")
+    assert body_call[5]["max_body_chars"] == 50
 
 
 def test_mcp_wait_network_idle_and_scroll_text(

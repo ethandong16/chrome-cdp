@@ -151,6 +151,11 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                         "type": {"type": ["string", "null"]},
                         "failed": {"type": "boolean"},
                         "url": {"type": "string"},
+                        "content_type": {"type": "string"},
+                        "body_chars": {"type": "integer"},
+                        "body_truncated": {"type": "boolean"},
+                        "body_path": {"type": "string"},
+                        "body": {"type": "string"},
                     },
                 },
             },
@@ -835,6 +840,18 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Collect live events for this long in ms (default 500)",
                 },
+                "body": {
+                    "type": "boolean",
+                    "description": "Include response bodies inline up to max_chars",
+                },
+                "out": {
+                    "type": "string",
+                    "description": "Write full response bodies to this directory",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "description": "Max inline body chars per entry (default 2000; 0 disables)",
+                },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
             "additionalProperties": False,
@@ -1484,6 +1501,11 @@ class NativeMCPServer:
                 net_kwargs["types"] = str(args["type"])
             if args.get("match") is not None:
                 net_kwargs["match"] = str(args["match"])
+            body_out = Path(str(args["out"])).expanduser() if args.get("out") is not None else None
+            if args.get("body") or body_out is not None:
+                net_kwargs["include_bodies"] = True
+                net_kwargs["body_out_dir"] = body_out
+                net_kwargs["max_body_chars"] = int(args.get("max_chars", 2000))
             with self._connect(args) as page:
                 entries = page.net_logs(**net_kwargs)
             return _diagnostic_result(entries, args)

@@ -45,10 +45,24 @@
   window.addEventListener('unhandledrejection', (event) => {
     recordConsole('error', ['Uncaught (in promise) ' + format(event.reason)]);
   });
+  const MAX_BODY_CHARS = 1048576;
   const recordNet = (entry) => {
     try {
       netLog.push(entry);
       trim(netLog);
+      return entry;
+    } catch (_) {
+      return null;
+    }
+  };
+  const captureBody = (entry, body, contentType) => {
+    if (!entry || body === undefined || body === null) return;
+    try {
+      const text = typeof body === 'string' ? body : String(body);
+      entry.body_length = text.length;
+      entry.body_truncated = text.length > MAX_BODY_CHARS;
+      entry.body = text.length > MAX_BODY_CHARS ? text.slice(0, MAX_BODY_CHARS) : text;
+      if (contentType) entry.content_type = String(contentType);
     } catch (_) {}
   };
   window.addEventListener(
@@ -90,11 +104,17 @@
         if (requested) method = String(requested).toUpperCase();
       } catch (_) {}
       let settled = false;
-      const finish = (status, ok, failed) => {
+      const finish = (status, ok, failed, response) => {
         if (settled) return;
         settled = true;
         decInflight();
-        recordNet({
+        let contentType = '';
+        try {
+          if (response && response.headers && typeof response.headers.get === 'function') {
+            contentType = response.headers.get('content-type') || '';
+          }
+        } catch (_) {}
+        const entry = recordNet({
           method: method,
           url: url,
           status: status,
@@ -103,7 +123,19 @@
           failed: failed,
           type: 'fetch',
           timestamp: Date.now(),
+          content_type: contentType,
         });
+        if (entry && response && typeof response.clone === 'function') {
+          try {
+            response
+              .clone()
+              .text()
+              .then(
+                (text) => captureBody(entry, text, contentType),
+                () => {}
+              );
+          } catch (_) {}
+        }
       };
       incInflight();
       let promise;
@@ -115,7 +147,7 @@
       }
       return promise.then(
         (response) => {
-          finish(response.status, response.ok, !response.ok);
+          finish(response.status, response.ok, !response.ok, response);
           return response;
         },
         (error) => {
@@ -149,7 +181,13 @@
         'loadend',
         () => {
           settle();
-          recordNet({
+          let contentType = '';
+          try {
+            if (typeof this.getResponseHeader === 'function') {
+              contentType = this.getResponseHeader('content-type') || '';
+            }
+          } catch (_) {}
+          const entry = recordNet({
             method: request.method,
             url: request.url,
             status: this.status,
@@ -158,7 +196,16 @@
             failed: this.status === 0 || this.status >= 400,
             type: 'xhr',
             timestamp: Date.now(),
+            content_type: contentType,
           });
+          try {
+            const responseType = this.responseType || '';
+            if (entry && (responseType === '' || responseType === 'text')) {
+              captureBody(entry, this.responseText, contentType);
+            } else if (entry && responseType === 'json' && this.response !== undefined) {
+              captureBody(entry, JSON.stringify(this.response), contentType);
+            }
+          } catch (_) {}
         },
         { once: true }
       );
