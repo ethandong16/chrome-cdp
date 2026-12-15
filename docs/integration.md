@@ -28,6 +28,19 @@ chrome-cdp url work --ws
 chrome-cdp status work --json
 ```
 
+## When no browser is listening
+
+- `open`, `run`, `tabs new`, and MCP tool calls start Chrome automatically when the configured instance is not running. The built-in MCP servers are lazy: they start Chrome on the first tool call that needs a browser, not when the stdio server starts.
+- `view`, `handoff`, and page commands such as `snap`, `click`, `fill`, and `text` require an already running instance. They exit 1 with a message to run `chrome-cdp start` or `chrome-cdp open URL` first.
+- `status` and `url` exit 1 when the instance is stopped, stale, or unreachable (`url` prints `not running` to stderr). `ls` shows all known instances and their states.
+- `--attach` never launches Chrome; it fails when the external endpoint is unreachable and never signals that browser.
+- `chrome-cdp doctor` checks Chrome discovery, port availability, state permissions, and MCP tooling. `chrome-cdp guide` prints the full agent workflow without needing a browser.
+- If a supervised instance is restarting, wait for the supervisor and retry; `logs -n 100` shows Chrome output.
+
+```bash
+chrome-cdp status >/dev/null 2>&1 || chrome-cdp open https://example.com --snap
+```
+
 ## Playwright (Python, sync)
 
 ```python
@@ -100,13 +113,13 @@ The native and slim servers include a non-secret `! login-detected` reminder in 
 
 `chrome-cdp mcp` serves stdio JSON-RPC in three modes:
 
-- `--native`: built-in pure-Python server (11 tools, no Node.js required)
+- `--native`: built-in pure-Python server (12 tools, no Node.js required)
 - `--slim`: built-in pure-Python server (4 tools, smallest schema size)
 - `--devtools`: upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx`
 
 If none of those three flags is passed, `chrome-cdp mcp` uses `--devtools` when `CHROME_CDP_MCP_BIN` or `npx` is present and falls back to `--native` otherwise.
 
-The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser. In `--native` mode, clients negotiating MCP `2025-06-18` or later receive `outputSchema` and `structuredContent` alongside `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`; `--slim` omits `outputSchema` and `structuredContent` to stay compact.
+The native and slim servers start the configured Chrome instance on the first tool call that needs it and reuse that instance afterward. Launch flags such as `--port`, `--bind`, `--profile`, and `--attach` apply to that lazy launch. When `--supervise`, `--auto-restart`, or `--max-memory` is passed, `chrome-cdp mcp` routes the launch through a detached supervisor so crash recovery and memory limits stay active; without those flags it starts Chrome directly. `--attach` never launches a browser. In `--native` mode, clients negotiating MCP `2025-06-18` or later receive `outputSchema` and `structuredContent` alongside `content` for `browser_snap`, `browser_tabs`, `browser_run`, `browser_console`, and `browser_net`; `--slim` omits `outputSchema` and `structuredContent` to stay compact. Both built-in modes expose the workflow guide as resource `chrome-cdp://guide/core` and prompt `chrome_cdp_workflow`, plus a short `initialize.instructions` hint. Native mode also adds `browser_handoff`: it writes the message, starts a temporary loopback viewer (opening it in the default browser when possible), and blocks until a person presses Done or the timeout expires. Slim mode keeps its four tools; use CLI `chrome-cdp handoff` for human help.
 
 Replace `chrome-cdp` with its full path (for example `~/.local/bin/chrome-cdp`) if your client GUI does not inherit your shell `PATH`.
 
@@ -147,7 +160,7 @@ Or configure it by hand (`~/.config/opencode/opencode.json`):
 }
 ```
 
-Use `--native` instead of `--slim` for the full 11-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
+Use `--native` instead of `--slim` for the full 12-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
 
 ### Codex (`~/.codex/config.toml`)
 
@@ -276,7 +289,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
-- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `pending-login.json`, and `session-cookies.json`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
+- Run `chrome-cdp doctor` to check Chrome discovery, port availability, state directory permissions, state file modes, and MCP tooling. It expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `pending-login.json`, `session-cookies.json`, and `handoff.json`. It also verifies that `CHROME_CDP_MCP_BIN` is executable and reports whether `npx` is available for `--devtools`. The command exits with status 1 if a required check fails. Add `--json` for machine-readable output; the report is printed before the non-zero exit.
+- If a command reports that no browser is listening, run `chrome-cdp start` or `chrome-cdp open URL` first; `view`, `handoff`, and page actions require a running instance while `open`, `run`, `tabs new`, and MCP tool calls start Chrome lazily. `--attach` never launches a browser.
+- `view` and `handoff` bind only to `127.0.0.1` and print a URL containing a random token. Keep that URL local; do not expose it on a network. For remote viewing, use an SSH tunnel to the loopback port.
 - If a port is in use, check `chrome-cdp ls` or inspect listeners with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 - If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.
 - Set `CHROME_CDP_DEBUG=1` to print non-fatal CDP fallback diagnostics to stderr.

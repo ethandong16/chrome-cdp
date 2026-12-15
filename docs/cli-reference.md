@@ -41,9 +41,13 @@ Commands exit with status 0 on success and status 1 when the requested state or 
 - Other command failures, such as an invalid `--attach` URL or a refused operation, print an actionable message to stderr and return 1.
 - Invalid command-line usage handled by `argparse` returns 2.
 
-`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. On Linux and macOS it expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, and `active_target`, and warns when a file is readable by group or others; on Windows (experimental) it reports `windows-acl` for files under `%LOCALAPPDATA%\chrome-cdp`. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
+`doctor` reports the browser binary, port binding, state directory mode, and each state file mode. On Linux and macOS it expects `0700` on the state directory and `0600` on `state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `pending-login.json`, `session-cookies.json`, and `handoff.json`, and warns when a file is readable by group or others; on Windows (experimental) it reports `windows-acl` for files under `%LOCALAPPDATA%\chrome-cdp`. It also checks the MCP backends: `CHROME_CDP_MCP_BIN` must point to an executable file, and the built-in native server reports whether `npx` is available for `--devtools`. Missing `npx` does not fail the check because the native server needs no Node.js.
 
 These exit codes make the commands usable in shell conditions, for example `chrome-cdp status --json >/dev/null || chrome-cdp start`.
+
+### When no browser is listening
+
+`open`, `run`, `tabs new`, and MCP tool calls start Chrome lazily when the configured instance is not running. `view`, `handoff`, and page commands such as `snap` and `click` require a live instance; they exit 1 with an actionable message to run `chrome-cdp start` or `chrome-cdp open URL`. `status` and `url` return 1 when stopped, stale, or unreachable, and `doctor` returns 1 when a check fails. `--attach` never launches a browser and fails when the endpoint is unreachable. See the [integration guide](integration.md#when-no-browser-is-listening) for details.
 
 ## Launch flags and environment variables
 
@@ -86,6 +90,20 @@ chrome-cdp tabs prune [--keep N] [--blank-only] [--duplicates] [--isolated] [--m
 Pass `--isolated` to `tabs new` (or `open`) to create a fresh CDP `BrowserContext` with separate cookies, storage, and caches while keeping your authenticated default profile untouched. Isolated tabs are marked `[isolated]` in `tabs ls` (with `"isolated": true` and `"browserContextId"` in `--json`). Closing the last open page tab of an isolated context via `tabs close` or `tabs prune` automatically disposes that `BrowserContext` and removes its snapshot cache files. Run `tabs prune --isolated` to close all isolated tabs and dispose any remaining empty isolated contexts.
 
 `tabs ls` orders tabs most-recent-first, so `tabs new` and `open --new-tab` insert the new tab at index `[0]` and shift existing numeric indices. When `tabs new <url>` is given a non-blank URL, it waits for the initial navigation to commit before returning.
+
+## Live viewer, handoff, and guide
+
+```bash
+chrome-cdp view [--name NAME] [--target SPEC] [--port N] [--open] [--json]
+chrome-cdp handoff "message" [--name NAME] [--target SPEC] [--timeout SECONDS] [--open]
+chrome-cdp guide
+```
+
+`view` serves a live loopback-only viewer for the running instance on `127.0.0.1` (default port 0 picks a free port). It prints a URL containing a random per-process token, streams page frames from CDP, accepts clicks, scrolling, keys, and text, and polls the instance's private `handoff.json` file so pending handoff messages appear with a Done button. `--json` prints the viewer URL, port, instance, target, and page URL as one JSON line before serving; `--open` opens the URL in the default browser. `view` requires a running browser and exits 1 with a `start` / `open` hint otherwise.
+
+`handoff` prints its own temporary viewer URL, writes a private `0600` `handoff.json`, and blocks until a person presses Done in the viewer or `--timeout` seconds elapse (default 300). It requires a running browser; on success it prints `handoff completed` and removes the transient handoff file. On timeout or cancellation it exits 1. Snapshot again after it returns because the person may have changed the page. The viewer accepts page input, so treat its URL and token as credentials and keep them on loopback.
+
+`guide` prints the agent workflow (startup behavior, the snapshot/ref loop, waiting, isolation, login, and handoff) without requiring a browser. The same text is available to MCP clients as resource `chrome-cdp://guide/core` and prompt `chrome_cdp_workflow`.
 
 ## Page interaction
 
@@ -203,11 +221,13 @@ URL patterns match `*` and `?` wildcards (or a `regex:` prefix), with optional `
 
 `chrome-cdp mcp` serves newline-delimited JSON-RPC 2.0 over stdio in three modes:
 
-- `--native`: built-in pure-Python server with 11 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_console`, `browser_net`). `browser_open`, `browser_run`, and `browser_tabs` (`action="new"` and `action="prune"`) accept `isolated: true` to run in or clean up isolated CDP `BrowserContext` instances.
-- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time.
+- `--native`: built-in pure-Python server with 12 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_text`, `browser_eval`, `browser_wait`, `browser_shot`, `browser_tabs`, `browser_run`, `browser_handoff`, `browser_console`, `browser_net`). `browser_open`, `browser_run`, and `browser_tabs` (`action="new"` and `action="prune"`) accept `isolated: true` to run in or clean up isolated CDP `BrowserContext` instances. `browser_handoff` writes the handoff message, starts a temporary loopback viewer (opening it in the default browser when possible), and blocks until Done or timeout.
+- `--slim`: built-in pure-Python server with 4 tools (`browser_open`, `browser_snap`, `browser_act`, `browser_run`). It supports `isolated: true` on `browser_open` and `browser_run`, uses a compact `browser_run` step schema, and omits per-parameter descriptions so its tool list stays small; the server still rejects unknown step options at run time. Use the CLI `handoff` for human help with slim clients.
 - `--devtools`: bridges upstream `chrome-devtools-mcp` via `CHROME_CDP_MCP_BIN` or `npx` (disabling telemetry by default; pass `--usage-statistics`, `--performance-crux`, `--mcp-package`, or `-- <args>` to override).
 
 In the built-in servers, `browser_act` supports `drag` with `to_ref` / `to_selector` / `to_xy`, `touch`, `steps`, `duration_ms`, and `button`, `download` with `out` / `timeout`, `form` and `fill_form` (`values` object), and `scroll` accepts `touch: true` for a touch scroll swipe; `scroll` also accepts `until_end`, `max_steps`, and `load_more`, and `browser_wait` accepts `stable` / `stable_ms`; `browser_net` accepts `body`, `out`, and `max_chars`; `browser_run` accepts `artifacts` for failure evidence and supports the same step fields as `run`.
+
+Both built-in modes advertise `resources` and `prompts` in `initialize` and include a short workflow in `initialize.instructions`. `resources/list` exposes `chrome-cdp://guide/core` (read it with `resources/read`), and `prompts/list` exposes `chrome_cdp_workflow` (render it with `prompts/get`); both return the same workflow text as `chrome-cdp guide` without adding to the tool schema.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
 

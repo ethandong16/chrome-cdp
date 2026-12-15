@@ -12,9 +12,10 @@ It is pure Python: the WebSocket client, CDP client, and MCP server are all buil
 **Why it is different**
 
 - **No runtime dependencies.** The RFC 6455 WebSocket client, CDP client, and stdio MCP server ship in the package and use only the standard library.
-- **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.5% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 4,594 characters. All three numbers come from scripts in `benchmarks/`.
+- **Small LLM payloads.** On the 30-row synthetic dashboard benchmark, a compressed snapshot is 3,168 characters against 237,810 for raw `getFullAXTree` JSON, and a fill diff is 77 characters. On the larger local fixture page, a snapshot is 14.5% of raw HTML and a click diff is 1.4% of a full snapshot. The 4-tool `--slim` MCP schema is 4,594 characters and the 12-tool native schema is 26,400 characters. All of these numbers come from scripts in `benchmarks/`.
 - **Sessions survive the headless switch.** `chrome-cdp login` opens a visible window on the same profile for SSO, 2FA, or CAPTCHAs, captures session-only cookies in memory, and resumes headless when the window closes. `login --isolated` keeps the default profile untouched and only promotes the cookies after the user confirms with `login --save`.
 - **Built for long-running agents.** Named instances, crash auto-restart with backoff, an RSS watchdog, and loopback-only defaults keep a browser available across many tool calls.
+- **Human handoff when a person is needed.** `chrome-cdp view` serves a loopback live viewer with a random token, and `chrome-cdp handoff "..."` (or MCP `browser_handoff`) blocks until a person presses Done or the timeout expires.
 
 ![chrome-cdp demo](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
 
@@ -26,7 +27,7 @@ Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edg
 uv tool install chrome-cdp
 ```
 
-`pipx install chrome-cdp` works as an alternative. Then drive a browser:
+`pipx install chrome-cdp` works as an alternative, and `uvx chrome-cdp` runs the CLI without a persistent install. Every feature uses only the Python standard library. Then drive a browser:
 
 ```bash
 chrome-cdp start
@@ -66,6 +67,21 @@ chrome-cdp login --save --yes
 
 `login --save` merges cookies only into the global `default` instance's profile through CDP, never by copying Chrome profile directories. `--save` without `--yes` asks for an interactive `[y/N]` confirmation. Session-only cookies are stored in a private `0600` state file (`session-cookies.json`) and restored when the default instance starts.
 
+### Human handoff and live viewer
+
+Watch or drive the running tab from any local browser, or pause an agent until a person finishes a login, CAPTCHA, or confirmation:
+
+```bash
+chrome-cdp view --open
+chrome-cdp handoff "Finish the login, then press Done" --timeout 300
+```
+
+`view` serves a loopback-only live viewer at a printed `127.0.0.1` URL with a random per-process token. `handoff` also prints a viewer URL, shows the message with a Done button, and blocks until Done or timeout; snapshot again after it returns. MCP `--native` exposes `browser_handoff` with the same behavior and opens the temporary viewer in the default browser when possible. `--slim` keeps its four core tools; use the CLI `handoff` with slim clients. `chrome-cdp guide` prints the agent workflow, and MCP also serves it as resource `chrome-cdp://guide/core`.
+
+### When no browser is listening
+
+`chrome-cdp open URL`, `chrome-cdp run`, `chrome-cdp tabs new`, and MCP tool calls start Chrome automatically when it is not running. `chrome-cdp view`, `chrome-cdp handoff`, and page commands such as `snap` and `click` require an already running instance; they exit 1 with a message telling you to run `chrome-cdp start` or `chrome-cdp open URL`. `status` and `url` exit 1 when the instance is stopped, stale, or unreachable, while `doctor` checks Chrome discovery, the port, state permissions, and MCP tooling. `--attach` never launches Chrome and fails when its endpoint is unreachable. See the [integration guide](docs/integration.md#when-no-browser-is-listening).
+
 ### Other install methods
 
 From source:
@@ -76,12 +92,19 @@ cd chrome-cdp
 uv tool install --editable .
 ```
 
+Release wheels, source archives, and `SHA256SUMS` are attached to every GitHub release. Verify downloaded artifacts before installing:
+
+```bash
+sha256sum -c SHA256SUMS       # Linux
+shasum -a 256 -c SHA256SUMS   # macOS
+```
+
 ## How it compares
 
 | Capability | chrome-cdp | chrome-devtools-mcp | Playwright MCP | Puppeteer |
 | --- | --- | --- | --- | --- |
 | Runtime dependencies | none (stdlib) | Node.js | Node.js, Playwright browsers | Node.js, Chrome download |
-| MCP tool schema size | 4,594 chars (4 tools), 25,745 chars (11 tools) | not measured here | not measured here | no MCP server |
+| MCP tool schema size | 4,594 chars (4 tools), 26,400 chars (12 tools) | not measured here | not measured here | no MCP server |
 | Compressed AX snapshot with diffs | yes, compressed tree plus incremental diffs and `snap --find` search | partial, snapshot without diffs | partial, aria snapshot + `browser_find` search, without diffs | no |
 | Headed SSO login takeover | yes, isolated-profile `login` resumes headless and restores session-only cookies | partial, `--autoConnect` attaches to your running Chrome (144+, remote debugging on); no isolated-profile login→headless flow | partial, headed browser with persistent profile | no |
 | Multi-instance with crash supervisor | yes, named instances, auto-restart, RSS watchdog | no | no | no |
@@ -136,13 +159,13 @@ Snapshots stitch both same-origin and out-of-process child iframe AX subtrees un
 
 - Reuse one running browser across shell scripts, Playwright or Puppeteer connections, and AI agents instead of cold-starting Chrome for each run.
 - Keep authenticated sessions in a persistent profile while running clean, disposable tasks inside temporary CDP `BrowserContext` instances (`run --isolated`, `open --isolated`, `tabs new --isolated`, `tabs prune --isolated`, `login --isolated`, and MCP `isolated: true`). Run `chrome-cdp login https://...` to open a visible window on the same profile for SSO, 2FA, or CAPTCHAs, then return to headless mode when the window closes. Use `login --isolated` when the default profile must stay untouched until the user confirms saving with `login --save`; session-only cookies created during login are captured in memory and restored after the restart, and explicitly saved ones live in a private state file. `--keep-headed` resumes in a visible window for sites that bind sessions to browser memory or headed fingerprints.
-- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 4,594 characters and the 11-tool native schema is 25,745 characters. Mouse and touch drags plus touch scroll swipes use real CDP input events and report the usual compact AX diff.
+- Reduce prompt and tool payload size via compressed AX trees, incremental diffs, sequential JSON `run` batches, and a `--slim` MCP mode. Measured with `benchmarks/compare.py`, the 4-tool slim schema is 4,594 characters and the 12-tool native schema is 26,400 characters. Mouse and touch drags plus touch scroll swipes use real CDP input events and report the usual compact AX diff.
 - Ship without Node.js. A pure-Python RFC 6455 WebSocket client, CDP client, and stdio MCP server are built in, while `chrome-cdp mcp --devtools` still bridges upstream `chrome-devtools-mcp` when preferred.
 - Enforce safe local defaults: bind to `127.0.0.1`, keep Chrome's sandbox on, store state under `0700` directories and `0600` files on POSIX (or `%LOCALAPPDATA%\chrome-cdp` user-profile ACLs on Windows), serialize state changes with blocking file locks (`flock` on POSIX, `msvcrt.locking` on Windows), bypass `HTTP_PROXY` and `ALL_PROXY` for local CDP probes, and verify exact `--user-data-dir=` boundaries before signaling a PID.
 
 ## Documentation
 
-- [CLI reference](docs/cli-reference.md) — lifecycle, launch options, tabs, page actions, and MCP modes.
+- [CLI reference](docs/cli-reference.md) — lifecycle, launch options, tabs, page actions, live viewer/handoff, and MCP modes.
 - [Integration guide](docs/integration.md) — Playwright, Puppeteer, MCP clients, SSH, and OS services.
 - [Benchmarks](docs/benchmarks.md) — methodology, reproducible commands, and measured results.
 - [State files and security](docs/state-files.md) — state layout, permissions, and security considerations.

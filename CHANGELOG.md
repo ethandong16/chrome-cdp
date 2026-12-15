@@ -4,6 +4,17 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+- Loopback live viewer via `chrome-cdp view` (and `--json` / `--open`): serves a token-protected page on `127.0.0.1` with live page frames, click/scroll/keyboard/text input, and pending handoff messages; no token or viewer config is written to disk.
+- Human handoff via `chrome-cdp handoff "message" [--timeout SECONDS]`, native MCP `browser_handoff`, and transient `0600` `handoff.json` state: a person presses Done in the viewer and the command/tool blocks until then or times out; MCP opens the temporary viewer in the default browser when possible. `--slim` stays at four tools and uses CLI `handoff`.
+- Agent workflow guide via `chrome-cdp guide`, MCP resource `chrome-cdp://guide/core`, MCP prompt `chrome_cdp_workflow`, and `initialize.instructions`; native MCP now exposes 12 tools (slim remains 4).
+- Release workflow generates and verifies `SHA256SUMS` in the verify stage so dry-run artifacts and GitHub releases include checksums; README and SECURITY document verifying downloaded artifacts.
+- Documentation explains what to do when no browser is listening, including which commands auto-start Chrome, which require a running instance, `status`/`url` exit behavior, `--attach`, and `doctor`; `require_running` errors now suggest both `start` and `open URL`.
+
+### Changed
+- `doctor` and `state.tighten_permissions()` include `handoff.json`; docs and state/security references describe the transient handoff file and loopback viewer token model.
+- Updated measured MCP schema sizes for the 12-tool native server (`26,400` characters; slim remains 4 tools at `4,594` characters).
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
