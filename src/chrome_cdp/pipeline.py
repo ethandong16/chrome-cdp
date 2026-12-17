@@ -532,6 +532,7 @@ def _capture_failure_artifacts(
     page: browser.BrowserPage,
     report: dict[str, Any],
     directory: Path,
+    console: list[dict[str, Any]],
 ) -> None:
     created = not directory.exists()
     directory.mkdir(parents=True, exist_ok=True)
@@ -555,7 +556,8 @@ def _capture_failure_artifacts(
     except (browser.BrowserError, cdp.CDPError, OSError):
         pass
     try:
-        console = page.console_logs(wait_ms=0)
+        if not console:
+            console = page.console_logs(wait_ms=0)
         console_path = directory / "console.json"
         _write_artifact_text(
             console_path,
@@ -595,6 +597,7 @@ def run_pipeline(
     """Execute a sequential list of step objects against ``page``."""
     saved: dict[str, Any] = {}
     log: list[dict[str, Any]] = []
+    console: list[dict[str, Any]] = []
     ok = True
 
     mock_ctx = (
@@ -651,6 +654,8 @@ def run_pipeline(
                 OSError,
             ) as exc:
                 ok = False
+                if artifact_dir is not None and isinstance(exc, browser.ExpectError):
+                    console.extend(exc.console)
                 log.append({"step": idx, "action": action, "ok": False, "error": str(exc)})
                 if stop_on_error:
                     break
@@ -668,5 +673,10 @@ def run_pipeline(
     if mock_stats is not None:
         report["mock"] = mock_stats.to_dict()
     if not ok and artifact_dir is not None:
-        _capture_failure_artifacts(page, report, artifact_dir)
+        if console and not stop_on_error:
+            # Keep messages from later steps without repeating the same page buffer.
+            with contextlib.suppress(browser.BrowserError, cdp.CDPError, OSError):
+                console.extend(page.console_logs(wait_ms=0))
+            console = list({tuple(item.items()): item for item in console}.values())
+        _capture_failure_artifacts(page, report, artifact_dir, console)
     return report

@@ -23,7 +23,7 @@ Defaults that limit exposure:
 - `chrome-profile/` stores browser cookies, session tokens, history, and local storage for logged-in sessions.
 - `cache/*.json` stores accessibility snapshots for ref resolution and diffs. `--redact` controls displayed values. The cache can still contain unredacted field values, page text, and URLs.
 - `chrome.log` and `supervisor.log` capture browser and supervisor stdout/stderr.
-- Screenshots, downloads, `net --out` response bodies, and `run --artifacts` reports can contain private page data. Each retry can produce a separate body file. Output paths can be outside the state directory. `shot PATH` can overwrite an existing file.
+- Screenshots, downloads, `net --out` response bodies, and `run --artifacts` reports can contain private page data. Each retry can produce a separate body file. `console.json` can include messages from a failed assertion even after the page changes. Output paths can be outside the state directory. `shot PATH` can overwrite an existing file.
 - `pending-login.json` stores the login URL, cookies, and per-origin `localStorage`, `sessionStorage`, and IndexedDB snapshots from `login --isolated`. The confirmation prompt and `! login-detected` reminder show the URL, domains, and counts without cookie or storage values.
 - `login --save` merges cookies and site storage into the managed `default` profile after confirmation. Declining discards the pending login. If a cookie write fails, the command attempts to roll it back. A later storage error can leave the cookies in place.
 - Explicitly saved session-only cookies persist in `session-cookies.json`. Ordinary `login`, `restart`, and supervisor restarts keep session cookie snapshots in memory.

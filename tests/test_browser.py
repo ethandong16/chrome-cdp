@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from chrome_cdp import browser, cdp, snapshot
+from chrome_cdp import browser, cdp, pipeline, snapshot
 
 
 class _MockCDP:
@@ -1088,6 +1089,25 @@ def test_console_logs_merges_replay_ring_and_exceptions(tmp_path: Path) -> None:
     assert logs[2]["line"] == 10
     assert not client._listeners.get("Runtime.consoleAPICalled")
     assert not client._listeners.get("Log.entryAdded")
+
+
+@pytest.mark.parametrize("timeout", [0.0, 0.1])
+def test_expect_keeps_one_shot_console_error_in_artifacts(tmp_path: Path, timeout: float) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Log.enable":
+            entry = {"level": "error", "text": "Permissions policy violation", "url": "app.js"}
+            for callback in client._listeners["Log.entryAdded"]:
+                callback({"params": {"entry": entry}})
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    report = pipeline.run_pipeline(
+        page, [{"expect": {"console_errors": False, "timeout": timeout}}], artifact_dir=tmp_path
+    )
+    assert not report["ok"]
+    logs = json.loads((tmp_path / "console.json").read_text(encoding="utf-8"))
+    assert [(e["level"], e["text"]) for e in logs] == [("error", "Permissions policy violation")]
 
 
 def test_net_logs_merges_sources_and_filters_failures(tmp_path: Path) -> None:

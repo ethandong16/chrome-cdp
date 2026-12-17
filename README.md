@@ -63,7 +63,7 @@ If `snap`, `click`, `view`, or `handoff` reports that the instance is stopped, r
 
 ### Diagnosing failures
 
-Use `chrome-cdp net --failed --body --json` to inspect failed attempts even after a successful retry at the same URL.
+Use `chrome-cdp net --failed --body --json` to inspect failed attempts even after a successful retry at the same URL. For a failed `expect` step, `run --artifacts DIR` saves the console messages observed by the assertion in `DIR/console.json`.
 
 ### Other install methods
 

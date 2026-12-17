@@ -19,6 +19,7 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ### Fixed
 - `net` and `browser_net` keep separate statuses and response bodies for repeated requests to the same URL. `--failed` no longer attributes an earlier failure to a successful retry.
 - Primary clicks on a control now accept icons inside its associated label. Unrelated overlays still block the click.
+- A console error seen during `expect` survives polling and is saved in `console.json` when the pipeline fails.
 - `browser_act` validation in the native/slim MCP server now accepts `form`, `fill_form`, `drag`, `download`, and semantic `role`/`text` locators on supported actions instead of rejecting them before dispatch.
 - `browser_snap` now includes the rendered `snapshot` text in `structuredContent` (and `outputSchema`) under MCP `2025-06-18`, so clients that surface `structuredContent` instead of `content[0].text` still receive the snapshot tree and `[eN]` refs.
 - Linux Chrome discovery (`find_chrome()`) now falls back to standard absolute paths (`/usr/bin/...`, `/usr/local/bin/...`, `/snap/bin/chromium`, `/opt/...`, `~/.local/bin/...`) when launched under a stripped service `PATH`.

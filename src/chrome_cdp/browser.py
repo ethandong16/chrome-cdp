@@ -211,6 +211,14 @@ class ShotResult:
         return "\n".join(lines)
 
 
+class ExpectError(BrowserError):
+    """Keep the diagnostic sample that triggered an assertion for failure artifacts."""
+
+    def __init__(self, failures: list[str], console: list[dict[str, Any]]) -> None:
+        super().__init__("expect failed: " + "; ".join(failures))
+        self.console = console
+
+
 class BrowserPage:
     """High-level CDP handle bound to a single Chrome page target."""
 
@@ -3111,6 +3119,8 @@ class BrowserPage:
             raise BrowserError(f"invalid expect url regex {url!r}: {exc}") from exc
 
         deadline = time.monotonic() + max(0.0, timeout)
+        entries: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
         while True:
             failures: list[str] = []
             if text is not None:
@@ -3193,8 +3203,10 @@ class BrowserPage:
                 if not result:
                     failures.append(f"js predicate {js!r} was false")
             if console_errors is not None:
-                entries = self.console_logs(wait_ms=0)
-                errors = [entry for entry in entries if entry.get("level") == "error"]
+                # Log.enable can deliver an error only once, even across multiple polls.
+                if not errors:
+                    entries = self.console_logs(wait_ms=0)
+                    errors = [entry for entry in entries if entry.get("level") == "error"]
                 if console_errors and not errors:
                     failures.append("expected at least one console error")
                 elif not console_errors and errors:
@@ -3224,8 +3236,8 @@ class BrowserPage:
                 if net_failed is not None:
                     labels.append(f"net_failed={net_failed}")
                 return f"expect ok: {'; '.join(labels)}"
-            if time.monotonic() >= deadline:
-                raise BrowserError("expect failed: " + "; ".join(failures))
+            if (console_errors is False and errors) or time.monotonic() >= deadline:
+                raise ExpectError(failures, entries)
             time.sleep(0.12)
 
     def wait(
