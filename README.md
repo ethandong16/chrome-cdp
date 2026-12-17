@@ -61,6 +61,10 @@ Pressing Done resumes the script. Check the new snapshot to see whether the logi
 
 If `snap`, `click`, `view`, or `handoff` reports that the instance is stopped, run `chrome-cdp start` or `chrome-cdp open URL` and retry. `open`, `run`, and `tabs new` start Chrome automatically. With `--attach`, start the external browser yourself. If startup fails, run `chrome-cdp doctor` and check the [integration guide](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#when-no-browser-is-listening).
 
+### Diagnosing failures
+
+Use `chrome-cdp net --failed --body --json` to inspect failed attempts even after a successful retry at the same URL.
+
 ### Other install methods
 
 To install from source, clone the repository and run `uv tool install` from the checkout.

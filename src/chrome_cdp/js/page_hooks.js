@@ -46,6 +46,7 @@
     recordConsole('error', ['Uncaught (in promise) ' + format(event.reason)]);
   });
   const MAX_BODY_CHARS = 1048576;
+  let requestOrder = 0;
   const recordNet = (entry) => {
     try {
       netLog.push(entry);
@@ -96,6 +97,7 @@
     const originalFetch = window.fetch;
     window.fetch = function (input, init) {
       const started = performance.now();
+      const order = ++requestOrder;
       let url = '';
       let method = 'GET';
       try {
@@ -117,6 +119,8 @@
         const entry = recordNet({
           method: method,
           url: url,
+          start: performance.timeOrigin + started,
+          order,
           status: status,
           ok: ok,
           duration: performance.now() - started,
@@ -170,6 +174,7 @@
     XMLHttpRequest.prototype.send = function () {
       const request = this.__chrome_cdp_request || { method: 'GET', url: '' };
       const started = performance.now();
+      const order = ++requestOrder;
       let settled = false;
       const settle = () => {
         if (settled) return;
@@ -190,6 +195,8 @@
           const entry = recordNet({
             method: request.method,
             url: request.url,
+            start: performance.timeOrigin + started,
+            order,
             status: this.status,
             ok: this.status >= 200 && this.status < 400,
             duration: performance.now() - started,

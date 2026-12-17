@@ -19,13 +19,18 @@ CONSOLE_LEVEL_ALIASES = {"warning": "warn", "verbose": "debug"}
 
 # Map PerformanceResourceTiming initiatorType names onto CDP resource types.
 NET_TYPE_ALIASES = {"xmlhttprequest": "xhr", "img": "image"}
+# Initiator names such as "link" and "css" need not equal the CDP resource type.
+_DISTINCT_NET_TYPES = {"fetch", "xhr", "document", "preflight"}
+# Allow for the delay between the page calling fetch/send and Chrome starting the request.
+_MAX_START_SKEW_MS = 50
 
-NET_LOG_JS = r"""(() => ({
+NET_LOG_JS = r"""((includeBodies) => ({
   href: String(location.href || ''),
   navigations: (performance.getEntriesByType
     ? performance.getEntriesByType('navigation') : []).map((entry) => ({
       name: entry.name,
       type: 'document',
+      start: performance.timeOrigin + entry.startTime,
       duration: entry.duration,
       status: typeof entry.responseStatus === 'number' ? entry.responseStatus : null,
     })),
@@ -33,12 +38,14 @@ NET_LOG_JS = r"""(() => ({
     ? performance.getEntriesByType('resource') : []).map((entry) => ({
       name: entry.name,
       type: entry.initiatorType,
+      start: performance.timeOrigin + entry.startTime,
       duration: entry.duration,
       transferSize: entry.transferSize,
       status: typeof entry.responseStatus === 'number' ? entry.responseStatus : null,
     })),
-  requests: window.__chrome_cdp_net || [],
-}))()"""
+  requests: !Array.isArray(window.__chrome_cdp_net) ? [] : includeBodies
+    ? window.__chrome_cdp_net : window.__chrome_cdp_net.map(entry => ({...entry, body: undefined})),
+}))"""
 
 CONSOLE_LOG_JS = "window.__chrome_cdp_console || []"
 
@@ -284,14 +291,10 @@ def collect_net_logs(
     except re.error as exc:
         raise ValueError(f"invalid --match regex {match!r}: {exc}") from exc
     live: dict[str, dict[str, Any]] = {}
-    live_order: list[str] = []
 
     def _slot(params: dict[str, Any]) -> dict[str, Any]:
         request_id = str(params.get("requestId") or "")
-        if request_id not in live:
-            live[request_id] = {}
-            live_order.append(request_id)
-        return live[request_id]
+        return live.setdefault(request_id, {})
 
     def _on_request(event: dict[str, Any]) -> None:
         params = as_dict(event.get("params"))
@@ -300,6 +303,8 @@ def collect_net_logs(
         slot["method"] = str(request.get("method") or "")
         slot["url"] = str(request.get("url") or "")
         slot["type"] = str(params.get("type") or "")
+        if isinstance(params.get("wallTime"), (int, float)):
+            slot["start"] = params["wallTime"] * 1000
 
     def _on_response(event: dict[str, Any]) -> None:
         params = as_dict(event.get("params"))
@@ -334,27 +339,73 @@ def collect_net_logs(
         enable_fn("Network")
         enable_fn("Runtime")
         client.poll_events(timeout=max(0.0, wait_ms / 1000.0))
-        data = eval_fn(NET_LOG_JS, await_promise=False, timeout=5.0)
+        data = eval_fn(
+            f"{NET_LOG_JS}({json.dumps(include_bodies)})", await_promise=False, timeout=5.0
+        )
     finally:
         for method, callback in listeners:
             remove_event_listener(client, method, callback)
 
-    merged: dict[str, dict[str, Any]] = {}
-    url_order: list[str] = []
-    hook_bodies: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    available: dict[str, list[dict[str, Any]]] = {}
 
-    def _entry(url: str) -> dict[str, Any]:
-        if url not in merged:
-            merged[url] = {
-                "method": None,
-                "status": None,
-                "duration_ms": None,
-                "type": None,
-                "failed": False,
-                "url": url,
-            }
-            url_order.append(url)
-        return merged[url]
+    def _index_previous_sources() -> None:
+        # Each source may contribute at most once to a request, even for identical retries.
+        available.clear()
+        for row in results:
+            available.setdefault(row["url"], []).append(row)
+
+    def _entry(url: str, raw: dict[str, Any]) -> dict[str, Any]:
+        # Resource timings are in start order, hooks fire in completion order, and CDP
+        # can see only the tail. Match the closest compatible start on the same clock.
+        status = raw.get("status")
+        failed = bool(raw.get("failed")) or (isinstance(status, int) and status >= 400)
+        # A live request still awaiting headers cannot be an earlier completed attempt.
+        pool = available.get(url, []) if status is not None or failed else []
+        start = raw.get("start")
+        kind = canonical_net_type(raw.get("type"))
+        best = None
+        distance = float("inf")
+        for i, row in enumerate(pool):
+            if row["method"] and raw.get("method") and row["method"] != raw["method"]:
+                continue
+            if row["status"] is not None and row["failed"] != failed:
+                continue
+            if row["status"] and status and row["status"] != status:
+                continue
+            other_kind = canonical_net_type(row["type"])
+            if (
+                kind
+                and other_kind
+                and kind != other_kind
+                and (kind in _DISTINCT_NET_TYPES or other_kind in _DISTINCT_NET_TYPES)
+            ):
+                continue
+            other = row["_sort"][0]
+            if isinstance(start, (int, float)) and other is not None:
+                delta = abs(start - other)
+                if delta > _MAX_START_SKEW_MS:
+                    continue
+            else:
+                delta = _MAX_START_SKEW_MS  # Fall back to occurrence order without timestamps.
+            if delta < distance:
+                best, distance = i, delta
+                if delta < 1 or start is None:
+                    break
+        if best is not None:
+            row = pool.pop(best)
+        else:
+            row = dict(method=None, status=None, duration_ms=None, type=None, failed=False, url=url)
+            row["_sort"] = (None, 0)
+            results.append(row)
+        if isinstance(start, (int, float)):
+            # Hooks record dispatch order before requests can finish out of order in one tick.
+            order = raw.get("order")
+            row["_sort"] = (start, order if isinstance(order, int) else 0)
+        if isinstance(status, int) and status > 0:
+            row["status"] = status
+        row["failed"] = failed
+        return row
 
     payload = as_dict(data)
     base_url = str(payload.get("href") or "")
@@ -362,89 +413,101 @@ def collect_net_logs(
     def _normalize_url(raw: Any) -> str:
         url = str(raw or "")
         if base_url and url:
-            return urllib.parse.urljoin(base_url, url)
+            url = urllib.parse.urljoin(base_url, url)
+        if match_re is not None and not match_re.search(url):
+            return ""
         return url
 
     def _set_duration(entry: dict[str, Any], raw: Any) -> None:
         if isinstance(raw, (int, float)):
             entry["duration_ms"] = round(float(raw), 1)
 
-    navigations = payload.get("navigations")
-    if isinstance(navigations, list):
-        for raw in navigations:
-            if not isinstance(raw, dict):
-                continue
-            url = _normalize_url(raw.get("name"))
-            if not url:
-                continue
-            entry = _entry(url)
-            entry["type"] = "document"
-            _set_duration(entry, raw.get("duration"))
-            status = raw.get("status")
-            if isinstance(status, int) and status > 0:
-                entry["status"] = status
-                if status >= 400:
-                    entry["failed"] = True
-
-    resources = payload.get("resources")
-    if isinstance(resources, list):
+    for source in ("navigations", "resources"):
+        resources = payload.get(source)
+        if not isinstance(resources, list):
+            continue
         for raw in resources:
             if not isinstance(raw, dict):
                 continue
             url = _normalize_url(raw.get("name"))
             if not url:
                 continue
-            entry = _entry(url)
-            entry["type"] = str(raw.get("type") or entry["type"] or "resource")
+            entry = _entry(url, raw)
+            entry["type"] = (
+                "document" if source == "navigations" else str(raw.get("type") or "resource")
+            )
             _set_duration(entry, raw.get("duration"))
-            status = raw.get("status")
-            if isinstance(status, int) and status > 0:
-                entry["status"] = status
-                if status >= 400:
-                    entry["failed"] = True
 
     buffered = payload.get("requests")
-    if isinstance(buffered, list):
+    if isinstance(buffered, list) and buffered:
+        _index_previous_sources()
         for raw in buffered:
             if not isinstance(raw, dict):
                 continue
             url = _normalize_url(raw.get("url"))
             if not url:
                 continue
-            entry = _entry(url)
+            entry = _entry(url, raw)
             method = str(raw.get("method") or "")
             if method:
                 entry["method"] = method
-            status = raw.get("status")
-            if isinstance(status, int):
-                entry["status"] = status
+            if raw.get("status") == 0 and entry["status"] is None:
+                entry["status"] = 0
             entry["type"] = str(raw.get("type") or entry["type"] or "resource")
             if raw.get("content_type"):
                 entry["content_type"] = str(raw.get("content_type"))
             _set_duration(entry, raw.get("duration"))
-            if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
-                entry["failed"] = True
             if include_bodies and isinstance(raw.get("body"), str):
-                hook_bodies[url] = {
+                entry["_body"] = {
                     "body": raw["body"],
                     "content_type": str(raw.get("content_type") or ""),
                     "truncated": bool(raw.get("body_truncated")),
                     "body_chars": int(raw.get("body_length") or len(raw["body"])),
                 }
 
-    live_bodies: dict[str, dict[str, Any]] = {}
-    if include_bodies:
-        for request_id in live_order:
+    if live:
+        # CDP sees the tail of the history. Pair newest first, using dispatch order
+        # when the page clock cannot reliably distinguish sub-millisecond starts.
+        _index_previous_sources()
+        for pool in available.values():
+            pool.sort(key=lambda row: (row["_sort"][0] is not None, row["_sort"]), reverse=True)
+    for request_id, raw in sorted(
+        live.items(), key=lambda pair: pair[1].get("start", 0), reverse=True
+    ):
+        url = _normalize_url(raw.get("url"))
+        if not url:
+            continue
+        entry = _entry(url, raw)
+        method = str(raw.get("method") or "")
+        if method:
+            entry["method"] = method
+        kind = str(raw.get("type") or "")
+        if kind:
+            entry["type"] = kind.lower()
+        if include_bodies:
+            entry["_request_id"] = request_id
+
+    results.sort(key=lambda row: (row["_sort"][0] is None, row["_sort"]))
+    for entry in results:
+        del entry["_sort"]
+    if failed_only:
+        results = [entry for entry in results if entry["failed"]]
+    if allowed_types:
+        results = [
+            entry for entry in results if canonical_net_type(entry.get("type")) in allowed_types
+        ]
+    if include_bodies and results:
+        for entry in results:
+            request_id = entry.pop("_request_id", None)
+            if request_id is None:
+                continue
             raw = live[request_id]
-            url = _normalize_url(raw.get("url"))
             status = raw.get("status")
             if (
-                not url
-                or raw.get("failed")
+                raw.get("failed")
                 or not raw.get("finished")
                 or not isinstance(status, int)
                 or status < 200
-                or status >= 400
                 or status in (204, 304)
             ):
                 continue
@@ -464,46 +527,18 @@ def collect_net_logs(
                     body_value = base64.b64decode(body_value).decode("utf-8", errors="replace")
                 except (ValueError, TypeError):
                     continue
-            live_bodies[url] = {
+            entry["_body"] = {
                 "body": body_value,
                 "content_type": str(raw.get("mimeType") or ""),
                 "truncated": False,
                 "body_chars": len(body_value),
             }
 
-    for request_id in live_order:
-        raw = live[request_id]
-        url = _normalize_url(raw.get("url"))
-        if not url:
-            continue
-        entry = _entry(url)
-        method = str(raw.get("method") or "")
-        if method:
-            entry["method"] = method
-        status = raw.get("status")
-        if isinstance(status, int):
-            entry["status"] = status
-        kind = str(raw.get("type") or "")
-        if kind:
-            entry["type"] = kind.lower()
-        if bool(raw.get("failed")) or (isinstance(status, int) and status >= 400):
-            entry["failed"] = True
-
-    results = [merged[url] for url in url_order]
-    if failed_only:
-        results = [entry for entry in results if entry["failed"]]
-    if allowed_types:
-        results = [
-            entry for entry in results if canonical_net_type(entry.get("type")) in allowed_types
-        ]
-    if match_re is not None:
-        results = [entry for entry in results if match_re.search(str(entry.get("url") or ""))]
-    if include_bodies and results:
         if body_out_dir is not None:
             body_out_dir.mkdir(parents=True, exist_ok=True)
         for index, entry in enumerate(results, start=1):
             url = str(entry.get("url") or "")
-            body_info = live_bodies.get(url) or hook_bodies.get(url)
+            body_info = entry.pop("_body", None)
             if body_info is None:
                 continue
             body_text = str(body_info["body"])

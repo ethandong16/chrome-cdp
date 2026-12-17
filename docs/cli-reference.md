@@ -164,7 +164,7 @@ Downloads triggered by actions are saved under the instance's `downloads/` direc
 
 `drag` moves from a source target (`from_ref`, `--selector`, `--xy`) to a destination (`to_ref`, `--to-selector`, `--to-xy`) with an interpolated mouse press/move/release sequence; pass `--touch` for `touchStart`/`touchMove`/`touchEnd` events, and use `--steps` / `--duration-ms` to tune the path and timing. `scroll --touch` sends an `Input.dispatchTouchEvent` swipe at the target point opposite the scroll direction instead of a mouse wheel event and cannot be combined with `into-view` or `--text`.
 
-`net --body` reports response bodies captured from fetch/XHR page hooks and live CDP network events. `--max-chars` limits each inline preview (default 2,000). `--out DIR` writes the captured bodies to disk and reports their paths. Use `--max-chars 0` to omit previews from JSON as well. Page hooks retain at most 1,048,576 characters per body.
+`net` lists repeated requests to the same URL separately. Use `--failed` to select the attempts that failed. `net --body` reports response bodies captured from fetch/XHR page hooks and live CDP network events. `--max-chars` limits each inline preview (default 2,000). `--out DIR` writes the captured bodies to disk and reports their paths. Use `--max-chars 0` to omit previews from JSON as well. Page hooks retain at most 1,048,576 characters per body.
 
 Snapshots, diffs, and form results show `***` for fields that look like credentials. `open --snap`, `snap`, `form`, and `fill_form` accept `--redact all` to hide all field values or `--redact off` to show them. Redaction applies to output. [Cached snapshots](../SECURITY.md#sensitive-data-on-disk) can still contain the original values.
 

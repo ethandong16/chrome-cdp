@@ -299,6 +299,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
+- `browser_net` can return multiple entries for one URL. Keep each attempt when processing results. Use `failed: true` to select failures and `body: true` to inspect their responses.
 - Run `chrome-cdp doctor` to check Chrome discovery, resolved `cli` path vs. default OS service `PATH`, port availability, [state permissions](state-files.md), and MCP tooling. `doctor --json` prints the report even when a check fails and the command exits 1.
 - For shared repository MCP configs on Linux where a bare `chrome-cdp` command name cannot be replaced with `$HOME`, add `~/.local/bin` to the `systemd --user` environment in `~/.config/environment.d/10-local-bin.conf` (`PATH=$HOME/.local/bin:$PATH`) and run `systemctl --user daemon-reload`.
 - `view` and `handoff` bind only to `127.0.0.1`. For remote viewing, forward the viewer port over SSH using the same local and remote port number. Open the printed URL unchanged so the browser's origin matches the viewer. Keep the token private.

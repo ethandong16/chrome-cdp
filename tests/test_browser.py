@@ -1132,12 +1132,22 @@ def test_net_logs_merges_sources_and_filters_failures(tmp_path: Path) -> None:
                     "errorText": "net::ERR_FAILED",
                 },
             )
+            _emit(
+                "Network.responseReceived",
+                {
+                    "requestId": "r3",
+                    "type": "Stylesheet",
+                    "response": {"url": "/app.css", "status": 200},
+                },
+            )
         elif method == "Runtime.evaluate":
             return {
                 "result": {
                     "value": {
                         "href": "https://x.test/page",
                         "resources": [
+                            {"name": "/missing", "type": "fetch", "status": 200},
+                            {"name": "/app.css", "type": "link", "status": 200},
                             {
                                 "name": "https://x.test/app.js",
                                 "type": "script",
@@ -1195,7 +1205,9 @@ def test_net_logs_merges_sources_and_filters_failures(tmp_path: Path) -> None:
     assert live["type"] == "xhr"
     assert live["failed"] is True
 
-    assert by_url["https://x.test/missing"]["failed"] is True
+    attempts = [r for r in entries if r["url"].endswith("/missing")]
+    assert [(r["status"], r["failed"]) for r in attempts] == [(200, False), (None, True)]
+    assert [r["type"] for r in entries if r["url"].endswith("/app.css")] == ["stylesheet"]
     assert by_url["https://x.test/app.js"]["failed"] is False
 
     client2: Any = _MockCDP(handler)
@@ -2348,6 +2360,63 @@ def test_net_logs_captures_inline_and_disk_bodies(tmp_path: Path) -> None:
     assert hook["body_truncated"] is True
     assert hook["body_chars"] == 19
     assert Path(hook["body_path"]).read_text(encoding="utf-8") == "hook-body-full-text"
+
+
+def test_net_retries_keep_separate_statuses_and_bodies(tmp_path: Path) -> None:
+    url = "https://app.test/releases"
+    statuses = [201, 409, 422, 200, 200, 200]
+    requests = [
+        {
+            "url": url,
+            "type": "fetch",
+            "method": "POST" if i < 3 else "GET",
+            "status": status,
+            "start": 1000 + i // 2,
+            "order": i,
+            "duration": 20 - i,
+            "body": f"body-{i}",
+        }
+        for i, status in enumerate(statuses)
+    ]
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Network.enable":
+            events: list[tuple[str, dict[str, Any]]] = [
+                ("requestWillBeSent", {"request": requests[-1], "wallTime": 1.0021}),
+                ("responseReceived", {"response": requests[-1]}),
+                ("loadingFinished", {}),
+            ]
+            for event, fields in events:
+                for callback in client._listeners[f"Network.{event}"]:
+                    callback({"params": {"requestId": "last", "type": "Fetch", **fields}})
+        if method == "Runtime.evaluate":
+            timings = [
+                dict(name=url, type="fetch", status=r["status"], start=r["start"]) for r in requests
+            ]
+            # The last two GETs share a clock tick and finish before the first GET.
+            hooks = requests[:3] + requests[4:] + [requests[3]]
+            return {"result": {"value": {"resources": timings, "requests": hooks}}}
+        if method == "Network.getResponseBody":
+            return {"body": "last-live"}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    rows = page.net_logs(wait_ms=0, include_bodies=True, body_out_dir=tmp_path)
+    assert [r["status"] for r in rows] == statuses
+    assert [r["method"] for r in rows] == ["POST"] * 3 + ["GET"] * 3
+    assert [r["duration_ms"] for r in rows] == [20, 19, 18, 17, 16, 15]
+    assert [r["body"] for r in rows] == [
+        "body-0",
+        "body-1",
+        "body-2",
+        "body-3",
+        "body-4",
+        "last-live",
+    ]
+    assert all(Path(r["body_path"]).read_text(encoding="utf-8") == r["body"] for r in rows)
+    failed = page.net_logs(wait_ms=0, failed_only=True, include_bodies=True)
+    assert [(r["status"], r["body"]) for r in failed] == [(409, "body-1"), (422, "body-2")]
 
 
 def test_net_logs_filters_by_type_aliases_and_url_regex(tmp_path: Path) -> None:
