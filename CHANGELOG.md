@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
 ### Added
 - `chrome-cdp mcp --print-config CLIENT` and `--install CLIENT [--dry-run]` to emit or run MCP client registration commands (`opencode`, `claude`, `codex`, plus JSON snippets for `claude-desktop`, `cursor`, and `json`) with a resolved absolute CLI path and explicit mode flag.
 - `chrome-cdp doctor` (text and `--json`) now reports the resolved `cli` path, whether it lies inside the default OS service `PATH`, and whether it runs from an ephemeral `uvx`/`pipx` cache.

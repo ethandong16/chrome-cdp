@@ -31,7 +31,7 @@ chrome-cdp text --markdown
 
 For MCP clients, use `chrome-cdp mcp --native` for all 12 built-in tools or `chrome-cdp mcp --slim` for the four core tools. Run `chrome-cdp mcp --native --install opencode` (or `--print-config CLIENT`) to register the resolved absolute CLI path in background clients, and see the [client configurations](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#mcp-clients).
 
-The v0.9.0 release predates `view`, `handoff`, `guide`, and the `browser_handoff` tool. If you use that release, [install from source](https://github.com/ethandong16/chrome-cdp/blob/master/README.md#other-install-methods) to try these commands.
+Version 0.10.0 adds `view`, `handoff`, `guide`, and the `browser_handoff` tool. If you installed an earlier version with `uv tool install`, run `uv tool upgrade chrome-cdp`.
 
 ### Saving an isolated login
 
