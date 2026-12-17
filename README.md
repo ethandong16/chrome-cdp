@@ -84,6 +84,7 @@ shasum -a 256 -c SHA256SUMS   # macOS
 
 ## Known boundaries
 
+- `start --viewport WxH` sets the Chrome window size. For narrow layouts, check the actual page size with `chrome-cdp eval '[innerWidth, innerHeight]'`.
 - `login` captures session-only cookies in memory and restores them after the headless restart. If a site still drops the session, try `chrome-cdp login --keep-headed` or `chrome-cdp start --headed`.
 - `start --attach` uses HTTP CDP discovery. It treats a digits-only argument (such as `--attach 9222`) as a port on the loopback bind (`http://127.0.0.1:<port>`), and a `ws://` address as shorthand for discovery at the same host and port. A hosted browser usually exposes only a browser-level `wss://` URL, often with a token in the path; pass that URL whole to a direct CDP client such as Playwright, because `--attach` does not speak TLS.
 - `click`, `fill`, and `press` dismiss unexpected JavaScript dialogs (`alert`, `confirm`, `prompt`). Use `--on-dialog accept|dismiss` to handle an expected dialog.
