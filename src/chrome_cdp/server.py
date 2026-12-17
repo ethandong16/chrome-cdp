@@ -766,7 +766,7 @@ def _win_process_cmdline(process_id: int) -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5.0,
+            timeout=15.0,
             check=False,
             creationflags=_win_no_window_flags(),
         )
@@ -822,7 +822,7 @@ def _win_process_tree_rss_kb(root_pid: int) -> int | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5.0,
+            timeout=15.0,
             check=False,
             creationflags=_win_no_window_flags(),
         )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -146,9 +145,11 @@ def test_mcp_print_config_clients_and_flag_forwarding(
 
     assert cli.main(["mcp", "--print-config", "opencode"]) == 0
     out = capsys.readouterr().out.strip()
-    tokens = shlex.split(out)
-    assert tokens[:6] == ["opencode", "mcp", "add", "--global", "chrome-cdp", "--"]
-    assert tokens[6:] == [str(exe), "mcp", "--native"]
+    assert out == mcp_config.format_command(
+        ["opencode", "mcp", "add", "--global", "chrome-cdp", "--", str(exe), "mcp", "--native"]
+    )
+    expected_quoted = f'"{exe}"' if sys.platform == "win32" else f"'{exe}'"
+    assert expected_quoted in out
 
     assert (
         cli.main(
@@ -169,37 +170,44 @@ def test_mcp_print_config_clients_and_flag_forwarding(
         )
         == 0
     )
-    claude_tokens = shlex.split(capsys.readouterr().out.strip())
-    assert claude_tokens[:6] == ["claude", "mcp", "add", "--scope", "user", "chrome-cdp"]
-    assert claude_tokens[6] == "--"
-    assert claude_tokens[7:] == [
-        str(exe),
-        "mcp",
-        "--slim",
-        "--name",
-        "work",
-        "--port",
-        "0",
-        "--auto-restart",
-        "--max-memory",
-        "2048",
-        "--extra-arg=--lang=en-US",
-    ]
+    assert capsys.readouterr().out.strip() == mcp_config.format_command(
+        [
+            "claude",
+            "mcp",
+            "add",
+            "--scope",
+            "user",
+            "chrome-cdp",
+            "--",
+            str(exe),
+            "mcp",
+            "--slim",
+            "--name",
+            "work",
+            "--port",
+            "0",
+            "--auto-restart",
+            "--max-memory",
+            "2048",
+            "--extra-arg=--lang=en-US",
+        ]
+    )
 
     assert cli.main(["mcp", "--native", "--attach", "9222", "--print-config", "codex"]) == 0
-    codex_tokens = shlex.split(capsys.readouterr().out.strip())
-    assert codex_tokens == [
-        "codex",
-        "mcp",
-        "add",
-        "chrome-cdp",
-        "--",
-        str(exe),
-        "mcp",
-        "--native",
-        "--attach",
-        "http://127.0.0.1:9222",
-    ]
+    assert capsys.readouterr().out.strip() == mcp_config.format_command(
+        [
+            "codex",
+            "mcp",
+            "add",
+            "chrome-cdp",
+            "--",
+            str(exe),
+            "mcp",
+            "--native",
+            "--attach",
+            "http://127.0.0.1:9222",
+        ]
+    )
 
     for json_client in ("claude-desktop", "cursor", "json"):
         assert cli.main(["mcp", "--print-config", json_client]) == 0
@@ -246,22 +254,23 @@ def test_mcp_print_config_devtools_forwards_args_and_warns_off_path(
     )
     assert rc == 0
     captured = capsys.readouterr()
-    tokens = shlex.split(captured.out.strip())
-    assert tokens == [
-        "opencode",
-        "mcp",
-        "add",
-        "--global",
-        "chrome-cdp",
-        "--",
-        str(exe),
-        "mcp",
-        "--devtools",
-        "--mcp-package",
-        "chrome-devtools-mcp@1.15.0",
-        "--",
-        "--isolated",
-    ]
+    assert captured.out.strip() == mcp_config.format_command(
+        [
+            "opencode",
+            "mcp",
+            "add",
+            "--global",
+            "chrome-cdp",
+            "--",
+            str(exe),
+            "mcp",
+            "--devtools",
+            "--mcp-package",
+            "chrome-devtools-mcp@1.15.0",
+            "--",
+            "--isolated",
+        ]
+    )
     assert "warning: test ephemeral notice" in captured.err
     assert "outside the default service PATH" in captured.err
 
@@ -296,18 +305,19 @@ def test_mcp_install_dry_run_exec_and_errors(
 
     monkeypatch.setattr(subprocess, "run", fail_run)
     assert cli.main(["mcp", "--slim", "--install", "opencode", "--dry-run"]) == 0
-    dry_tokens = shlex.split(capsys.readouterr().out.strip())
-    assert dry_tokens == [
-        "opencode",
-        "mcp",
-        "add",
-        "--global",
-        "chrome-cdp",
-        "--",
-        str(exe),
-        "mcp",
-        "--slim",
-    ]
+    assert capsys.readouterr().out.strip() == mcp_config.format_command(
+        [
+            "opencode",
+            "mcp",
+            "add",
+            "--global",
+            "chrome-cdp",
+            "--",
+            str(exe),
+            "mcp",
+            "--slim",
+        ]
+    )
 
     # Missing client CLI prints actionable manual command.
     monkeypatch.setattr(shutil, "which", lambda _name: None)
@@ -412,3 +422,17 @@ def test_resolve_candidate_path_with_tilde_and_os_path(
     )
     assert inv.executable == str(bin_path)
     assert inv.ephemeral is False
+
+
+def test_format_command_posix_and_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert (
+        mcp_config.format_command(["/home/a b/chrome-cdp", "mcp", "--native"])
+        == "'/home/a b/chrome-cdp' mcp --native"
+    )
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert (
+        mcp_config.format_command([r"C:\Program Files\chrome-cdp.exe", "mcp", "--native"])
+        == r'"C:\Program Files\chrome-cdp.exe" mcp --native'
+    )
