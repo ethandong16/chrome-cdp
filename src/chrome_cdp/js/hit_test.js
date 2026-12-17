@@ -1,4 +1,4 @@
-function validateHitTarget() {
+function validateHitTarget(allowLabel) {
   const el = this.nodeType === 3 ? this.parentElement : this;
   if (!el || !el.getBoundingClientRect) {
     return { ok: false, kind: 'invalid', reason: 'target is not a DOM element' };
@@ -48,6 +48,12 @@ function validateHitTarget() {
     return false;
   };
   if (!within(hit, el) && !within(el, hit)) {
+    // Only a label's non-interactive content forwards a primary click to its control.
+    if (allowLabel && !el.matches(':disabled')) {
+      const owner = hit.closest('label, a[href], button, input, select, textarea, summary, '
+        + 'audio[controls], video[controls], [contenteditable]');
+      if (owner?.control === el) return { ok: true, x: x, y: y };
+    }
     const describeNode = (node) => {
       const tag = (node.tagName || '').toLowerCase();
       const id = node.id ? '#' + node.id : '';

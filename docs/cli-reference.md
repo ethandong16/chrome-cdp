@@ -178,6 +178,8 @@ Snapshots, diffs, and form results show `***` for fields that look like credenti
 
 `open --wait` accepts `none`, `domcontentloaded`, `load` (default), or `networkidle`. Navigation times out after 30 seconds by default. The separate `wait` command defaults to 15 seconds. `wait --network-idle` tracks in-flight `fetch`/XHR and CDP network requests. For `setTimeout`-driven DOM updates, use `wait --text` or `wait --selector`.
 
+`click` accepts a primary click through a decorative icon inside the control's associated label. A nested link or button still counts as an obstruction.
+
 `click`, `fill`, and `press` dismiss unexpected JavaScript dialogs. Pass `--on-dialog accept|dismiss` to handle an expected dialog. `open` accepts dialogs during navigation by default and appends `! http-status <code>: <url>` when the main document responds with HTTP 4xx or 5xx.
 
 `open` and `snap` append a single `! auth-required (confidence): reason` line when the page looks like a login gate: an HTTP 401/403 main document, a login/SSO redirect, or a visible password or one-time-code form on a short page. Public pages with a login modal are not flagged.

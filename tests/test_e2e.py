@@ -138,6 +138,11 @@ _EXTRAS_PAGE = """<!doctype html>
     <button id="alertBtn" onclick="alert('e2e-alert')">Alert</button>
     <div id="upload-out" role="status">no-file</div>
     <div id="fetch-out" role="status">idle</div>
+    <label style="position:relative;display:block;width:40px;height:40px">
+      <input id="rect" aria-label="Rectangle" type="radio"
+        style="position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0" />
+      <svg viewBox="0 0 40 40" style="position:absolute;inset:0"><path d="M2 2H38V38H2Z"/></svg>
+    </label>
   </main>
   <div style="height: 2200px">spacer</div>
   <section id="bottom-sec">
@@ -618,6 +623,21 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         )
         assert len(net_filtered) == 1
         assert net_filtered[0]["url"].endswith("/api/slow")
+
+        # A label forwards clicks on its icon to the radio. An unrelated overlay must block it.
+        run_cli("click", "--role", "radio", "--text", "Rectangle")
+        assert run_cli("eval", "document.querySelector('#rect').checked").stdout.strip() == "true"
+        for change in (
+            "label.htmlFor = 'other'",
+            "label.htmlFor = 'rect'; label.insertAdjacentHTML('beforeend', "
+            '\'<a href="#" style="position:absolute;inset:0">link</a>\')',
+        ):
+            run_cli(
+                "eval",
+                f"((label) => {{ {change} }})(document.querySelector('#rect').parentElement)",
+            )
+            blocked = run_cli("click", "--selector", "#rect", check=False)
+            assert blocked.returncode == 1 and "occluded" in blocked.stderr
 
         # Scroll off-screen heading into view by visible text.
         r_scroll = run_cli("scroll", "into-view", "--text", "Far Section Heading")

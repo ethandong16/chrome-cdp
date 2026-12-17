@@ -1407,7 +1407,7 @@ class BrowserPage:
             self._release_object(object_id)
         raise BrowserError("element has zero size or is not visible on the page")
 
-    def _validate_hit_target(self, backend_id: int) -> None:
+    def _validate_hit_target(self, backend_id: int, *, allow_label: bool = False) -> None:
         """Reject targets that are outside the viewport or covered by another element."""
         try:
             resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
@@ -1423,6 +1423,7 @@ class BrowserPage:
                 {
                     "objectId": object_id,
                     "functionDeclaration": snapshot.HIT_TEST_JS,
+                    "arguments": [{"value": allow_label}],
                     "returnByValue": True,
                 },
                 timeout=5.0,
@@ -2034,7 +2035,7 @@ class BrowserPage:
             )
 
         if backend_id is not None:
-            self._validate_hit_target(backend_id)
+            self._validate_hit_target(backend_id, allow_label=button == "left")
 
         chooser_event: dict[str, Any] | None = None
 
