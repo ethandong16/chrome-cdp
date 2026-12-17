@@ -29,7 +29,7 @@ chrome-cdp text --markdown
 
 `open --snap` prints a compressed accessibility (AX) tree. If the link has ref `[e1]`, run `chrome-cdp click e1 --stats` to follow it. Run `chrome-cdp snap` after navigation to get the new refs. `chrome-cdp stop` stops the instance.
 
-For MCP clients, use `chrome-cdp mcp --native` for all 12 built-in tools or `chrome-cdp mcp --slim` for the four core tools. See the [client configurations](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#mcp-clients).
+For MCP clients, use `chrome-cdp mcp --native` for all 12 built-in tools or `chrome-cdp mcp --slim` for the four core tools. Run `chrome-cdp mcp --native --install opencode` (or `--print-config CLIENT`) to register the resolved absolute CLI path in background clients, and see the [client configurations](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#mcp-clients).
 
 The v0.9.0 release predates `view`, `handoff`, `guide`, and the `browser_handoff` tool. If you use that release, [install from source](https://github.com/ethandong16/chrome-cdp/blob/master/README.md#other-install-methods) to try these commands.
 

@@ -113,15 +113,33 @@ For a task that needs a person, call `browser_handoff` in native mode with a `me
 
 If `browser_open` or `browser_snap` reports `! login-detected`, an isolated login is pending. Run `chrome-cdp login --save` to review it. Include `--name NAME` if the login came from a named instance.
 
-If your client does not inherit your shell `PATH`, use the absolute path to `chrome-cdp`. To run through `uvx` without a persistent install, set `command` to `uvx` and `args` to `["chrome-cdp", "mcp", "--native"]` in clients with separate `command` and `args` fields.
+Background services and GUI MCP clients (such as Linux `systemd --user` services like OpenCode and macOS `launchd` GUI apps like Claude Desktop or Cursor) often start with a minimal `PATH` that excludes `~/.local/bin` and `/opt/homebrew/bin`. Use `--install` or `--print-config` to register `chrome-cdp` with its resolved absolute path and an explicit mode flag:
+
+```bash
+chrome-cdp mcp --native --install opencode    # or claude, codex
+chrome-cdp mcp --native --install opencode --dry-run
+chrome-cdp mcp --native --print-config claude-desktop
+```
+
+`--print-config` accepts `opencode`, `claude`, `codex`, `claude-desktop`, `cursor`, and `json`. To run through `uvx` without a persistent install, set `command` to `uvx` and `args` to `["chrome-cdp", "mcp", "--native"]` in clients with separate `command` and `args` fields.
 
 ### Claude Code / Claude Desktop / Cursor
+
+For Claude Code, register with the resolved CLI path:
+
+```bash
+chrome-cdp mcp --native --install claude
+# Or pass the resolved path directly:
+claude mcp add --scope user chrome-cdp -- "$(command -v chrome-cdp)" mcp --native
+```
+
+For Claude Desktop and Cursor, generate the JSON block with `chrome-cdp mcp --native --print-config claude-desktop` (or `cursor`):
 
 ```json
 {
   "mcpServers": {
     "chrome-cdp": {
-      "command": "chrome-cdp",
+      "command": "/home/YOUR_USER/.local/bin/chrome-cdp",
       "args": ["mcp", "--native"]
     }
   }
@@ -130,39 +148,39 @@ If your client does not inherit your shell `PATH`, use the absolute path to `chr
 
 ### OpenCode
 
-Add the server to the global config:
+Register the server globally using the resolved absolute path:
 
 ```bash
-opencode mcp add chrome-cdp --global -- chrome-cdp mcp --slim
+chrome-cdp mcp --slim --install opencode
 opencode mcp list
 ```
 
-Or configure it by hand (`~/.config/opencode/opencode.json`):
+To inspect the command first or pass it to `opencode` manually:
 
-```json
-{
-  "mcp": {
-    "servers": {
-      "chrome-cdp": {
-        "type": "local",
-        "command": ["chrome-cdp", "mcp", "--slim"]
-      }
-    }
-  }
-}
+```bash
+chrome-cdp mcp --slim --print-config opencode
+opencode mcp add --global chrome-cdp -- "$(command -v chrome-cdp)" mcp --slim
 ```
 
-Use `--native` instead of `--slim` for the full 12-tool set. OpenCode's background service does not always inherit your shell `PATH`, so if `opencode mcp list` reports a spawn failure, replace `chrome-cdp` in `command` with its absolute path.
+Delegating to `opencode mcp add` avoids config schema differences across OpenCode versions and preserves JSONC formatting. Use `--native` instead of `--slim` for the full 12-tool set. If you edit OpenCode's config file by hand, put the absolute path to `chrome-cdp` as the first element of `command` because OpenCode's background service does not inherit your shell `PATH`.
 
-### Codex (`~/.codex/config.toml`)
+### Codex
+
+Register via `chrome-cdp mcp --native --install codex`, or inspect `~/.codex/config.toml` / the CLI command with `--print-config codex`:
+
+```bash
+chrome-cdp mcp --native --install codex
+# Or directly:
+codex mcp add chrome-cdp -- "$(command -v chrome-cdp)" mcp --native
+```
 
 ```toml
 [mcp_servers.chrome-cdp]
-command = "chrome-cdp"
+command = "/home/YOUR_USER/.local/bin/chrome-cdp"
 args = ["mcp", "--native"]
 ```
 
-To bind an MCP client to a dedicated named instance, append `"--name", "work", "--port", "0"` to `args`. When using `--devtools`, you can forward flags to `chrome-devtools-mcp` after `--`.
+To bind an MCP client to a dedicated named instance, append `"--name", "work", "--port", "0"` to `args` (or pass `--name work --port 0` before `--install` / `--print-config`). When using `--devtools`, you can forward flags to `chrome-devtools-mcp` after `--`.
 
 ## Multiple instances
 
@@ -281,7 +299,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.pl
 
 ## Troubleshooting
 
-- Run `chrome-cdp doctor` to check Chrome discovery, port availability, [state permissions](state-files.md), and MCP tooling. `doctor --json` prints the report even when a check fails and the command exits 1.
+- Run `chrome-cdp doctor` to check Chrome discovery, resolved `cli` path vs. default OS service `PATH`, port availability, [state permissions](state-files.md), and MCP tooling. `doctor --json` prints the report even when a check fails and the command exits 1.
+- For shared repository MCP configs on Linux where a bare `chrome-cdp` command name cannot be replaced with `$HOME`, add `~/.local/bin` to the `systemd --user` environment in `~/.config/environment.d/10-local-bin.conf` (`PATH=$HOME/.local/bin:$PATH`) and run `systemctl --user daemon-reload`.
 - `view` and `handoff` bind only to `127.0.0.1`. For remote viewing, forward the viewer port over SSH using the same local and remote port number. Open the printed URL unchanged so the browser's origin matches the viewer. Keep the token private.
 - If a port is in use, check `chrome-cdp ls` or inspect listeners with `ss -ltnp | grep 9222` (Linux) or `lsof -iTCP:9222 -sTCP:LISTEN` (macOS).
 - If Chrome fails to start, inspect logs with `chrome-cdp logs -n 100`.

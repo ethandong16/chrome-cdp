@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import mcp_native, server, state
-from . import common, supervisor
+from . import common, mcp_config, supervisor
 
 
 def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, list[str]]:
@@ -36,7 +36,9 @@ def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, li
     npx = shutil.which("npx")
     if not npx:
         raise server.ServerError(
-            "npx not found in PATH; install Node.js, set CHROME_CDP_MCP_BIN, or use --native"
+            "npx not found in PATH (background services such as systemd/launchd do not "
+            "inherit shell PATH); install Node.js, set CHROME_CDP_MCP_BIN, or use "
+            "--native / --slim"
         )
     package = (
         getattr(args, "mcp_package", None)
@@ -76,12 +78,33 @@ def _ensure_instance(settings: common.RunSettings, *, warn_mismatch: bool = True
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
+    dry_run = bool(getattr(args, "dry_run", False))
+    print_client = getattr(args, "print_config", None)
+    install_client = getattr(args, "install", None)
+    if dry_run and not install_client:
+        print("error: --dry-run can only be used with --install", file=sys.stderr)
+        return 1
+
     try:
         settings = common.resolve_settings(args)
         backend = resolve_backend(args)
     except server.ServerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if print_client or install_client:
+        invocation = mcp_config.resolve_self_command()
+        server_argv, mode = mcp_config.build_mcp_server_argv(args, settings, invocation)
+        if invocation.warning:
+            print(f"warning: {invocation.warning}", file=sys.stderr)
+        if mode == "devtools":
+            dev_warn = mcp_config.devtools_path_warning()
+            if dev_warn:
+                print(f"warning: {dev_warn}", file=sys.stderr)
+        if print_client:
+            print(mcp_config.format_client_config(str(print_client), server_argv))
+            return 0
+        return mcp_config.install_mcp_client(str(install_client), server_argv, dry_run=dry_run)
 
     if backend in ("native", "slim"):
         ensured = False

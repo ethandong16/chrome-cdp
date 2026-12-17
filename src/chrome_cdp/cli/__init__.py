@@ -9,7 +9,7 @@ import os
 import sys
 
 from .. import __version__
-from . import common, guide, lifecycle, mcp_cmd, page, supervisor, tabs, viewer
+from . import common, guide, lifecycle, mcp_cmd, mcp_config, page, supervisor, tabs, viewer
 
 DEFAULT_PORT = common.DEFAULT_PORT
 DEFAULT_BIND = common.DEFAULT_BIND
@@ -205,6 +205,24 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p.add_argument("--mcp-package", help="npm package spec for chrome-devtools-mcp")
     mcp_p.add_argument("--usage-statistics", action="store_true")
     mcp_p.add_argument("--performance-crux", action="store_true")
+    config_group = mcp_p.add_mutually_exclusive_group()
+    config_group.add_argument(
+        "--print-config",
+        choices=mcp_config.PRINT_CONFIG_CLIENTS,
+        metavar="CLIENT",
+        help="print an MCP setup command or JSON config using the absolute CLI path",
+    )
+    config_group.add_argument(
+        "--install",
+        choices=mcp_config.INSTALL_CLIENTS,
+        metavar="CLIENT",
+        help="register chrome-cdp in an MCP client CLI using the absolute CLI path",
+    )
+    mcp_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --install, print the registration command without running it",
+    )
     mcp_p.add_argument("mcp_args", nargs=argparse.REMAINDER)
     mcp_p.set_defaults(func=mcp_cmd.cmd_mcp)
 

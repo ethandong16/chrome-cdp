@@ -150,9 +150,25 @@ def test_find_chrome_macos_app_bundle(tmp_path: Path, monkeypatch: pytest.Monkey
     assert server.find_chrome() == str(app_bin)
 
 
+def test_find_chrome_linux_fallback_when_path_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    chrome_bin = tmp_path / "google-chrome"
+    chrome_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    chrome_bin.chmod(0o755)
+
+    monkeypatch.setattr(server, "LINUX_FALLBACK_PATHS", (str(chrome_bin),))
+    assert server.find_chrome() == str(chrome_bin)
+
+
 def test_find_chrome_missing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHROME_PATH", raising=False)
     monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(server, "LINUX_FALLBACK_PATHS", ())
     monkeypatch.setattr(server, "MACOS_APP_CANDIDATES", ())
     monkeypatch.setattr(server, "WINDOWS_APP_RELPATHS", ())
     with pytest.raises(server.ServerError, match="no Chrome/Chromium binary found"):

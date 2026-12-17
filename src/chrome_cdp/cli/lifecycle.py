@@ -28,7 +28,7 @@ from .. import (
     storage_state,
     targets,
 )
-from . import common, supervisor
+from . import common, mcp_config, supervisor
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -1056,11 +1056,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         mcp_ok = True
         devtools_ok = npx_path is not None
 
+    cli_info = mcp_config.resolve_self_command()
+
     report: dict[str, Any] = {
         "version": __version__,
         "platform": platform.platform(),
         "python": platform.python_version(),
         "instance": settings.name,
+        "cli": {
+            "path": cli_info.executable,
+            "argv": cli_info.argv,
+            "in_service_path": cli_info.in_service_path,
+            "ephemeral": cli_info.ephemeral,
+            "warning": cli_info.warning,
+        },
         "chrome": {
             "ok": chrome_ok,
             "path": chrome_path,
@@ -1104,6 +1113,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         return 0 if overall_ok else 1
 
     print(f"chrome-cdp   {__version__} (Python {platform.python_version()})")
+    if cli_info.ephemeral:
+        print(
+            f"cli          {cli_info.executable} "
+            "(ephemeral cache; install with `uv tool install chrome-cdp`)"
+        )
+    elif not cli_info.in_service_path:
+        print(
+            f"cli          {cli_info.executable} "
+            "(outside default service PATH; use full path in MCP configs)"
+        )
+    else:
+        print(f"cli          ok ({cli_info.executable})")
     if settings.attach_url is not None:
         print("chrome       external (attach mode)")
     elif chrome_ok:

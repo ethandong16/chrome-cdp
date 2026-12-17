@@ -47,7 +47,7 @@ Commands exit with status 0 on success and status 1 when the requested state or 
 - Other command failures, such as an invalid `--attach` URL or a refused operation, print an actionable message to stderr and return 1.
 - Invalid command-line usage handled by `argparse` returns 2.
 
-`doctor` checks the browser binary and port availability. With `--attach URL`, it checks the external endpoint instead. On Linux and macOS, it checks that group and other users have no access to the state directory and that existing state files have mode `0600`. On Windows it reports `windows-acl`. If set, `CHROME_CDP_MCP_BIN` must point to an executable file. Missing `npx` does not fail the check.
+`doctor` checks the resolved `cli` executable path (noting whether it resides in the default OS service `PATH` or an ephemeral cache), the browser binary, and port availability. With `--attach URL`, it checks the external endpoint instead. On Linux and macOS, it checks that group and other users have no access to the state directory and that existing state files have mode `0600`. On Windows it reports `windows-acl`. If set, `CHROME_CDP_MCP_BIN` must point to an executable file. Missing `npx` does not fail the check.
 
 These exit codes make the commands usable in shell conditions, for example `chrome-cdp status --json >/dev/null || chrome-cdp start`.
 
@@ -251,6 +251,8 @@ For `browser_act`, use `form` to inspect fields or `fill_form` with a `values` o
 Both built-in modes include a short workflow in `initialize.instructions`. Use `resources/read` with `chrome-cdp://guide/core` or `prompts/get` with `chrome_cdp_workflow` for the full text of `chrome-cdp guide`.
 
 With no mode flag, `chrome-cdp mcp` selects `--devtools` if `CHROME_CDP_MCP_BIN` or `npx` is available, and falls back to `--native` otherwise.
+
+Use `--print-config CLIENT` (`opencode`, `claude`, `codex`, `claude-desktop`, `cursor`, `json`) or `--install CLIENT` (`opencode`, `claude`, `codex`, optionally with `--dry-run`) to generate or run a client registration command with the resolved absolute path to `chrome-cdp` and an explicit mode flag (`--native` by default). Explicit launch flags (`--name`, `--port`, `--auto-restart`, `--attach`, etc.) are forwarded into the generated server command.
 
 The built-in servers start Chrome on the first tool call that needs a browser. Later calls reuse the instance. Pass `--supervise`, `--auto-restart`, or `--max-memory` to start a detached supervisor. `--attach` requires an existing browser.
 

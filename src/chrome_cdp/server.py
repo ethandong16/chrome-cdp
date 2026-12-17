@@ -32,6 +32,25 @@ LINUX_CANDIDATES = (
     "microsoft-edge",
 )
 
+LINUX_FALLBACK_PATHS = (
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/brave-browser",
+    "/usr/bin/microsoft-edge",
+    "/usr/local/bin/google-chrome-stable",
+    "/usr/local/bin/google-chrome",
+    "/usr/local/bin/chromium",
+    "/snap/bin/chromium",
+    "/opt/google/chrome/chrome",
+    "/opt/brave.com/brave/brave-browser",
+    "/opt/microsoft/msedge/msedge",
+    "~/.local/bin/google-chrome-stable",
+    "~/.local/bin/google-chrome",
+    "~/.local/bin/chromium",
+)
+
 MACOS_APP_CANDIDATES = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
@@ -127,6 +146,8 @@ def _candidate_paths() -> list[str]:
         for app_path in MACOS_APP_CANDIDATES:
             candidates.append(app_path)
             candidates.append(str(home / app_path.lstrip("/")))
+    else:
+        candidates.extend(LINUX_FALLBACK_PATHS)
     return candidates
 
 
@@ -134,7 +155,7 @@ def find_chrome(explicit: str | None = None) -> str:
     """Locate a Chrome/Chromium binary.
 
     Precedence: ``explicit`` argument > ``CHROME_PATH`` env var > PATH names >
-    standard macOS ``.app`` bundles.
+    standard Linux/macOS/Windows fallback paths.
     """
     if explicit:
         resolved = _resolve_executable(explicit)
