@@ -5,6 +5,8 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- `chrome-cdp mcp --print-config CLIENT` and `--install CLIENT [--dry-run]` to emit or run MCP client registration commands (`opencode`, `claude`, `codex`, plus JSON snippets for `claude-desktop`, `cursor`, and `json`) with a resolved absolute CLI path and explicit mode flag.
+- `chrome-cdp doctor` (text and `--json`) now reports the resolved `cli` path, whether it lies inside the default OS service `PATH`, and whether it runs from an ephemeral `uvx`/`pipx` cache.
 - `chrome-cdp view` serves a token-protected viewer on `127.0.0.1` for watching and controlling a tab. `--open` opens the viewer in the default browser and `--json` prints connection details.
 - `chrome-cdp handoff` and the native MCP tool `browser_handoff` wait for a person to press Done in the viewer. The default timeout is 300 seconds. Native MCP now has 12 tools and slim mode still has four.
 - `chrome-cdp guide` prints the agent workflow. Both built-in MCP modes expose it through the `chrome-cdp://guide/core` resource and `chrome_cdp_workflow` prompt, with a summary in `initialize.instructions`.
@@ -15,6 +17,10 @@ Notable changes to `chrome-cdp`. Format follows [Keep a Changelog](https://keepa
 - Release verification now generates and checks `SHA256SUMS`, so dry-run artifacts also include checksums.
 
 ### Fixed
+- `browser_act` validation in the native/slim MCP server now accepts `form`, `fill_form`, `drag`, `download`, and semantic `role`/`text` locators on supported actions instead of rejecting them before dispatch.
+- `browser_snap` now includes the rendered `snapshot` text in `structuredContent` (and `outputSchema`) under MCP `2025-06-18`, so clients that surface `structuredContent` instead of `content[0].text` still receive the snapshot tree and `[eN]` refs.
+- Linux Chrome discovery (`find_chrome()`) now falls back to standard absolute paths (`/usr/bin/...`, `/usr/local/bin/...`, `/snap/bin/chromium`, `/opt/...`, `~/.local/bin/...`) when launched under a stripped service `PATH`.
+- `mcp --devtools` now explains in its missing-`npx` error that background services such as `systemd` and `launchd` do not inherit shell `PATH`.
 - The viewer skips reverse DNS lookup when binding to loopback, avoiding startup delays on macOS.
 
 ## [0.9.0] - 2026-12-15

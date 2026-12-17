@@ -559,6 +559,10 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert modern_replies[0]["result"]["protocolVersion"] == "2025-06-18"
         assert "structuredContent" in modern_replies[1]["result"]
         assert "url" in modern_replies[1]["result"]["structuredContent"]
+        assert (
+            modern_replies[1]["result"]["structuredContent"]["snapshot"]
+            == modern_replies[1]["result"]["content"][0]["text"]
+        )
         assert "structuredContent" in modern_replies[2]["result"]
         assert len(modern_replies[2]["result"]["structuredContent"]["tabs"]) >= 1
 

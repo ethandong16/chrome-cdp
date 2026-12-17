@@ -45,6 +45,7 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "node_count": {"type": "integer"},
             "ref_count": {"type": "integer"},
             "auth_required": {"type": "boolean"},
+            "snapshot": {"type": "string"},
         },
         "required": [
             "url",
@@ -54,6 +55,7 @@ _OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "node_count",
             "ref_count",
             "auth_required",
+            "snapshot",
         ],
         "additionalProperties": False,
     },
@@ -1649,6 +1651,7 @@ class NativeMCPServer:
                     "node_count": len(snap_obj.nodes),
                     "ref_count": snap_obj.ref_count(),
                     "auth_required": bool(auth and auth.get("required")),
+                    "snapshot": text,
                 },
             )
 
@@ -1794,6 +1797,14 @@ class NativeMCPServer:
     def _has_target(args: dict[str, Any]) -> bool:
         return any(args.get(key) is not None for key in ("ref", "selector", "xy"))
 
+    @staticmethod
+    def _has_semantic_target(args: dict[str, Any]) -> bool:
+        return any(args.get(key) is not None for key in ("role", "text"))
+
+    @staticmethod
+    def _has_drag_dest(args: dict[str, Any]) -> bool:
+        return any(args.get(key) is not None for key in ("to_ref", "to_selector", "to_xy"))
+
     def _validate_tool_arguments(self, name: str, args: dict[str, Any]) -> str | None:
         """Return an error message when required tool arguments are missing or invalid."""
         schema = self._tool_schemas.get(name, {})
@@ -1840,27 +1851,111 @@ class NativeMCPServer:
             action = raw_action.strip()
             if args.get("files") is not None and action not in ("click", "upload"):
                 return f"browser_act {action} does not support 'files'"
-            if args.get("text") is not None and action != "scroll":
-                if action == "fill":
-                    return "browser_act fill does not support 'text' (use 'value')"
+            if isinstance(args.get("role"), str) and not args["role"].strip():
+                return "browser_act 'role' cannot be empty"
+            if isinstance(args.get("text"), str) and not args["text"].strip():
+                return "browser_act 'text' cannot be empty"
+            semantic_actions = (
+                "click",
+                "dblclick",
+                "rightclick",
+                "hover",
+                "download",
+                "drag",
+                "fill",
+                "select",
+            )
+            if args.get("role") is not None and action not in semantic_actions:
+                return f"browser_act {action} does not support 'role'"
+            if args.get("text") is not None and action not in (*semantic_actions, "scroll"):
                 return f"browser_act {action} does not support 'text'"
-            if action in ("click", "dblclick", "rightclick", "hover"):
-                if not self._has_target(args):
-                    return f"browser_act {action} requires a target (ref, selector, or xy)"
+
+            if action in ("click", "dblclick", "rightclick", "hover", "download"):
+                if self._has_target(args) and self._has_semantic_target(args):
+                    return (
+                        f"browser_act {action} cannot combine semantic locator (role/text) "
+                        "with ref, selector, or xy"
+                    )
+                if not self._has_target(args) and not self._has_semantic_target(args):
+                    return (
+                        f"browser_act {action} requires a target (ref, selector, xy, role, or text)"
+                    )
+                if action == "download" and args.get("timeout") is not None:
+                    dl_timeout = args["timeout"]
+                    if (
+                        isinstance(dl_timeout, bool)
+                        or not isinstance(dl_timeout, (int, float))
+                        or not math.isfinite(float(dl_timeout))
+                        or float(dl_timeout) <= 0
+                    ):
+                        return "browser_act download 'timeout' must be a positive number"
+            elif action == "drag":
+                if self._has_target(args) and self._has_semantic_target(args):
+                    return (
+                        "browser_act drag cannot combine semantic locator (role/text) "
+                        "with ref, selector, or xy"
+                    )
+                if not self._has_target(args) and not self._has_semantic_target(args):
+                    return (
+                        "browser_act drag requires a source target "
+                        "(ref, selector, xy, role, or text)"
+                    )
+                if not self._has_drag_dest(args):
+                    return "browser_act drag requires a destination (to_ref, to_selector, or to_xy)"
+                if args.get("steps") is not None and (
+                    isinstance(args["steps"], bool) or int(args["steps"]) < 1
+                ):
+                    return "browser_act drag 'steps' must be at least 1"
+                if args.get("duration_ms") is not None and (
+                    isinstance(args["duration_ms"], bool) or int(args["duration_ms"]) < 0
+                ):
+                    return "browser_act drag 'duration_ms' must be non-negative"
+            elif action == "form":
+                pass
+            elif action == "fill_form":
+                values = args.get("values")
+                if not isinstance(values, dict) or not values:
+                    return "browser_act fill_form requires a non-empty 'values' object"
             elif action == "fill":
-                if not self._has_target(args) and not args.get("append"):
-                    return "browser_act fill requires a target (ref, selector, or xy) or 'append'"
                 if args.get("value") is None:
+                    if args.get("text") is not None:
+                        return (
+                            "browser_act fill requires 'value' "
+                            "(use 'value' for the text to enter; "
+                            "'text' is only for semantic targeting)"
+                        )
                     return "browser_act fill requires 'value'"
+                if self._has_target(args) and self._has_semantic_target(args):
+                    return (
+                        "browser_act fill cannot combine semantic locator (role/text) "
+                        "with ref, selector, or xy"
+                    )
+                if (
+                    not self._has_target(args)
+                    and not self._has_semantic_target(args)
+                    and not args.get("append")
+                ):
+                    return (
+                        "browser_act fill requires a target "
+                        "(ref, selector, xy, role, or text) or 'append'"
+                    )
             elif action == "press":
                 pressed_key = args.get("key")
                 if not isinstance(pressed_key, str) or not pressed_key:
                     return "browser_act press requires 'key'"
             elif action == "select":
-                if not isinstance(args.get("ref"), str) and not isinstance(
+                has_select_target = isinstance(args.get("ref"), str) or isinstance(
                     args.get("selector"), str
-                ):
-                    return "browser_act select requires 'ref' or 'selector'"
+                )
+                if args.get("xy") is not None:
+                    return "browser_act select does not support 'xy'"
+                if has_select_target and self._has_semantic_target(args):
+                    return (
+                        "browser_act select cannot combine semantic locator (role/text) "
+                        "with ref or selector"
+                    )
+                if not has_select_target and not self._has_semantic_target(args):
+                    return "browser_act select requires 'ref', 'selector', 'role', or 'text'"
                 if all(args.get(key) is None for key in ("value", "label", "index")):
                     return "browser_act select requires 'value', 'label', or 'index'"
             elif action == "upload":

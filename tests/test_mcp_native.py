@@ -739,7 +739,8 @@ def test_structured_output_only_for_negotiated_version(
     }
     assert schemas["browser_console"]["required"] == ["entries", "count"]
     assert schemas["browser_net"]["properties"]["entries"]["items"]["type"] == "object"
-    assert "text" not in schemas["browser_snap"]["properties"]
+    assert schemas["browser_snap"]["properties"]["snapshot"] == {"type": "string"}
+    assert "snapshot" in schemas["browser_snap"]["required"]
 
 
 def _assert_matches_schema(value: Any, schema: dict[str, Any]) -> None:
@@ -815,7 +816,6 @@ def test_structured_content_matches_output_schema_for_all_tools(
     monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
 
     snap_res = call_tool(3, "browser_snap", {})
-    assert "text" not in snap_res["structuredContent"]
     assert snap_res["structuredContent"] == {
         "url": "https://example.com",
         "title": "Example",
@@ -824,6 +824,7 @@ def test_structured_content_matches_output_schema_for_all_tools(
         "node_count": 0,
         "ref_count": 0,
         "auth_required": False,
+        "snapshot": snap_res["content"][0]["text"],
     }
 
     monkeypatch.setattr(
@@ -835,6 +836,7 @@ def test_structured_content_matches_output_schema_for_all_tools(
     assert snap_diff["structuredContent"]["diff"] is True
     assert snap_diff["structuredContent"]["auth_required"] is True
     assert "! auth-required" in snap_diff["content"][0]["text"]
+    assert "! auth-required" in snap_diff["structuredContent"]["snapshot"]
 
     fake.instance_dir = tmp_path
     profile_auth.save_pending_login(
@@ -846,6 +848,7 @@ def test_structured_content_matches_output_schema_for_all_tools(
     pending_snap = call_tool(5, "browser_snap", {})
     pending_text = pending_snap["content"][0]["text"]
     assert "! login-detected" in pending_text
+    assert "! login-detected" in pending_snap["structuredContent"]["snapshot"]
     assert "login --save --yes" in pending_text
     assert "hidden" not in pending_text
 
@@ -1389,3 +1392,99 @@ def test_mcp_act_fill_with_text_hints_value(tmp_path: Path) -> None:
     )
     assert reply is not None
     assert "use 'value'" in reply["error"]["message"]
+
+
+def test_mcp_act_tools_call_accepts_form_fill_form_drag_download_and_semantic_locators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = _make_server(tmp_path)
+    fake = _FakePage()
+    monkeypatch.setattr(browser.BrowserPage, "connect", classmethod(lambda cls, *a, **kw: fake))
+
+    def call_act(msg_id: int, arguments: dict[str, Any]) -> dict[str, Any]:
+        reply = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "method": "tools/call",
+                "params": {"name": "browser_act", "arguments": arguments},
+            }
+        )
+        assert reply is not None and "result" in reply, reply
+        return cast(dict[str, Any], reply["result"])
+
+    form_res = call_act(1, {"action": "form"})
+    assert '"Email"' in form_res["content"][0]["text"]
+
+    fill_form_res = call_act(
+        2, {"action": "fill_form", "values": {"Email": "ada@example.com"}, "diff": False}
+    )
+    assert "filled 1 form field(s)" in fill_form_res["content"][0]["text"]
+    assert fake.calls[-1][0] == "fill_form"
+
+    call_act(3, {"action": "drag", "ref": "e1", "to_ref": "e2", "steps": 5, "duration_ms": 100})
+    assert fake.calls[-1][0] == "drag"
+    call_act(4, {"action": "drag", "xy": [10, 20], "to_xy": [100, 120]})
+    assert fake.calls[-1][1]["xy"] == (10.0, 20.0)
+    call_act(5, {"action": "drag", "role": "button", "text": "Card", "to_selector": "#slot"})
+    assert fake.calls[-1][1]["role"] == "button"
+    assert fake.calls[-1][1]["text"] == "Card"
+
+    dl_res = call_act(6, {"action": "download", "selector": "#dl", "out": "/tmp/dl", "timeout": 5})
+    assert "downloaded report.txt" in dl_res["content"][0]["text"]
+    assert fake.calls[-1][0] == "download"
+    call_act(7, {"action": "download", "role": "link", "text": "Download CSV"})
+    assert fake.calls[-1][1]["role"] == "link"
+    assert fake.calls[-1][1]["text"] == "Download CSV"
+
+    for idx, act_name in enumerate(("click", "dblclick", "rightclick", "hover"), start=10):
+        call_act(idx, {"action": act_name, "role": "button", "text": "Submit"})
+        assert fake.calls[-1][1]["text"] == "Submit"
+
+    call_act(20, {"action": "fill", "role": "textbox", "text": "Work Email", "value": "a@b.c"})
+    assert fake.calls[-1][0:2] == ("fill", "a@b.c")
+    assert fake.calls[-1][2]["text"] == "Work Email"
+
+    call_act(21, {"action": "select", "role": "combobox", "text": "Role", "label": "Operator"})
+    assert fake.calls[-1][0] == "select"
+    assert fake.calls[-1][1]["text"] == "Role"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_substr"),
+    [
+        ({"action": "fill_form"}, "non-empty 'values'"),
+        ({"action": "fill_form", "values": {}}, "non-empty 'values'"),
+        ({"action": "drag", "ref": "e1"}, "destination"),
+        ({"action": "drag", "to_ref": "e2"}, "source target"),
+        ({"action": "drag", "ref": "e1", "to_ref": "e2", "steps": 0}, "at least 1"),
+        ({"action": "drag", "ref": "e1", "to_ref": "e2", "duration_ms": -1}, "non-negative"),
+        ({"action": "download"}, "requires a target"),
+        ({"action": "download", "ref": "e1", "timeout": 0}, "positive number"),
+        ({"action": "click", "ref": "e1", "text": "Submit"}, "cannot combine semantic locator"),
+        ({"action": "fill", "ref": "e1", "text": "Email", "value": "x"}, "cannot combine"),
+        ({"action": "select", "ref": "e1", "role": "combobox", "value": "a"}, "cannot combine"),
+        ({"action": "select", "xy": [1, 2], "value": "a"}, "does not support 'xy'"),
+        ({"action": "drag", "ref": "e1", "role": "button", "to_ref": "e2"}, "cannot combine"),
+        ({"action": "form", "text": "Email"}, "does not support 'text'"),
+        ({"action": "press", "key": "Enter", "role": "button"}, "does not support 'role'"),
+        ({"action": "upload", "ref": "e1", "files": ["a.txt"], "text": "File"}, "does not support"),
+        ({"action": "click", "text": "   "}, "'text' cannot be empty"),
+        ({"action": "click", "role": "   "}, "'role' cannot be empty"),
+    ],
+)
+def test_mcp_act_validation_rejects_invalid_new_actions_and_combinations(
+    tmp_path: Path, arguments: dict[str, Any], expected_substr: str
+) -> None:
+    srv = _make_server(tmp_path)
+    reply = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "browser_act", "arguments": arguments},
+        }
+    )
+    assert reply is not None
+    assert reply["error"]["code"] == -32602
+    assert expected_substr in reply["error"]["message"]
