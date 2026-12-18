@@ -7,17 +7,17 @@ labels: bug
 
 ## Description
 
-A clear description of what went wrong.
+Describe what went wrong.
 
-## Reproduction Steps
+## Reproduction steps
 
 1. Command run:
-2. Expected behavior:
-3. Actual behavior:
+2. Expected result:
+3. Actual result:
 
 ## Environment
 
-Please paste the output of `chrome-cdp doctor`:
+Paste the output of `chrome-cdp doctor`:
 
 ```text
 ```

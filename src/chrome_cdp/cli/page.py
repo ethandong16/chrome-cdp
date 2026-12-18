@@ -717,103 +717,143 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def _add_target_flags(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or 'default')")
-    parser.add_argument("--target", help="tab index, target ID prefix, or URL/title substring")
+    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or default)")
+    parser.add_argument("--target", help="tab index, target ID prefix, or part of its title or URL")
 
 
 def _add_semantic_locator_flags(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--role", help="accessible role locator (e.g. button, textbox)")
+    parser.add_argument(
+        "--role",
+        help="accessible role locator, such as button or textbox",
+    )
     parser.add_argument(
         "--text",
-        help="accessible name/text locator (optionally combined with --role)",
+        help="accessible name or visible text locator (can be combined with --role)",
     )
 
 
 def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    open_p = sub.add_parser("open", help="navigate to a URL (auto-starts Chrome if stopped)")
+    open_p = sub.add_parser("open", help="open a URL (starts Chrome automatically if stopped)")
     _add_target_flags(open_p)
-    open_p.add_argument("url", help="URL to open (e.g. https://example.com)")
-    open_p.add_argument("--new-tab", action="store_true", help="open in a new tab")
+    open_p.add_argument("url", help="URL to open, such as https://example.com")
+    open_p.add_argument("--new-tab", action="store_true", help="open the URL in a new tab")
     open_p.add_argument(
         "--isolated",
         action="store_true",
-        help="open in a fresh isolated BrowserContext (separate cookies/storage)",
+        help="open in a new isolated browser context with separate cookies and storage",
     )
     open_p.add_argument(
         "--wait",
         choices=("none", "domcontentloaded", "load", "networkidle"),
         default="load",
+        help="point at which navigation finishes (default: load)",
     )
     open_p.add_argument(
         "--timeout", type=float, default=30.0, help="navigation timeout in seconds (default: 30)"
     )
-    open_p.add_argument("--snap", action="store_true", help="print compressed AX snapshot")
-    open_p.add_argument("-i", "--interactive", action="store_true", help="interactive refs only")
+    open_p.add_argument(
+        "--snap",
+        action="store_true",
+        help="print a compressed accessibility snapshot after opening",
+    )
+    open_p.add_argument(
+        "-i", "--interactive", action="store_true", help="show only interactive controls in --snap"
+    )
     open_p.add_argument(
         "--selector",
-        help="scope --snap output to CSS selector (supports >>> shadow)",
+        help="limit --snap to a CSS selector (supports >>> for open shadow roots)",
     )
     open_p.add_argument("--max-depth", type=int, help="limit --snap tree depth")
-    open_p.add_argument("--stats", action="store_true", help="include compression stats")
+    open_p.add_argument("--stats", action="store_true", help="include snapshot size statistics")
     open_p.add_argument(
         "--redact",
         choices=("sensitive", "all", "off"),
         default="sensitive",
-        help="redact sensitive field values in snapshots (default: sensitive)",
+        help="control field-value redaction in snapshots (default: sensitive)",
     )
-    open_p.add_argument("--json", action="store_true")
+    open_p.add_argument("--json", action="store_true", help="print output as JSON")
     open_p.set_defaults(func=cmd_open)
 
-    snap_p = sub.add_parser("snap", help="capture a compressed accessibility tree snapshot")
+    snap_p = sub.add_parser("snap", help="capture a compressed accessibility snapshot")
     _add_target_flags(snap_p)
-    snap_p.add_argument("-i", "--interactive", action="store_true", help="interactive nodes only")
-    snap_p.add_argument("--all-refs", action="store_true", help="assign [eN] refs to all nodes")
-    snap_p.add_argument("--diff", action="store_true", help="show diff against previous snapshot")
-    snap_p.add_argument("--selector", help="scope snapshot to CSS selector (supports >>> shadow)")
-    snap_p.add_argument("--max-depth", type=int)
-    snap_p.add_argument("--max-text", type=int, default=120)
-    snap_p.add_argument("--urls", action="store_true", help="include link href URLs")
-    snap_p.add_argument("--no-vision-hints", action="store_true")
-    snap_p.add_argument("--stats", action="store_true")
+    snap_p.add_argument(
+        "-i", "--interactive", action="store_true", help="show only interactive controls"
+    )
+    snap_p.add_argument(
+        "--all-refs", action="store_true", help="assign [eN] references to all nodes"
+    )
+    snap_p.add_argument(
+        "--diff",
+        action="store_true",
+        help="show changes since the previous snapshot of the same scope",
+    )
+    snap_p.add_argument(
+        "--selector",
+        help="limit snapshot to a CSS selector (supports >>> for open shadow roots)",
+    )
+    snap_p.add_argument("--max-depth", type=int, help="limit snapshot tree depth")
+    snap_p.add_argument(
+        "--max-text",
+        type=int,
+        default=120,
+        help="maximum characters per text node (default: 120)",
+    )
+    snap_p.add_argument("--urls", action="store_true", help="include link URLs")
+    snap_p.add_argument(
+        "--no-vision-hints",
+        action="store_true",
+        help="omit [cN] coordinate hints for visual regions",
+    )
+    snap_p.add_argument("--stats", action="store_true", help="include snapshot size statistics")
     snap_p.add_argument(
         "--find",
         metavar="REGEX",
-        help="show only snapshot lines matching a case-insensitive regex plus context",
+        help="show snapshot lines matching a case-insensitive regular expression with context",
     )
     snap_p.add_argument(
         "--redact",
         choices=("sensitive", "all", "off"),
         default="sensitive",
-        help="redact sensitive field values in snapshots (default: sensitive)",
+        help="control field-value redaction in snapshots (default: sensitive)",
     )
-    snap_p.add_argument("--json", action="store_true")
+    snap_p.add_argument("--json", action="store_true", help="print output as JSON")
     snap_p.set_defaults(func=cmd_snap)
 
-    click_p = sub.add_parser("click", help="click a ref, CSS selector, or X,Y coordinates")
+    click_p = sub.add_parser("click", help="click a reference, CSS selector, or viewport point")
     _add_target_flags(click_p)
-    click_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
-    click_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
-    click_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    click_p.add_argument("ref", nargs="?", help="cached reference such as e1, m2, or c1")
+    click_p.add_argument(
+        "--selector",
+        help="CSS selector (supports >>> for open shadow roots)",
+    )
+    click_p.add_argument("--xy", help="viewport coordinates X,Y, such as 420,310")
     _add_semantic_locator_flags(click_p)
-    click_p.add_argument("--button", choices=("left", "right", "middle"), default="left")
-    click_p.add_argument("--right", action="store_true", help="shorthand for --button right")
-    click_p.add_argument("--double", action="store_true", help="double-click")
-    click_p.add_argument("--no-diff", action="store_true")
-    click_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
+    click_p.add_argument(
+        "--button",
+        choices=("left", "right", "middle"),
+        default="left",
+        help="mouse button to click (default: left)",
+    )
+    click_p.add_argument("--right", action="store_true", help="perform a secondary click")
+    click_p.add_argument("--double", action="store_true", help="perform a double-click")
+    click_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    click_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
     click_p.add_argument(
         "--on-dialog",
         choices=("accept", "dismiss"),
-        help="auto-handle JS alert/confirm/prompt opened by click",
+        help="handle a JavaScript alert, confirm, or prompt opened by the click",
     )
-    click_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
+    click_p.add_argument("--dialog-prompt", help="response text for a JavaScript prompt dialog")
     click_p.add_argument(
         "--upload",
         nargs="+",
         metavar="FILE",
-        help="intercept a file chooser opened by click and upload FILE(s)",
+        help="supply one or more files when the click opens a file picker",
     )
-    click_p.add_argument("--stats", action="store_true")
-    click_p.add_argument("--json", action="store_true")
+    click_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    click_p.add_argument("--json", action="store_true", help="print output as JSON")
     click_p.set_defaults(func=cmd_click)
 
     form_p = sub.add_parser("form", help="list form fields, values, options, and validation state")
@@ -822,252 +862,348 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
         "--redact",
         choices=("sensitive", "all", "off"),
         default="sensitive",
-        help="redact sensitive field values (default: sensitive)",
+        help="control field-value redaction (default: sensitive)",
     )
-    form_p.add_argument("--json", action="store_true")
+    form_p.add_argument("--json", action="store_true", help="print output as JSON")
     form_p.set_defaults(func=cmd_form)
 
-    fill_form_p = sub.add_parser("fill_form", help="fill multiple form fields from a JSON object")
+    fill_form_p = sub.add_parser(
+        "fill_form",
+        help="fill multiple form fields from JSON",
+    )
     _add_target_flags(fill_form_p)
-    fill_form_p.add_argument("source", help="JSON object/list, .json file path, or '-' for stdin")
+    fill_form_p.add_argument(
+        "source",
+        help="inline JSON object or array, path to a JSON file, or - for standard input",
+    )
     fill_form_p.add_argument(
         "--redact",
         choices=("sensitive", "all", "off"),
         default="sensitive",
-        help="redact sensitive field values (default: sensitive)",
+        help="control field-value redaction (default: sensitive)",
     )
-    fill_form_p.add_argument("--no-diff", action="store_true")
-    fill_form_p.add_argument("--full", action="store_true")
-    fill_form_p.add_argument("--stats", action="store_true")
-    fill_form_p.add_argument("--json", action="store_true")
+    fill_form_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    fill_form_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    fill_form_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    fill_form_p.add_argument("--json", action="store_true", help="print output as JSON")
     fill_form_p.set_defaults(func=cmd_fill_form)
 
-    download_p = sub.add_parser("download", help="click a target and wait for a completed download")
+    download_p = sub.add_parser("download", help="click a control and wait for a download")
     _add_target_flags(download_p)
-    download_p.add_argument("ref", nargs="?", help="cached ref to click")
-    download_p.add_argument("--selector", help="CSS selector to click (supports >>> shadow)")
+    download_p.add_argument("ref", nargs="?", help="cached reference to click")
+    download_p.add_argument(
+        "--selector",
+        help="CSS selector to click (supports >>> for open shadow roots)",
+    )
     download_p.add_argument("--xy", metavar="X,Y", help="viewport coordinates X,Y")
     _add_semantic_locator_flags(download_p)
     download_p.add_argument("--out", metavar="DIR", help="directory for downloaded files")
     download_p.add_argument(
         "--timeout", type=float, default=15.0, help="download timeout in seconds (default: 15)"
     )
-    download_p.add_argument("--diff", action="store_true")
-    download_p.add_argument("--stats", action="store_true")
-    download_p.add_argument("--json", action="store_true")
+    download_p.add_argument("--diff", action="store_true", help="include a post-action diff")
+    download_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    download_p.add_argument("--json", action="store_true", help="print output as JSON")
     download_p.set_defaults(func=cmd_download)
 
-    upload_p = sub.add_parser("upload", help="assign local file(s) to a file input via CDP")
+    upload_p = sub.add_parser("upload", help="select local files for a file input")
     _add_target_flags(upload_p)
     upload_p.add_argument(
         "target_or_files",
         nargs="+",
-        help="ref followed by file path(s), or file path(s) when using --selector",
+        help="reference followed by file paths, or file paths when using --selector",
     )
     upload_p.add_argument(
         "--selector",
-        help="CSS selector for <input type=file> (supports >>> shadow pierce)",
+        help="CSS selector for <input type=file> (supports >>> for open shadow roots)",
     )
-    upload_p.add_argument("--no-diff", action="store_true")
-    upload_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
-    upload_p.add_argument("--stats", action="store_true")
-    upload_p.add_argument("--json", action="store_true")
+    upload_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    upload_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    upload_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    upload_p.add_argument("--json", action="store_true", help="print output as JSON")
     upload_p.set_defaults(func=cmd_upload)
 
-    hover_p = sub.add_parser("hover", help="move the mouse over a ref, CSS selector, or X,Y")
+    hover_p = sub.add_parser(
+        "hover",
+        help="move the pointer over a reference, CSS selector, or viewport point",
+    )
     _add_target_flags(hover_p)
-    hover_p.add_argument("ref", nargs="?", help="cached ref such as e1, m2, or c1")
-    hover_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
-    hover_p.add_argument("--xy", help="viewport coordinates X,Y (e.g. 420,310)")
+    hover_p.add_argument("ref", nargs="?", help="cached reference such as e1, m2, or c1")
+    hover_p.add_argument(
+        "--selector",
+        help="CSS selector (supports >>> for open shadow roots)",
+    )
+    hover_p.add_argument("--xy", help="viewport coordinates X,Y, such as 420,310")
     _add_semantic_locator_flags(hover_p)
-    hover_p.add_argument("--no-diff", action="store_true")
-    hover_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
-    hover_p.add_argument("--stats", action="store_true")
-    hover_p.add_argument("--json", action="store_true")
+    hover_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    hover_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    hover_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    hover_p.add_argument("--json", action="store_true", help="print output as JSON")
     hover_p.set_defaults(func=cmd_hover)
 
     console_p = sub.add_parser("console", help="show console messages and page errors")
     _add_target_flags(console_p)
-    console_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
     console_p.add_argument(
-        "--wait-ms", type=int, default=500, help="collect live events for this long"
+        "-n",
+        "--limit",
+        type=int,
+        default=50,
+        help="maximum number of recent entries to print (default: 50)",
     )
-    console_p.add_argument("--json", action="store_true")
+    console_p.add_argument(
+        "--wait-ms",
+        type=int,
+        default=500,
+        help="milliseconds to collect live events (default: 500)",
+    )
+    console_p.add_argument("--json", action="store_true", help="print output as JSON")
     console_p.set_defaults(func=cmd_console)
 
-    net_p = sub.add_parser("net", help="show resource timings and fetch/XHR requests")
+    net_p = sub.add_parser("net", help="show resource timings, failed loads, and network requests")
     _add_target_flags(net_p)
-    net_p.add_argument("--failed", action="store_true", help="only failed requests (status >= 400)")
+    net_p.add_argument(
+        "--failed",
+        action="store_true",
+        help="show only failed requests (HTTP status 400 or higher)",
+    )
     net_p.add_argument(
         "--type",
         action="append",
         dest="types",
-        help="filter by resource type (comma-separated or repeatable, e.g. fetch,xhr)",
+        help="filter by resource type, comma-separated or repeatable, such as fetch,xhr",
     )
     net_p.add_argument("--match", metavar="REGEX", help="filter requests by URL regular expression")
     net_p.add_argument(
         "--body",
         action="store_true",
-        help="include response bodies (inline up to --max-chars)",
+        help="include captured response bodies up to --max-chars",
     )
-    net_p.add_argument("--out", metavar="DIR", help="write full response bodies to DIR")
+    net_p.add_argument("--out", metavar="DIR", help="write full captured response bodies to DIR")
     net_p.add_argument(
         "--max-chars",
         type=int,
         default=2000,
-        help="max inline body chars per entry (0 disables inline bodies)",
+        help="maximum inline body characters per entry (0 omits previews; default: 2000)",
     )
-    net_p.add_argument("-n", "--limit", type=int, default=50, help="show the last N entries")
-    net_p.add_argument("--wait-ms", type=int, default=500, help="collect live events for this long")
-    net_p.add_argument("--json", action="store_true")
+    net_p.add_argument(
+        "-n",
+        "--limit",
+        type=int,
+        default=50,
+        help="maximum number of recent entries to print (default: 50)",
+    )
+    net_p.add_argument(
+        "--wait-ms",
+        type=int,
+        default=500,
+        help="milliseconds to collect live events (default: 500)",
+    )
+    net_p.add_argument("--json", action="store_true", help="print output as JSON")
     net_p.set_defaults(func=cmd_net)
 
-    fill_p = sub.add_parser("fill", help="clear and insert text (or --append without clearing)")
+    fill_p = sub.add_parser("fill", help="replace or append text in a field")
     _add_target_flags(fill_p)
-    fill_p.add_argument("target_or_value", help="ref (with value) or value (with --selector/--xy)")
-    fill_p.add_argument("value", nargs="?", help="text to insert when first arg is a ref")
-    fill_p.add_argument("--selector", help="CSS selector (supports >>> shadow pierce)")
+    fill_p.add_argument(
+        "target_or_value",
+        help="reference (followed by value), or value when using --selector, --xy, or --append",
+    )
+    fill_p.add_argument("value", nargs="?", help="text to enter when the first argument is a ref")
+    fill_p.add_argument(
+        "--selector",
+        help="CSS selector (supports >>> for open shadow roots)",
+    )
     fill_p.add_argument("--xy", help="viewport coordinates X,Y")
     _add_semantic_locator_flags(fill_p)
     fill_p.add_argument(
         "--append",
         action="store_true",
-        help="append without clearing (types into focused element if no target is given)",
+        help="append text without clearing (types into the focused field if no target is given)",
     )
-    fill_p.add_argument("--delay-ms", type=int, default=0, help="per-character typing delay (ms)")
-    fill_p.add_argument("--submit", action="store_true", help="press Enter after inserting text")
+    fill_p.add_argument(
+        "--delay-ms",
+        type=int,
+        default=0,
+        help="delay in milliseconds between typed characters (default: 0)",
+    )
+    fill_p.add_argument("--submit", action="store_true", help="press Enter after entering text")
     fill_p.add_argument(
         "--on-dialog",
         choices=("accept", "dismiss"),
-        help="auto-handle JS alert/confirm/prompt opened by fill",
+        help="handle a JavaScript alert, confirm, or prompt opened by fill",
     )
-    fill_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
-    fill_p.add_argument("--no-diff", action="store_true")
-    fill_p.add_argument("--full", action="store_true")
-    fill_p.add_argument("--stats", action="store_true")
-    fill_p.add_argument("--json", action="store_true")
+    fill_p.add_argument("--dialog-prompt", help="response text for a JavaScript prompt dialog")
+    fill_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    fill_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    fill_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    fill_p.add_argument("--json", action="store_true", help="print output as JSON")
     fill_p.set_defaults(func=cmd_fill)
 
-    press_p = sub.add_parser("press", help="press a key or chord (e.g. Enter, Control+a)")
+    press_p = sub.add_parser(
+        "press",
+        help="press a key or keyboard shortcut, such as Enter or Control+a",
+    )
     _add_target_flags(press_p)
-    press_p.add_argument("key")
+    press_p.add_argument("key", help="key name or shortcut chord")
     press_p.add_argument(
         "--on-dialog",
         choices=("accept", "dismiss"),
-        help="auto-handle JS alert/confirm/prompt opened by press",
+        help="handle a JavaScript alert, confirm, or prompt opened by press",
     )
-    press_p.add_argument("--dialog-prompt", help="response text for prompt() dialogs")
-    press_p.add_argument("--no-diff", action="store_true")
-    press_p.add_argument("--full", action="store_true")
-    press_p.add_argument("--stats", action="store_true")
-    press_p.add_argument("--json", action="store_true")
+    press_p.add_argument("--dialog-prompt", help="response text for a JavaScript prompt dialog")
+    press_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    press_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    press_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    press_p.add_argument("--json", action="store_true", help="print output as JSON")
     press_p.set_defaults(func=cmd_press)
 
-    sel_p = sub.add_parser("select", help="select an option inside a <select> element")
+    sel_p = sub.add_parser("select", help="choose an option in a <select> element")
     _add_target_flags(sel_p)
-    sel_p.add_argument("ref", nargs="?")
-    sel_p.add_argument("--selector")
+    sel_p.add_argument("ref", nargs="?", help="cached reference for the <select> element")
+    sel_p.add_argument("--selector", help="CSS selector (supports >>> for open shadow roots)")
     _add_semantic_locator_flags(sel_p)
-    sel_p.add_argument("--value")
-    sel_p.add_argument("--label")
-    sel_p.add_argument("--index", type=int)
-    sel_p.add_argument("--no-diff", action="store_true")
-    sel_p.add_argument("--stats", action="store_true")
-    sel_p.add_argument("--json", action="store_true")
+    sel_p.add_argument("--value", help="option value attribute")
+    sel_p.add_argument("--label", help="visible option label")
+    sel_p.add_argument("--index", type=int, help="zero-based option index")
+    sel_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    sel_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    sel_p.add_argument("--json", action="store_true", help="print output as JSON")
     sel_p.set_defaults(func=cmd_select)
 
-    scr_p = sub.add_parser("scroll", help="scroll viewport or scroll an element into view")
+    scr_p = sub.add_parser("scroll", help="scroll the viewport or center an element in view")
     _add_target_flags(scr_p)
-    scr_p.add_argument("direction", nargs="?", default="down")
-    scr_p.add_argument("amount", nargs="?", type=int, default=500)
-    scr_p.add_argument("--ref")
-    scr_p.add_argument("--selector")
+    scr_p.add_argument(
+        "direction",
+        nargs="?",
+        default="down",
+        help="scroll direction: down, up, left, right, or into-view (default: down)",
+    )
+    scr_p.add_argument(
+        "amount",
+        nargs="?",
+        type=int,
+        default=500,
+        help="distance to scroll in pixels (default: 500)",
+    )
+    scr_p.add_argument("--ref", help="cached reference to scroll or bring into view")
+    scr_p.add_argument("--selector", help="CSS selector to scroll or bring into view")
     scr_p.add_argument(
         "--text",
-        help="scroll first visible element containing TEXT into view (with into-view)",
+        help="bring the first visible element containing TEXT into view (with into-view)",
     )
-    scr_p.add_argument("--xy")
+    scr_p.add_argument("--xy", help="viewport coordinates X,Y for the scroll gesture")
     scr_p.add_argument(
         "--touch",
         action="store_true",
-        help="use a touch swipe instead of mouse wheel",
+        help="send a touch swipe instead of a mouse wheel scroll",
     )
     scr_p.add_argument(
         "--until-end",
         action="store_true",
-        help="repeat scrolling until scroll metrics stop changing",
+        help="repeat scrolling until scroll position and size stop changing",
     )
     scr_p.add_argument(
         "--max-steps",
         type=int,
         default=20,
-        help="max scroll/load-more steps for --until-end or --load-more (default: 20)",
+        help="maximum iterations for --until-end or --load-more (default: 20)",
     )
     scr_p.add_argument(
         "--load-more",
         metavar="TEXT",
         help="click a visible element containing TEXT repeatedly until it disappears",
     )
-    scr_p.add_argument("--diff", action="store_true")
-    scr_p.add_argument("--stats", action="store_true")
-    scr_p.add_argument("--json", action="store_true")
+    scr_p.add_argument("--diff", action="store_true", help="include a post-action diff")
+    scr_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    scr_p.add_argument("--json", action="store_true", help="print output as JSON")
     scr_p.set_defaults(func=cmd_scroll)
 
-    drag_p = sub.add_parser("drag", help="drag between refs, selectors, or viewport points")
+    drag_p = sub.add_parser("drag", help="drag between references, selectors, or viewport points")
     _add_target_flags(drag_p)
-    drag_p.add_argument("from_ref", nargs="?", help="source cached ref")
-    drag_p.add_argument("to_ref", nargs="?", help="destination cached ref")
-    drag_p.add_argument("--selector", help="source CSS selector (supports >>> shadow)")
-    drag_p.add_argument("--to-selector", help="destination CSS selector (supports >>> shadow)")
-    drag_p.add_argument("--xy", metavar="X,Y", help="source viewport coordinates")
-    drag_p.add_argument("--to-xy", metavar="X,Y", help="destination viewport coordinates")
+    drag_p.add_argument("from_ref", nargs="?", help="source cached reference")
+    drag_p.add_argument("to_ref", nargs="?", help="destination cached reference")
+    drag_p.add_argument(
+        "--selector",
+        help="source CSS selector (supports >>> for open shadow roots)",
+    )
+    drag_p.add_argument(
+        "--to-selector",
+        help="destination CSS selector (supports >>> for open shadow roots)",
+    )
+    drag_p.add_argument("--xy", metavar="X,Y", help="source viewport coordinates X,Y")
+    drag_p.add_argument("--to-xy", metavar="X,Y", help="destination viewport coordinates X,Y")
     _add_semantic_locator_flags(drag_p)
     drag_p.add_argument(
         "--touch",
         action="store_true",
-        help="use touch events instead of mouse events",
+        help="send touch events instead of mouse events",
     )
-    drag_p.add_argument("--button", choices=("left", "right", "middle"), default="left")
-    drag_p.add_argument("--steps", type=int, default=10, help="number of move steps (default: 10)")
+    drag_p.add_argument(
+        "--button",
+        choices=("left", "right", "middle"),
+        default="left",
+        help="mouse button to hold during the drag (default: left)",
+    )
+    drag_p.add_argument(
+        "--steps",
+        type=int,
+        default=10,
+        help="number of intermediate move steps (default: 10)",
+    )
     drag_p.add_argument(
         "--duration-ms",
         type=int,
         default=250,
         help="total drag duration in milliseconds (default: 250)",
     )
-    drag_p.add_argument("--no-diff", action="store_true")
-    drag_p.add_argument("--full", action="store_true", help="print full snapshot instead of diff")
-    drag_p.add_argument("--stats", action="store_true")
-    drag_p.add_argument("--json", action="store_true")
+    drag_p.add_argument("--no-diff", action="store_true", help="omit the post-action diff")
+    drag_p.add_argument(
+        "--full", action="store_true", help="print a full snapshot instead of a diff"
+    )
+    drag_p.add_argument("--stats", action="store_true", help="include diff size statistics")
+    drag_p.add_argument("--json", action="store_true", help="print output as JSON")
     drag_p.set_defaults(func=cmd_drag)
 
     wait_p = sub.add_parser(
         "wait",
-        help="wait for text, selector, URL regex, JS predicate, network idle, or ms",
+        help="wait for text, a selector, a URL, JavaScript, network idle, stability, or a delay",
     )
     _add_target_flags(wait_p)
-    wait_p.add_argument("--text")
-    wait_p.add_argument("--selector")
-    wait_p.add_argument("--url", help="URL regular expression")
-    wait_p.add_argument("--js", help="JavaScript predicate expression")
+    wait_p.add_argument("--text", help="text that must appear on the page")
+    wait_p.add_argument("--selector", help="CSS selector that must match")
+    wait_p.add_argument("--url", help="regular expression that the URL must match")
+    wait_p.add_argument("--js", help="JavaScript expression that must evaluate to true")
     wait_p.add_argument("--ms", type=int, help="fixed delay in milliseconds")
     wait_p.add_argument(
         "--network-idle",
         action="store_true",
-        help="wait until in-flight network requests settle",
+        help="wait until tracked network requests settle",
     )
     wait_p.add_argument(
         "--stable",
         action="store_true",
-        help="wait until DOM dimensions/content stay unchanged",
+        help="wait until DOM content and dimensions stop changing",
     )
     wait_p.add_argument(
         "--stable-ms",
         type=int,
         default=500,
-        help="DOM stability duration in milliseconds with --stable (default: 500)",
+        help="milliseconds of stability required by --stable (default: 500)",
     )
-    wait_p.add_argument("--gone", action="store_true", help="wait until condition becomes false")
+    wait_p.add_argument(
+        "--gone",
+        action="store_true",
+        help="wait until the condition stops matching",
+    )
     wait_p.add_argument(
         "--timeout", type=float, default=15.0, help="timeout in seconds (default: 15)"
     )
@@ -1075,52 +1211,93 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
 
     eval_p = sub.add_parser("eval", help="evaluate JavaScript in the page")
     _add_target_flags(eval_p)
-    eval_p.add_argument("expression")
-    eval_p.add_argument("--no-await", action="store_true")
-    eval_p.add_argument("--json", action="store_true")
+    eval_p.add_argument("expression", help="JavaScript expression to evaluate")
+    eval_p.add_argument(
+        "--no-await",
+        action="store_true",
+        help="return immediately without awaiting a promise",
+    )
+    eval_p.add_argument("--json", action="store_true", help="print output as JSON")
     eval_p.set_defaults(func=cmd_eval)
 
-    text_p = sub.add_parser("text", help="extract clean visible text or lightweight Markdown")
+    text_p = sub.add_parser("text", help="extract visible page text or Markdown")
     _add_target_flags(text_p)
-    text_p.add_argument("--selector")
-    text_p.add_argument("-m", "--markdown", action="store_true")
+    text_p.add_argument(
+        "--selector",
+        help="limit output to a CSS selector (supports >>> for open shadow roots)",
+    )
+    text_p.add_argument("-m", "--markdown", action="store_true", help="format output as Markdown")
     text_p.set_defaults(func=cmd_text)
 
-    shot_p = sub.add_parser("shot", help="capture screenshot (supports --som Set-of-Marks overlay)")
+    shot_p = sub.add_parser("shot", help="take a screenshot (optionally with --som overlays)")
     _add_target_flags(shot_p)
     shot_p.add_argument(
         "path",
         nargs="?",
-        help="output path (default: ./chrome-cdp-shot.<fmt> in cwd unless --base64)",
+        help="output path (default: ./chrome-cdp-shot.FORMAT unless --base64 is set)",
     )
-    shot_p.add_argument("--som", action="store_true", help="annotate controls with [mN]/[cN] tags")
-    shot_p.add_argument("--max-marks", type=int, default=120)
-    shot_p.add_argument("--full-page", action="store_true")
-    shot_p.add_argument("--selector")
-    shot_p.add_argument("--format", choices=("png", "jpeg", "jpg", "webp"), default="png")
-    shot_p.add_argument("--quality", type=int)
-    shot_p.add_argument("--base64", action="store_true", help="print base64 image payload")
-    shot_p.add_argument("--json", action="store_true")
+    shot_p.add_argument(
+        "--som",
+        action="store_true",
+        help="temporarily number controls ([mN]) and visual regions ([cN])",
+    )
+    shot_p.add_argument(
+        "--max-marks",
+        type=int,
+        default=120,
+        help="maximum number of --som marks (default: 120)",
+    )
+    shot_p.add_argument("--full-page", action="store_true", help="capture the full scrollable page")
+    shot_p.add_argument(
+        "--selector",
+        help=(
+            "capture only the element matching a CSS selector (supports >>> for open shadow roots)"
+        ),
+    )
+    shot_p.add_argument(
+        "--format",
+        choices=("png", "jpeg", "jpg", "webp"),
+        default="png",
+        help="image format (default: png)",
+    )
+    shot_p.add_argument("--quality", type=int, help="compression quality for JPEG or WebP")
+    shot_p.add_argument(
+        "--base64",
+        action="store_true",
+        help="print the image as Base64 and skip the default output file",
+    )
+    shot_p.add_argument("--json", action="store_true", help="print output as JSON")
     shot_p.set_defaults(func=cmd_shot)
 
-    run_p = sub.add_parser("run", help="run a sequential JSON step array in one call")
+    run_p = sub.add_parser("run", help="run a JSON pipeline of sequential steps")
     _add_target_flags(run_p)
-    run_p.add_argument("source", help="inline JSON, .json file path, or '-' for stdin")
-    run_p.add_argument("--continue-on-error", action="store_true")
-    run_p.add_argument("--diff", action="store_true", help="enable AX diffs on each action step")
+    run_p.add_argument(
+        "source",
+        help="inline JSON array, path to a JSON file, or - for standard input",
+    )
+    run_p.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="keep running remaining steps after a step fails",
+    )
+    run_p.add_argument(
+        "--diff",
+        action="store_true",
+        help="include accessibility diffs for supported action steps",
+    )
     run_p.add_argument(
         "--isolated",
         action="store_true",
-        help="run in a temporary isolated BrowserContext disposed on exit",
+        help="run in a temporary isolated browser context removed on exit",
     )
     run_p.add_argument(
         "--mock",
         metavar="PATH",
-        help="JSON file mapping URL patterns to mocked responses, headers, or failures",
+        help="JSON file with rules to mock responses, headers, or request failures",
     )
     run_p.add_argument(
         "--artifacts",
         metavar="DIR",
-        help="on failure, write screenshot, snapshot, console, net, and report artifacts to DIR",
+        help="on failure, save screenshot, snapshot, console, network, and report files to DIR",
     )
     run_p.set_defaults(func=cmd_run)

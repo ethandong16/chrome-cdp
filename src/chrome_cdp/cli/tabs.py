@@ -220,10 +220,10 @@ def cmd_tabs(args: argparse.Namespace) -> int:
 
 
 def register_tabs_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    tabs_p = sub.add_parser("tabs", help="inspect, open, focus, close, or prune browser tabs")
-    tabs_p.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or 'default')")
-    tabs_p.add_argument("--all", action="store_true", help="include non-page targets")
-    tabs_p.add_argument("--json", action="store_true", help="emit JSON output")
+    tabs_p = sub.add_parser("tabs", help="list, open, select, close, or prune browser tabs")
+    tabs_p.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or default)")
+    tabs_p.add_argument("--all", action="store_true", help="include other CDP targets")
+    tabs_p.add_argument("--json", action="store_true", help="print output as JSON")
     tabs_p.set_defaults(func=cmd_tabs, tabs_action="ls")
 
     tsub = tabs_p.add_subparsers(dest="tabs_action")
@@ -233,41 +233,60 @@ def register_tabs_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     ls_p = tsub.add_parser("ls", aliases=["list"], help="list open tabs")
     ls_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
     ls_p.add_argument(
-        "--all", action="store_true", default=argparse.SUPPRESS, help="include non-page targets"
+        "--all", action="store_true", default=argparse.SUPPRESS, help="include other CDP targets"
     )
     ls_p.add_argument(
-        "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON output"
+        "--json", action="store_true", default=argparse.SUPPRESS, help="print output as JSON"
     )
 
-    new_p = tsub.add_parser("new", help="open a new tab")
+    new_p = tsub.add_parser("new", help="open a new tab and select it")
     new_p.add_argument("url", nargs="?", default="about:blank", help="URL to open")
     new_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
     new_p.add_argument(
         "--isolated",
         action="store_true",
-        help="open in a fresh isolated BrowserContext (separate cookies/storage)",
+        help="open in a new isolated browser context with separate cookies and storage",
     )
     new_p.add_argument(
-        "--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON output"
+        "--json", action="store_true", default=argparse.SUPPRESS, help="print output as JSON"
     )
 
-    focus_p = tsub.add_parser("focus", help="focus/select a tab as active")
-    focus_p.add_argument("target", help="tab index, target ID prefix, or URL/title substring")
+    focus_p = tsub.add_parser("focus", help="select a tab as active")
+    focus_p.add_argument("target", help="tab index, target ID prefix, or part of its title or URL")
     focus_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
 
     close_p = tsub.add_parser("close", help="close one or more tabs")
-    close_p.add_argument("targets", nargs="+", help="tab indices, ID prefixes, or substrings")
+    close_p.add_argument(
+        "targets",
+        nargs="+",
+        help="tab indices, target ID prefixes, or parts of titles or URLs",
+    )
     close_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
 
     prune_p = tsub.add_parser("prune", help="close blank, duplicate, matching, or excess tabs")
     prune_p.add_argument("--name", default=argparse.SUPPRESS, help="instance name")
-    prune_p.add_argument("--keep", type=int, help="keep at most N tabs (0 allows closing all)")
-    prune_p.add_argument("--match", help="close tabs whose title or URL matches regex")
-    prune_p.add_argument("--blank-only", action="store_true", help="close only blank/newtab tabs")
-    prune_p.add_argument("--duplicates", action="store_true", help="close duplicate URLs")
+    prune_p.add_argument(
+        "--keep",
+        type=int,
+        help="keep at most N tabs (0 allows closing all tabs)",
+    )
+    prune_p.add_argument(
+        "--match",
+        help="close tabs whose title or URL matches a regular expression",
+    )
+    prune_p.add_argument(
+        "--blank-only",
+        action="store_true",
+        help="close blank and new-tab pages",
+    )
+    prune_p.add_argument("--duplicates", action="store_true", help="close tabs with duplicate URLs")
     prune_p.add_argument(
         "--isolated",
         action="store_true",
-        help="close isolated tabs and dispose empty isolated BrowserContexts",
+        help="close isolated tabs and remove empty isolated browser contexts",
     )
-    prune_p.add_argument("--dry-run", action="store_true", help="print tabs without closing them")
+    prune_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list matching tabs without closing them",
+    )

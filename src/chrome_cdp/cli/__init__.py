@@ -18,161 +18,191 @@ RunSettings = common.RunSettings
 
 
 def add_name_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or 'default')")
+    parser.add_argument(
+        "--name",
+        help="instance name (default: $CHROME_CDP_NAME or default)",
+    )
 
 
 def add_run_flags(parser: argparse.ArgumentParser) -> None:
     add_name_flag(parser)
-    parser.add_argument("--port", type=int, help="CDP port (default: 9222; 0 for ephemeral)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        help="CDP port (default: 9222; use 0 for an ephemeral port)",
+    )
     parser.add_argument("--bind", help="listen address (default: 127.0.0.1)")
     parser.add_argument("--headed", action="store_true", help="show the Chrome browser window")
-    parser.add_argument("--headless", action="store_true", help="force headless mode")
-    parser.add_argument("--profile", help="Chrome --user-data-dir path")
-    parser.add_argument("--chrome", help="Chrome/Chromium executable path")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="start Chrome without a visible window",
+    )
+    parser.add_argument("--profile", help="path to Chrome's --user-data-dir profile directory")
+    parser.add_argument("--chrome", help="path to the Chrome, Chromium, Brave, or Edge executable")
     gpu_group = parser.add_mutually_exclusive_group()
     gpu_group.add_argument(
-        "--gpu", dest="gpu", action="store_true", default=None, help="enable GPU"
+        "--gpu", dest="gpu", action="store_true", default=None, help="turn on GPU acceleration"
     )
-    gpu_group.add_argument("--no-gpu", dest="gpu", action="store_false", help="disable GPU")
+    gpu_group.add_argument(
+        "--no-gpu", dest="gpu", action="store_false", help="turn off GPU acceleration"
+    )
     parser.add_argument(
         "--extension",
         action="append",
         default=[],
-        help="load unpacked Chrome extension directory (repeatable)",
+        help="load an unpacked Chrome extension directory (repeatable)",
     )
-    parser.add_argument("--proxy", help="proxy server URL (e.g. http://127.0.0.1:7890)")
+    parser.add_argument(
+        "--proxy",
+        help="proxy server URL, such as http://127.0.0.1:7890",
+    )
     parser.add_argument(
         "--attach",
         nargs="?",
         const="",
         metavar="URL",
         help=(
-            "attach to an existing CDP endpoint instead of launching Chrome "
-            "(default: http://127.0.0.1:<port>)"
+            "connect to a running CDP endpoint instead of starting Chrome "
+            "(default: http://127.0.0.1:PORT)"
         ),
     )
-    parser.add_argument("--viewport", help="window size WIDTHxHEIGHT (e.g. 1280x800)")
-    parser.add_argument("--user-agent", help="override User-Agent string")
+    parser.add_argument(
+        "--viewport",
+        help="window size in WIDTHxHEIGHT format, such as 1280x800",
+    )
+    parser.add_argument("--user-agent", help="override the User-Agent header")
     parser.add_argument(
         "--extra-arg",
         action="append",
         default=[],
-        help="extra Chrome flag in --switch=value form (repeatable)",
+        help="extra Chrome flag in --switch=value format (repeatable)",
     )
     parser.add_argument(
         "--supervise",
         action="store_true",
-        help="run a detached supervisor daemon for Chrome",
+        help="run a background supervisor for Chrome",
     )
     parser.add_argument(
         "--auto-restart",
         action="store_true",
-        help="automatically restart Chrome with backoff on crash",
+        help="restart Chrome automatically after a crash with exponential backoff",
     )
     parser.add_argument(
         "--max-memory",
         type=int,
         metavar="MB",
-        help="restart Chrome when process-group RSS exceeds MB",
+        help="restart Chrome when process-group resident memory exceeds MB MiB",
     )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chrome-cdp",
-        description="Supervise local Chrome instances over CDP.",
+        description="Control and supervise local Chrome instances over CDP.",
     )
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--name",
         dest="global_name",
-        help="instance name (default: $CHROME_CDP_NAME or 'default')",
+        help="instance name (default: $CHROME_CDP_NAME or default)",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    start_p = sub.add_parser("start", help="launch the CDP server")
+    start_p = sub.add_parser("start", help="start Chrome or reuse a running instance")
     start_p.add_argument("instance", nargs="?", help="optional instance name")
     add_run_flags(start_p)
-    start_p.add_argument("--console", action="store_true", help="run Chrome in the foreground")
+    start_p.add_argument(
+        "--console",
+        action="store_true",
+        help="run the supervisor in the foreground",
+    )
     start_p.set_defaults(func=lifecycle.cmd_start)
 
-    stop_p = sub.add_parser("stop", help="stop the server")
+    stop_p = sub.add_parser("stop", help="stop a managed browser or disconnect an attached one")
     stop_p.add_argument("instance", nargs="?", help="optional instance name")
     add_name_flag(stop_p)
-    stop_p.add_argument("--all", action="store_true", help="stop every known instance")
+    stop_p.add_argument("--all", action="store_true", help="stop or disconnect all known instances")
     stop_p.set_defaults(func=lifecycle.cmd_stop)
 
     ls_p = sub.add_parser("ls", aliases=["list"], help="list managed Chrome instances")
-    ls_p.add_argument("--json", action="store_true", help="emit JSON output")
+    ls_p.add_argument("--json", action="store_true", help="print output as JSON")
     ls_p.set_defaults(func=lifecycle.cmd_ls)
 
-    rm_p = sub.add_parser("rm", help="remove a named instance and its profile directory")
+    rm_p = sub.add_parser("rm", help="delete a named instance and its local profile")
     rm_p.add_argument("instance", help="named instance to remove")
-    rm_p.add_argument("-f", "--force", action="store_true", help="stop if running before removal")
+    rm_p.add_argument(
+        "-f", "--force", action="store_true", help="stop the instance first if it is running"
+    )
     rm_p.set_defaults(func=lifecycle.cmd_rm)
 
     login_p = sub.add_parser(
         "login",
-        help="open a headed window for manual login/2FA, then resume headless",
+        help="open a visible window for sign-in or two-factor authentication, then resume headless",
     )
-    login_p.add_argument("url", nargs="?", help="optional URL to open in the headed window")
+    login_p.add_argument("url", nargs="?", help="optional URL to open in the sign-in window")
     add_run_flags(login_p)
     login_p.add_argument(
         "--no-resume",
         action="store_true",
-        help="leave the instance stopped after the login window closes",
+        help="leave the instance stopped after the window closes",
     )
     login_p.add_argument(
         "--keep-headed",
         action="store_true",
-        help="resume in a headed window (for sites that reject headless sessions)",
+        help="resume in a visible window for sites that reject headless sessions",
     )
     login_p.add_argument(
         "--isolated",
         action="store_true",
-        help="log in inside an isolated BrowserContext and leave the profile untouched",
+        help="sign in inside an isolated browser context without changing the profile",
     )
     login_p.add_argument(
         "--save",
         action="store_true",
-        help="merge a pending isolated login into the default profile after confirmation",
+        help="review and merge a pending isolated sign-in into the default profile",
     )
     login_p.add_argument(
         "--yes",
         action="store_true",
-        help="confirm `login --save` non-interactively (use only after the user agrees)",
+        help="confirm `login --save` noninteractively (use only after the user agrees)",
     )
     login_p.set_defaults(func=lifecycle.cmd_login)
 
-    restart_p = sub.add_parser("restart", help="stop and re-launch preserving prior flags")
+    restart_p = sub.add_parser(
+        "restart",
+        help="stop and relaunch Chrome with its previous settings",
+    )
     restart_p.add_argument("instance", nargs="?", help="optional instance name")
     add_run_flags(restart_p)
     restart_p.set_defaults(func=lifecycle.cmd_restart)
 
-    status_p = sub.add_parser("status", help="show server state")
+    status_p = sub.add_parser("status", help="show the state of an instance")
     status_p.add_argument("instance", nargs="?", help="optional instance name")
     add_name_flag(status_p)
-    status_p.add_argument("--json", action="store_true", help="emit JSON output")
+    status_p.add_argument("--json", action="store_true", help="print output as JSON")
     status_p.set_defaults(func=lifecycle.cmd_status)
 
-    url_p = sub.add_parser("url", help="print the CDP endpoint")
+    url_p = sub.add_parser("url", help="print the CDP HTTP or WebSocket endpoint")
     url_p.add_argument("instance", nargs="?", help="optional instance name")
     add_name_flag(url_p)
-    url_p.add_argument("--ws", action="store_true", help="print WebSocket debugger URL")
+    url_p.add_argument("--ws", action="store_true", help="print the browser WebSocket URL")
     url_p.set_defaults(func=lifecycle.cmd_url)
 
-    logs_p = sub.add_parser("logs", help="show Chrome logs")
+    logs_p = sub.add_parser("logs", help="show Chrome log output")
     logs_p.add_argument("instance", nargs="?", help="optional instance name")
     add_name_flag(logs_p)
-    logs_p.add_argument("-n", "--lines", type=int, default=50, help="number of lines to display")
-    logs_p.add_argument("-f", "--follow", action="store_true", help="stream appended lines")
+    logs_p.add_argument(
+        "-n", "--lines", type=int, default=50, help="number of recent lines to print (default: 50)"
+    )
+    logs_p.add_argument("-f", "--follow", action="store_true", help="follow new log entries")
     logs_p.set_defaults(func=lifecycle.cmd_logs)
 
-    doctor_p = sub.add_parser("doctor", help="check Chrome, state, port, and MCP tooling")
+    doctor_p = sub.add_parser("doctor", help="check Chrome, state permissions, port, and MCP tools")
     doctor_p.add_argument("instance", nargs="?", help="optional instance name")
     add_run_flags(doctor_p)
-    doctor_p.add_argument("--json", action="store_true", help="emit JSON output")
+    doctor_p.add_argument("--json", action="store_true", help="print output as JSON")
     doctor_p.set_defaults(func=lifecycle.cmd_doctor)
 
     tabs.register_tabs_parser(sub)
@@ -183,47 +213,62 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_p = sub.add_parser(
         "mcp",
-        help="serve MCP on stdio (--native/--slim zero-Node, or --devtools chrome-devtools-mcp)",
+        help="run an MCP server over stdio (--native, --slim, or --devtools)",
     )
     add_run_flags(mcp_p)
     mode_group = mcp_p.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--native",
         action="store_true",
-        help="use built-in zero-Node MCP server (12 tools)",
+        help="run the built-in Python MCP server with all 12 tools",
     )
     mode_group.add_argument(
         "--slim",
         action="store_true",
-        help="use built-in zero-Node MCP server (4 minimal tools)",
+        help="run the built-in Python MCP server with four core tools",
     )
     mode_group.add_argument(
         "--devtools",
         action="store_true",
-        help="bridge upstream chrome-devtools-mcp via npx / CHROME_CDP_MCP_BIN",
+        help="bridge chrome-devtools-mcp using npx or CHROME_CDP_MCP_BIN",
     )
-    mcp_p.add_argument("--mcp-package", help="npm package spec for chrome-devtools-mcp")
-    mcp_p.add_argument("--usage-statistics", action="store_true")
-    mcp_p.add_argument("--performance-crux", action="store_true")
+    mcp_p.add_argument(
+        "--mcp-package",
+        help="npm package specification for chrome-devtools-mcp",
+    )
+    mcp_p.add_argument(
+        "--usage-statistics",
+        action="store_true",
+        help="turn on usage statistics when using --devtools",
+    )
+    mcp_p.add_argument(
+        "--performance-crux",
+        action="store_true",
+        help="turn on Chrome UX Report lookups when using --devtools",
+    )
     config_group = mcp_p.add_mutually_exclusive_group()
     config_group.add_argument(
         "--print-config",
         choices=mcp_config.PRINT_CONFIG_CLIENTS,
         metavar="CLIENT",
-        help="print an MCP setup command or JSON config using the absolute CLI path",
+        help="print an MCP setup command or JSON configuration using the absolute CLI path",
     )
     config_group.add_argument(
         "--install",
         choices=mcp_config.INSTALL_CLIENTS,
         metavar="CLIENT",
-        help="register chrome-cdp in an MCP client CLI using the absolute CLI path",
+        help="register chrome-cdp in an MCP client using the absolute CLI path",
     )
     mcp_p.add_argument(
         "--dry-run",
         action="store_true",
         help="with --install, print the registration command without running it",
     )
-    mcp_p.add_argument("mcp_args", nargs=argparse.REMAINDER)
+    mcp_p.add_argument(
+        "mcp_args",
+        nargs=argparse.REMAINDER,
+        help="additional arguments forwarded to chrome-devtools-mcp after --",
+    )
     mcp_p.set_defaults(func=mcp_cmd.cmd_mcp)
 
     page.register_page_parsers(sub)

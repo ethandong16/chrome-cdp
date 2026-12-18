@@ -1,11 +1,11 @@
 ## Summary
 
-- What changed and why?
+- Explain what changed and why.
 
 ## Checklist
 
 - [ ] `uv run pytest` passes
 - [ ] `uv run ruff check .` passes
 - [ ] `uv run mypy` passes
-- [ ] Works on both Linux and macOS (or platform limitation documented)
-- [ ] Docs and `CHANGELOG.md` updated if user-facing
+- [ ] Works on Linux and macOS (or documents platform limitations)
+- [ ] Updates documentation and `CHANGELOG.md` for user-facing changes

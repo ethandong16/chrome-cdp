@@ -7,8 +7,8 @@ labels: enhancement
 
 ## Problem
 
-What workflow or limitation does this address?
+Describe the workflow or limitation you want to address.
 
-## Proposed Solution
+## Proposed solution
 
-Describe the desired CLI flag, subcommand, or behavior.
+Describe the CLI option, subcommand, or behavior you want.

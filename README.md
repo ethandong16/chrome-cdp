@@ -3,98 +3,67 @@
 [![CI](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml/badge.svg)](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![Python versions](https://img.shields.io/pypi/pyversions/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)
 
-`chrome-cdp` runs and supervises local Chrome instances over the Chrome DevTools Protocol (CDP). It provides a CLI and a stdio MCP server for agents and scripts.
+Use `chrome-cdp` to control a local Chrome browser from the command line or an AI agent. Open a page, choose a control from an accessibility snapshot, and see what changes when you use it. Chrome stays open between commands, so you can continue in the same tab.
 
-The CLI and built-in MCP servers (`--native` and `--slim`) use only the Python standard library. The optional `--devtools` bridge runs `chrome-devtools-mcp` via `npx` or `CHROME_CDP_MCP_BIN`.
+The command-line interface (CLI) and both built-in Model Context Protocol (MCP) servers use the Python standard library to communicate with Chrome over the Chrome DevTools Protocol (CDP).
 
-![chrome-cdp demo](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
+![A terminal session that opens a dashboard, changes a form field, and checks for failed requests](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
 
 ## Quick start
 
-Requires Python 3.10+ and an installed Chrome, Chromium, Brave, or Microsoft Edge binary on Linux, macOS, or Windows (experimental).
+You need Python 3.10 or later and an installed copy of Google Chrome, Chromium, Brave, or Microsoft Edge. You can use Linux or macOS. Windows support is experimental.
 
-```bash
-uv tool install chrome-cdp
-```
+1. Install `chrome-cdp` with [uv](https://docs.astral.sh/uv/).
 
-You can also install with `pipx install chrome-cdp`. To run a command without installing the CLI permanently, use `uvx chrome-cdp open https://example.com --snap`.
+   ```bash
+   uv tool install chrome-cdp
+   ```
 
-```bash
-chrome-cdp start
-chrome-cdp open https://example.com --snap
-chrome-cdp text --markdown
-```
+2. Open a page and take a snapshot.
 
-`open --snap` prints a compressed accessibility (AX) tree. If the link has ref `[e1]`, run `chrome-cdp click e1 --stats` to follow it. Run `chrome-cdp snap` after navigation to get the new refs. `chrome-cdp stop` stops the instance.
+   ```bash
+   chrome-cdp open https://example.com --snap
+   ```
 
-For MCP clients, use `chrome-cdp mcp --native` for all 12 built-in tools or `chrome-cdp mcp --slim` for the four core tools. Run `chrome-cdp mcp --native --install opencode` (or `--print-config CLIENT`) to register the resolved absolute CLI path in background clients, and see the [client configurations](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#mcp-clients).
+   The first command that opens a page starts Chrome in the background. In the snapshot, look for a line that begins with a reference such as `[e1]` and the word `link`.
 
-Version 0.10.0 adds `view`, `handoff`, `guide`, and the `browser_handoff` tool. If you installed an earlier version with `uv tool install`, run `uv tool upgrade chrome-cdp`.
+3. Follow the link. Replace `e1` with the reference in your snapshot, omitting the brackets.
 
-### Saving an isolated login
+   ```bash
+   chrome-cdp click e1 --stats
+   chrome-cdp snap
+   ```
 
-`chrome-cdp login URL` opens a visible window on the current profile for SSO or 2FA. To review a login before saving it to the default profile, use `--isolated`. Replace the example URL with your sign-in page.
+   The first command shows what changed. The second gives you the references for the new page. Each tab has its own references.
 
-```bash
-chrome-cdp login https://example.com --isolated
-chrome-cdp login --save
-```
+4. Read the page as Markdown, then stop Chrome when you finish.
 
-After you close the login window, `login --save` shows a summary of the captured cookies and site storage. Answer `y` to merge them into the `default` profile or `n` to discard the pending login. Use `--yes` only after the user has confirmed. The default instance restores saved session-only cookies from `session-cookies.json` on startup.
+   ```bash
+   chrome-cdp text --markdown
+   chrome-cdp stop
+   ```
 
-### Human handoff and live viewer
+To try a single command without installing the CLI permanently, run `uvx chrome-cdp open https://example.com --snap`. You can also [install from source or verify a release](#install-or-update-chrome-cdp).
 
-`chrome-cdp view --open` opens a local viewer for the running tab. Press Ctrl-C in the terminal to stop the viewer. The URL contains a random token that grants control of the tab. Keep it private.
+## Connect an AI agent
 
-To pause a script while someone uses the page, run `handoff` on its own. It prints a temporary viewer URL and waits up to 300 seconds by default.
+Choose a mode for your MCP client. Both built-in servers start Chrome the first time a tool needs it.
 
-```bash
-chrome-cdp handoff "Finish the login, then press Done" --timeout 300
-chrome-cdp snap
-```
+| Command | Use it to |
+| --- | --- |
+| `chrome-cdp mcp --native` | Use all 12 tools, including screenshots, network inspection, and human handoff. |
+| `chrome-cdp mcp --slim` | Give the client four tools to open a page, take a snapshot, perform an action, and run a sequence of steps. |
+| `chrome-cdp mcp --devtools` | Run `chrome-devtools-mcp` through `npx` or the executable you specify in `CHROME_CDP_MCP_BIN`. |
 
-Pressing Done resumes the script. Check the new snapshot to see whether the login succeeded. Native MCP clients can call `browser_handoff`. With `--slim`, use the CLI command.
+To preview the setup command for OpenCode, run `chrome-cdp mcp --native --print-config opencode`. To register the server, run `chrome-cdp mcp --native --install opencode`. Both commands use the full path to the CLI so the client can find it when it starts in the background.
 
-### When no browser is listening
+See [Set up an MCP client](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#mcp-clients) for other clients and modes. To read the agent workflow, run `chrome-cdp guide` or open `chrome-cdp://guide/core` in your MCP client.
 
-If `snap`, `click`, `view`, or `handoff` reports that the instance is stopped, run `chrome-cdp start` or `chrome-cdp open URL` and retry. `open`, `run`, and `tabs new` start Chrome automatically. With `--attach`, start the external browser yourself. If startup fails, run `chrome-cdp doctor` and check the [integration guide](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#when-no-browser-is-listening).
+## Read a snapshot and check your changes
 
-### Diagnosing failures
-
-Use `chrome-cdp net --failed --body --json` to inspect failed attempts even after a successful retry at the same URL. For a failed `expect` step, `run --artifacts DIR` saves the console messages observed by the assertion in `DIR/console.json`.
-
-### Other install methods
-
-To install from source, clone the repository and run `uv tool install` from the checkout.
-
-```bash
-git clone https://github.com/ethandong16/chrome-cdp.git
-cd chrome-cdp
-uv tool install --editable .
-```
-
-To verify a [GitHub release](https://github.com/ethandong16/chrome-cdp/releases), download the wheel, the `.tar.gz` source distribution, and `SHA256SUMS` into the same directory. Run the command for your platform there.
-
-```bash
-sha256sum -c SHA256SUMS       # Linux
-shasum -a 256 -c SHA256SUMS   # macOS
-```
-
-## Known boundaries
-
-- `start --viewport WxH` sets the Chrome window size. For narrow layouts, check the actual page size with `chrome-cdp eval '[innerWidth, innerHeight]'`.
-- `login` captures session-only cookies in memory and restores them after the headless restart. If a site still drops the session, try `chrome-cdp login --keep-headed` or `chrome-cdp start --headed`.
-- `start --attach` uses HTTP CDP discovery. It treats a digits-only argument (such as `--attach 9222`) as a port on the loopback bind (`http://127.0.0.1:<port>`), and a `ws://` address as shorthand for discovery at the same host and port. A hosted browser usually exposes only a browser-level `wss://` URL, often with a token in the path; pass that URL whole to a direct CDP client such as Playwright, because `--attach` does not speak TLS.
-- `click`, `fill`, and `press` dismiss unexpected JavaScript dialogs (`alert`, `confirm`, `prompt`). Use `--on-dialog accept|dismiss` to handle an expected dialog.
-- The `>>>` selector traverses open shadow roots only.
-- Child frames are stitched up to 24 frames and 4 levels of nesting. Out-of-process (cross-origin) iframes are attached as separate targets, so very deeply nested or heavily framed pages may drop the deepest subtrees from a snapshot.
-- Windows support is experimental. Process lifecycle uses `msvcrt.locking`, Win32 `OpenProcess` / PowerShell CIM (`Get-CimInstance Win32_Process`), and `taskkill /T`, and state lives under `%LOCALAPPDATA%\chrome-cdp` using user-profile NTFS ACLs instead of POSIX `0700`/`0600` mode bits. Log rotation skips renaming an actively open file while `logs -f` follows copy-truncate resets.
-
-## How snapshots and diffs work
-
-`open --snap` assigns refs to interactive controls. This excerpt shows the form on the test page in `tests/test_e2e.py`.
+A snapshot lists the text and controls on a page. This excerpt comes from the profile form in the [end-to-end tests](https://github.com/ethandong16/chrome-cdp/blob/master/tests/test_e2e.py).
 
 ```text
 "Name"
@@ -107,7 +76,7 @@ shasum -a 256 -c SHA256SUMS   # macOS
 [e6] button "Save Profile"
 ```
 
-`fill` reports what changed since the last full snapshot.
+To change the name, use the reference for the Name field. The line that begins with `~` shows the new value and the previous value. The last line compares the size of the change report (the *diff*) with the size of a full snapshot.
 
 ```text
 $ chrome-cdp fill e1 "Alice" --stats
@@ -116,40 +85,84 @@ filled [e1] textbox "Name"
 # diff +0 -0 ~1 (75 vs 499 chars, -85%)
 ```
 
-Filtered snapshots (`snap -i`, `snap --all-refs`, `snap --selector`, `snap --max-depth`) update the ref map without overwriting the full diff baseline. When much of the page changes at once, the diff falls back to a full snapshot. `snap --find REGEX` prints matching lines with two lines of context on each side. The search is case-insensitive.
+To find a control on a long page, run `chrome-cdp snap --find "Save Profile"`. To see only interactive controls, run `chrome-cdp snap -i`. Filtered snapshots refresh references and preserve the last full snapshot for comparison. If most of the page changes, the command returns a full snapshot.
 
-Snapshots stitch both same-origin and out-of-process child iframe AX subtrees under their parent `<iframe>` node, so content inside cross-origin iframes appears in snapshots and diffs. Snapshots also inspect computed `cursor: pointer` styles so clickable non-ARIA `<div>` and `<span>` elements receive `[eN] clickable` refs.
+## Choose where to keep your session
 
-## Browser instances
+By default, `chrome-cdp` uses a dedicated profile and listens on `127.0.0.1:9222`. The CLI, MCP clients, Playwright, and Puppeteer can share the same browser. **Keep the port on loopback.** Anyone who can reach the CDP port can control the browser and read its cookies.
 
-The default instance listens on `127.0.0.1:9222` and uses a dedicated profile. Shell scripts, MCP clients, Playwright, and Puppeteer can share it. CDP has no authentication, so keep the port on loopback.
+| If you want to | Run |
+| --- | --- |
+| Start Chrome before opening a page | `chrome-cdp start` |
+| Keep a separate profile for work | `chrome-cdp start work --port 0`, then add `--name work` to page commands. |
+| Open a tab with separate cookies and storage | `chrome-cdp open https://example.com --isolated --snap` |
+| Close all isolated tabs in this instance | `chrome-cdp tabs prune --isolated` |
+| Discard a temporary session when a sequence finishes | `chrome-cdp run steps.json --isolated` |
 
-- `chrome-cdp start work --port 0` creates a named instance on a free port. Use `--name work` on subsequent commands. Add `--auto-restart` for crash recovery or `--max-memory 2048` to restart Chrome after two consecutive memory checks above 2 GiB.
-- `open --isolated` and `tabs new --isolated` create tabs with separate cookies and storage. Close them with `tabs prune --isolated`. `run --isolated` disposes of its temporary context when the pipeline ends.
+To restart Chrome after a crash, start the instance with `--auto-restart`. Add `--max-memory 2048` to restart it if memory use exceeds 2 GiB on two consecutive checks.
+
+### Sign in and review what to save
+
+For single sign-on or two-factor authentication, run `chrome-cdp login` with the sign-in URL. Chrome opens a window for the current profile. If you want to review the sign-in data before you save it, use an isolated session.
+
+1. Replace the example URL with the sign-in page for your site.
+
+   ```bash
+   chrome-cdp login https://example.com --isolated
+   ```
+
+2. Sign in, then close the window. Run `chrome-cdp login --save` to review the domains and the number of cookies and site storage entries.
+3. Enter `y` to merge the data into the `default` profile, or `n` to discard it. Use `--yes` in a script only after the user agrees.
+
+Chrome restores explicitly saved session cookies from `session-cookies.json` at startup. If the site signs you out when Chrome resumes in the background, try `chrome-cdp login --keep-headed`. See [Sign in to a website](https://github.com/ethandong16/chrome-cdp/blob/master/docs/cli-reference.md#sign-in-to-a-website) for details about storage and named instances.
+
+### Let someone complete a step
+
+To watch or control a running tab, run `chrome-cdp view --open`. Keep the viewer URL private. Its token grants control of the tab. Press Control-C in the terminal to stop the viewer.
+
+To pause a script while someone signs in, use `handoff`. It starts its own viewer and waits up to 300 seconds by default.
+
+```bash
+chrome-cdp handoff "Sign in, then click Done." --open
+chrome-cdp snap
+```
+
+After the person clicks Done, check the snapshot to confirm that the site accepted the sign-in. In native MCP mode, use `browser_handoff`. In slim mode, use the CLI.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| A command reports that Chrome isn’t running. | Run `chrome-cdp start`, then try again. `open`, `run`, and `tabs new` start Chrome automatically. For an external browser, [check the connection](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#when-no-browser-is-listening). |
+| Chrome won’t start. | Run `chrome-cdp doctor` and check `chrome-cdp logs -n 100`. |
+| The page is narrower than the size you set. | `--viewport` sets the window size. Run `chrome-cdp eval '[innerWidth, innerHeight]'` to check the page size. |
+| A request failed before a successful retry. | Run `chrome-cdp net --failed --body --json` to inspect each failed attempt. |
+| A pipeline fails a console check. | Run the pipeline with `--artifacts results` and open `results/console.json` to see the messages the check received. |
+
+## Install or update chrome-cdp
+
+If you installed the CLI with uv, run `uv tool upgrade chrome-cdp` to update it. Version 0.10.0 adds `view`, `handoff`, `guide`, and `browser_handoff`. If you use pipx, install the CLI with `pipx install chrome-cdp`.
+
+To run the CLI from a local copy of the source code, install it in editable mode.
+
+```bash
+git clone https://github.com/ethandong16/chrome-cdp.git
+cd chrome-cdp
+uv tool install --editable .
+```
+
+To verify a [GitHub release](https://github.com/ethandong16/chrome-cdp/releases), download the wheel, the `.tar.gz` source archive, and `SHA256SUMS` to the same directory. In that directory, run `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Check that both files pass.
 
 ## Documentation
 
-Run `chrome-cdp guide` for the agent workflow. MCP clients can read the same guide at `chrome-cdp://guide/core`.
-
-- [CLI reference](https://github.com/ethandong16/chrome-cdp/blob/master/docs/cli-reference.md)
-- [Integration guide](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md) for Playwright, Puppeteer, MCP clients, SSH, and OS services
-- [Benchmarks](https://github.com/ethandong16/chrome-cdp/blob/master/docs/benchmarks.md)
-- [State files and permissions](https://github.com/ethandong16/chrome-cdp/blob/master/docs/state-files.md)
-- [Security policy](https://github.com/ethandong16/chrome-cdp/blob/master/SECURITY.md)
-
-## Development
-
-```bash
-uv sync
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy
-for f in src/chrome_cdp/js/*.js; do node --check "$f"; done
-CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v
-uv build
-```
+- [CLI reference](https://github.com/ethandong16/chrome-cdp/blob/master/docs/cli-reference.md) covers commands, options, page controls, and JSON pipelines.
+- [Integration guide](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md) explains how to connect clients, attach to Chrome, forward a port over SSH, and run a background service.
+- [State files](https://github.com/ethandong16/chrome-cdp/blob/master/docs/state-files.md) lists the files each instance creates and their permissions.
+- [Security policy](https://github.com/ethandong16/chrome-cdp/blob/master/SECURITY.md) explains how to protect browser data and report a vulnerability.
+- [Benchmarks](https://github.com/ethandong16/chrome-cdp/blob/master/docs/benchmarks.md) shows how to reproduce the measurements.
+- [Contributing](https://github.com/ethandong16/chrome-cdp/blob/master/CONTRIBUTING.md) explains how to set up the project, run tests, and build a release.
+- [Changelog](https://github.com/ethandong16/chrome-cdp/blob/master/CHANGELOG.md) lists changes by version.
 
 ## License
 
-[MIT](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)
+`chrome-cdp` is available under the [MIT License](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE).

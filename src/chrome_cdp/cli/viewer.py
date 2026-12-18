@@ -12,7 +12,7 @@ from . import common
 
 
 def _add_name_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or 'default')")
+    parser.add_argument("--name", help="instance name (default: $CHROME_CDP_NAME or default)")
 
 
 def cmd_view(args: argparse.Namespace) -> int:
@@ -126,15 +126,15 @@ def register_viewer_parsers(sub: argparse._SubParsersAction[argparse.ArgumentPar
     """Register the ``view`` and ``handoff`` subcommands."""
     view_p = sub.add_parser(
         "view",
-        help="serve a loopback live viewer for the running browser",
+        help="serve a local live viewer for a running tab",
     )
     _add_name_flag(view_p)
-    view_p.add_argument("--target", help="tab index, ID prefix, or URL/title substring")
+    view_p.add_argument("--target", help="tab index, target ID prefix, or part of its title or URL")
     view_p.add_argument(
         "--port",
         type=int,
         default=0,
-        help="loopback viewer port (default: 0, pick a free port)",
+        help="local viewer port (default: 0 for a free port)",
     )
     view_p.add_argument(
         "--open", action="store_true", help="open the viewer in the default browser"
@@ -144,11 +144,14 @@ def register_viewer_parsers(sub: argparse._SubParsersAction[argparse.ArgumentPar
 
     handoff_p = sub.add_parser(
         "handoff",
-        help="ask a person to act in the page and wait until they press Done",
+        help="ask someone to complete a step in the page and wait until they click Done",
     )
     _add_name_flag(handoff_p)
     handoff_p.add_argument("message", help="instructions shown in the viewer")
-    handoff_p.add_argument("--target", help="tab index, ID prefix, or URL/title substring")
+    handoff_p.add_argument(
+        "--target",
+        help="tab index, target ID prefix, or part of its title or URL",
+    )
     handoff_p.add_argument(
         "--timeout",
         type=float,
