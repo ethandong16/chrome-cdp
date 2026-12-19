@@ -115,7 +115,7 @@ Both built-in servers reuse the configured instance. Pass `--port`, `--bind`, or
 
 The `chrome-cdp://guide/core` resource and the `chrome_cdp_workflow` prompt return the same text as `chrome-cdp guide`. See [MCP server](cli-reference.md#mcp-server) for tool parameters and structured output.
 
-When a task needs human input, call `browser_handoff` in native mode with a `message`. You can specify a tab with `target` and a `timeout` in seconds (300 by default). The server prints the temporary viewer URL to standard error and tries to open it in your default browser. Make sure your client’s tool timeout is long enough for the handoff. In slim mode, run `chrome-cdp handoff` against the same instance.
+When a task needs human input, call `browser_handoff` in native mode with a `message`. You can specify a tab with `target` and a `timeout` in seconds (150 by default). The server prints the temporary viewer URL to standard error, opens it in a detached browser window when a display is available, and sends a desktop notification without the token URL. The server also emits MCP progress notifications and stops waiting immediately if the client cancels the request. In slim mode, run `chrome-cdp handoff` against the same instance.
 
 If `browser_open` or `browser_snap` reports `! login-detected`, an isolated sign-in is pending. Run `chrome-cdp login --save` to review it, adding `--name NAME` if you signed in on a named instance.
 

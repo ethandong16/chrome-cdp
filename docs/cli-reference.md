@@ -137,9 +137,9 @@ chrome-cdp handoff "Review the form, then click Done." --open --timeout 300
 chrome-cdp snap
 ```
 
-Each command starts a viewer on `127.0.0.1` and prints a private URL. **Anyone with the URL and access to the viewer can control the tab.** `--open` opens the URL in your default browser.
+Each command starts a viewer on `127.0.0.1` and prints a private URL. **Anyone with the URL and access to the viewer can control the tab.** `--open` opens the URL in a detached standalone browser window when a display is available.
 
-- `view` refreshes the image with periodic screenshots. Press Control-C to stop it. `--port` selects the viewer port separately from the CDP port. The default, `0`, selects a free port. `--json` prints `url`, `port`, `instance`, `target`, and `page_url` on one line.
+- `view` streams live frames over HTTP with screenshot polling as a fallback, and forwards clicks, drags, scrolls, keyboard shortcuts, and pasted text. Press Control-C to stop it. `--port` selects the viewer port separately from the CDP port. The default, `0`, selects a free port. `--json` prints `url`, `port`, `instance`, `target`, and `page_url` on one line.
 - `handoff` displays the message in its own viewer and other viewers for the instance. A new request replaces the pending one. Clicking Done prints `handoff completed` and returns status 0. A timeout (300 seconds by default), cancellation, or replacement returns status 1. Check the page afterward to verify the result.
 - `chrome-cdp guide` prints the agent workflow even when Chrome is stopped. Both built-in MCP servers provide the same guide as the `chrome-cdp://guide/core` resource and the `chrome_cdp_workflow` prompt.
 

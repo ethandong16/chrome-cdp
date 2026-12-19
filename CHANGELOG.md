@@ -4,6 +4,11 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+- `ViewerSession` caches its Chrome DevTools Protocol connection across requests, streams live JPEG frames over `/api/stream` using `Page.startScreencast` with `/api/frame` polling as a fallback, and supports mouse drag (`mousedown`, `mousemove`, `mouseup`), coalesced wheel scrolling, keyboard shortcuts, and clipboard paste in `viewer.js`.
+- `open_viewer_url()` launches the viewer in a detached standalone window without blocking or inheriting stdio pipes, `notify_handoff()` sends a detached desktop notification without exposing the viewer token URL, and `run_handoff()` brings headed tabs to the front.
+- `browser_handoff` in native MCP mode now defaults to a 150-second timeout, runs on a background worker thread so `ping` and `notifications/cancelled` are handled immediately, and emits `notifications/progress` updates when the client provides `progressToken`.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added

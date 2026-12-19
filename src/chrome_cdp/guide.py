@@ -71,14 +71,16 @@ crash, start the instance with `chrome-cdp start --auto-restart`.
 
 ## Human handoff and live viewer
 
-- Run `chrome-cdp view --open` to serve a viewer on `127.0.0.1` and open it in
-  your default browser. Keep the URL private because its token grants control
-  of the tab.
+- Run `chrome-cdp view --open` to serve a viewer on `127.0.0.1` and open it in a
+  standalone browser window. Keep the URL private because its token grants
+  control of the tab.
 - Run `chrome-cdp handoff "message" --timeout SECONDS` to start a viewer,
   display instructions, and wait for someone to click Done (300 seconds by
   default). Take a fresh snapshot afterward to verify the result.
-- In native MCP mode, call `browser_handoff`, which opens the viewer in the
-  default browser when possible. In slim mode, use the CLI `handoff` command.
+- In native MCP mode, call `browser_handoff` (150-second default timeout), which
+  opens the viewer in a detached window, sends a desktop notification when
+  available, and supports MCP progress notifications and cancellation. In slim
+  mode, use the CLI `handoff` command.
 
 ## MCP
 
