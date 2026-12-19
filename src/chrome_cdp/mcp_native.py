@@ -6,6 +6,7 @@ import contextlib
 import json
 import math
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
@@ -27,6 +28,7 @@ from . import (
 
 SUPPORTED_PROTOCOL_VERSION = "2025-03-26"
 LATEST_PROTOCOL_VERSION = "2025-06-18"
+DEFAULT_MCP_HANDOFF_TIMEOUT = 150.0
 # Structured tool output (``outputSchema`` plus ``structuredContent``) was added in
 # MCP 2025-06-18. Only emit it for non-slim clients that negotiated that revision or
 # later so older clients and --slim callers keep receiving plain text results.
@@ -906,7 +908,10 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 },
                 "timeout": {
                     "type": "number",
-                    "description": "Seconds to wait for Done (default 300)",
+                    "description": (
+                        "Seconds to wait for Done "
+                        "(default 150; keep below your client's tool timeout)"
+                    ),
                 },
                 "target": {"type": "string", "description": "Tab index, ID prefix, or substring"},
             },
@@ -1180,6 +1185,9 @@ class NativeMCPServer:
         }
         # Set from the client's requested protocolVersion during initialize.
         self._client_protocol: str | None = None
+        self._write_lock = threading.Lock()
+        self._cancel_lock = threading.Lock()
+        self._cancel_events: dict[Any, threading.Event] = {}
 
     def _connect(
         self,
@@ -1574,13 +1582,32 @@ class NativeMCPServer:
 
         raise browser.BrowserError(f"unknown browser_tabs action: {action!r}")
 
-    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        result = self._dispatch_tool(name, args)
+    def _call_tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[float, float, str], None] | None = None,
+    ) -> dict[str, Any]:
+        result = self._dispatch_tool(
+            name,
+            args,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+        )
         if not self._structured_output_enabled():
             result.pop("structuredContent", None)
         return result
 
-    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _dispatch_tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[float, float, str], None] | None = None,
+    ) -> dict[str, Any]:
         if name not in self._tool_names:
             return _text_result(f"unknown tool: {name!r}", is_error=True)
 
@@ -1662,7 +1689,7 @@ class NativeMCPServer:
 
         if name == "browser_handoff":
             message = str(args.get("message", "")).strip()
-            timeout = float(args.get("timeout", viewer.DEFAULT_HANDOFF_TIMEOUT))
+            timeout = float(args.get("timeout", DEFAULT_MCP_HANDOFF_TIMEOUT))
             target_spec = str(args["target"]) if args.get("target") is not None else None
             st, directory = self._ensure_browser()
 
@@ -1678,6 +1705,9 @@ class NativeMCPServer:
                 timeout=timeout,
                 on_viewer_ready=_ready,
                 open_viewer=True,
+                bring_to_front=not st.headless,
+                cancel_event=cancel_event,
+                on_progress=on_progress,
             )
             if outcome.status == "done":
                 return _text_result(f"handoff completed\nviewer: {outcome.viewer_url}")
@@ -2012,7 +2042,14 @@ class NativeMCPServer:
                 return f"browser_tabs {action} does not support 'isolated'"
         return None
 
-    def _handle_tools_call(self, msg_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+    def _handle_tools_call(
+        self,
+        msg_id: Any,
+        params: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[float, float, str], None] | None = None,
+    ) -> dict[str, Any]:
         tool_name = params.get("name")
         if not isinstance(tool_name, str) or tool_name not in self._tool_names:
             return _error_response(msg_id, -32602, f"Invalid params: unknown tool {tool_name!r}")
@@ -2028,7 +2065,15 @@ class NativeMCPServer:
             return _error_response(msg_id, -32602, f"Invalid params: {invalid}")
 
         try:
-            result = self._call_tool(tool_name, arguments)
+            if cancel_event is None and on_progress is None:
+                result = self._call_tool(tool_name, arguments)
+            else:
+                result = self._call_tool(
+                    tool_name,
+                    arguments,
+                    cancel_event=cancel_event,
+                    on_progress=on_progress,
+                )
         except (
             browser.BrowserError,
             targets.TargetError,
@@ -2078,7 +2123,19 @@ class NativeMCPServer:
         params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
         reply: dict[str, Any] | None
-        if method.startswith("notifications/"):
+        if method == "notifications/cancelled":
+            request_id = params.get("requestId")
+            if isinstance(request_id, (str, int)):
+                with self._cancel_lock:
+                    cancel_ev = self._cancel_events.get(request_id)
+                if cancel_ev is not None:
+                    cancel_ev.set()
+            reply = (
+                None
+                if is_notification
+                else _error_response(msg_id, -32601, f"Method not found: {method}")
+            )
+        elif method.startswith("notifications/"):
             reply = (
                 None
                 if is_notification
@@ -2186,34 +2243,122 @@ class NativeMCPServer:
             return None
         return reply
 
+    def _write_reply(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
+        line = json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n"
+        with self._write_lock:
+            out_stream.write(line)
+            out_stream.flush()
+
     def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
         """Run the newline-delimited JSON-RPC stdio loop until EOF."""
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
-        for raw_line in in_stream:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError as exc:
-                reply: dict[str, Any] | None = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
-                }
-            else:
+        workers: list[threading.Thread] = []
+        try:
+            for raw_line in in_stream:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    self._write_reply(
+                        out_stream,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                        },
+                    )
+                    continue
                 if not isinstance(msg, dict):
-                    reply = {
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {"code": -32600, "message": "Invalid Request"},
-                    }
-                else:
-                    reply = self.handle_message(msg)
-            if reply is not None:
-                out_stream.write(
-                    json.dumps(reply, separators=(",", ":"), ensure_ascii=False) + "\n"
-                )
-                out_stream.flush()
+                    self._write_reply(
+                        out_stream,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32600, "message": "Invalid Request"},
+                        },
+                    )
+                    continue
+
+                if (
+                    msg.get("jsonrpc") == "2.0"
+                    and msg.get("method") == "tools/call"
+                    and "id" in msg
+                    and isinstance(msg.get("params"), dict)
+                    and msg["params"].get("name") == "browser_handoff"
+                    and "browser_handoff" in self._tool_names
+                ):
+                    msg_id = msg.get("id")
+                    params = msg["params"]
+                    meta = params.get("_meta")
+                    progress_token = meta.get("progressToken") if isinstance(meta, dict) else None
+                    cancel_event = threading.Event()
+                    if isinstance(msg_id, (str, int)):
+                        with self._cancel_lock:
+                            self._cancel_events[msg_id] = cancel_event
+
+                    def _make_progress(
+                        token: Any,
+                    ) -> Callable[[float, float, str], None] | None:
+                        if token is None:
+                            return None
+
+                        def _emit(elapsed: float, total: float, text: str) -> None:
+                            self._write_reply(
+                                out_stream,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/progress",
+                                    "params": {
+                                        "progressToken": token,
+                                        "progress": round(elapsed, 1),
+                                        "total": total,
+                                        "message": text,
+                                    },
+                                },
+                            )
+
+                        return _emit
+
+                    on_progress = _make_progress(progress_token)
+
+                    def _run_handoff_worker(
+                        req_id: Any = msg_id,
+                        req_params: dict[str, Any] = params,
+                        ev: threading.Event = cancel_event,
+                        progress_cb: Callable[[float, float, str], None] | None = on_progress,
+                    ) -> None:
+                        try:
+                            worker_reply = self._handle_tools_call(
+                                req_id,
+                                req_params,
+                                cancel_event=ev,
+                                on_progress=progress_cb,
+                            )
+                        finally:
+                            if isinstance(req_id, (str, int)):
+                                with self._cancel_lock:
+                                    if self._cancel_events.get(req_id) is ev:
+                                        del self._cancel_events[req_id]
+                        if not ev.is_set():
+                            self._write_reply(out_stream, worker_reply)
+
+                    worker = threading.Thread(
+                        target=_run_handoff_worker,
+                        name="chrome-cdp-mcp-handoff",
+                        daemon=True,
+                    )
+                    workers = [t for t in workers if t.is_alive()]
+                    workers.append(worker)
+                    worker.start()
+                    continue
+
+                reply = self.handle_message(msg)
+                if reply is not None:
+                    self._write_reply(out_stream, reply)
+        finally:
+            for worker in workers:
+                worker.join()
         return 0

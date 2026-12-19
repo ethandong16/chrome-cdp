@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -948,3 +949,117 @@ def test_run_handoff_cancel_progress_and_bring_to_front(
     assert any(
         method == "Page.bringToFront" for method, _params in _FakeCDPClient.created[-1].calls
     )
+
+
+def test_mcp_handoff_default_timeout_progress_and_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = state.State(
+        pid=123,
+        port=9222,
+        bind="127.0.0.1",
+        endpoint="ws://127.0.0.1:9222/devtools/browser/1",
+        user_data_dir=str(tmp_path / "chrome-profile"),
+        log_path=str(tmp_path / "chrome.log"),
+        chrome="/usr/bin/chrome",
+    )
+    srv = mcp_native.NativeMCPServer(lambda: (record, tmp_path))
+    seen_timeouts: list[float] = []
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    def fake_run_handoff(
+        port: int,
+        bind: str,
+        directory: Path,
+        **kwargs: Any,
+    ) -> viewer.HandoffOutcome:
+        del port, bind, directory
+        seen_timeouts.append(kwargs["timeout"])
+        handoff = viewer.Handoff(id="h1", message=kwargs["message"], target_id="T1", created_at=1.0)
+        if kwargs.get("on_progress") is not None:
+            kwargs["on_progress"](0.0, kwargs["timeout"], "Waiting for handoff in viewer: http://x")
+        started.set()
+        ev = kwargs.get("cancel_event")
+        if ev is not None:
+            ev.wait(timeout=5.0)
+            if ev.is_set():
+                cancelled.set()
+        return viewer.HandoffOutcome(
+            status="cancelled",
+            handoff=handoff,
+            viewer_url="http://127.0.0.1:4567/?token=abc",
+            target_id="T1",
+            error="handoff cancelled",
+        )
+
+    monkeypatch.setattr(viewer, "run_handoff", fake_run_handoff)
+
+    in_r, in_w = os.pipe()
+    out_r, out_w = os.pipe()
+    in_stream = os.fdopen(in_r, "r", encoding="utf-8")
+    out_stream = os.fdopen(out_w, "w", encoding="utf-8")
+    writer = os.fdopen(in_w, "w", encoding="utf-8")
+    reader = os.fdopen(out_r, "r", encoding="utf-8")
+
+    server_thread = threading.Thread(target=srv.serve, args=(in_stream, out_stream), daemon=True)
+    server_thread.start()
+    try:
+        # Call browser_handoff without explicit timeout -> defaults to 150.0.
+        writer.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_handoff",
+                        "arguments": {"message": "Sign in"},
+                        "_meta": {"progressToken": "tok-1"},
+                    },
+                }
+            )
+            + "\n"
+        )
+        writer.flush()
+        assert started.wait(timeout=3.0)
+
+        # Progress notification arrives immediately.
+        progress_line = json.loads(reader.readline())
+        assert progress_line["method"] == "notifications/progress"
+        assert progress_line["params"]["progressToken"] == "tok-1"
+        assert progress_line["params"]["total"] == 150.0
+
+        # Server remains responsive to ping while browser_handoff is waiting.
+        writer.write(json.dumps({"jsonrpc": "2.0", "id": 11, "method": "ping"}) + "\n")
+        writer.flush()
+        ping_reply = json.loads(reader.readline())
+        assert ping_reply == {"jsonrpc": "2.0", "id": 11, "result": {}}
+
+        # Cancel request 10 via notifications/cancelled.
+        writer.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": 10},
+                }
+            )
+            + "\n"
+        )
+        writer.flush()
+        assert cancelled.wait(timeout=3.0)
+        assert seen_timeouts == [150.0]
+
+        writer.close()
+        server_thread.join(timeout=3.0)
+        assert not server_thread.is_alive()
+        out_stream.close()
+        # Cancelled request must not emit a JSON-RPC response.
+        assert reader.read() == ""
+    finally:
+        writer.close()
+        reader.close()
+        in_stream.close()
+        out_stream.close()
