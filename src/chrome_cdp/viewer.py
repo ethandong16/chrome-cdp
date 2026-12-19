@@ -18,11 +18,13 @@ import json
 import math
 import os
 import secrets
+import shutil
 import socketserver
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
-import webbrowser
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,10 +187,17 @@ def wait_for_handoff(
     *,
     timeout: float,
     poll_interval: float = 0.1,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[float, float], None] | None = None,
+    progress_interval: float = 5.0,
 ) -> str:
-    """Wait for ``handoff`` to be marked done; return ``'done'`` or ``'timeout'``."""
-    deadline = time.monotonic() + timeout
+    """Wait until ``handoff`` is done, timed out, or cancelled."""
+    start = time.monotonic()
+    deadline = start + timeout
+    next_progress = start + max(0.1, progress_interval)
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancelled"
         current = load_handoff(directory)
         if current is None:
             raise ViewerError("handoff was cleared before it was completed", status=409)
@@ -196,10 +205,19 @@ def wait_for_handoff(
             raise ViewerError("handoff was superseded by another handoff", status=409)
         if current.status == "done":
             return "done"
-        remaining = deadline - time.monotonic()
+        now = time.monotonic()
+        if on_progress is not None and now >= next_progress:
+            on_progress(now - start, timeout)
+            next_progress = now + max(0.1, progress_interval)
+        remaining = deadline - now
         if remaining <= 0:
             return "timeout"
-        time.sleep(min(poll_interval, remaining))
+        wait_for = min(poll_interval, remaining)
+        if cancel_event is not None:
+            if cancel_event.wait(timeout=wait_for):
+                return "cancelled"
+        else:
+            time.sleep(wait_for)
 
 
 @dataclass(frozen=True)
@@ -392,6 +410,11 @@ class ViewerSession:
                 raise ViewerError("Page.captureScreenshot returned invalid base64 data") from exc
 
         return cast(bytes, self._with_client(_action))
+
+    def bring_to_front(self) -> None:
+        """Best-effort bring the target tab to the foreground in a headed browser."""
+        with contextlib.suppress(ViewerError, cdp.CDPCommandError):
+            self._with_client(lambda client: client.send("Page.bringToFront", timeout=3.0))
 
     def _publish_frame(self, frame: bytes) -> None:
         with self._frame_cond:
@@ -1103,10 +1126,79 @@ class ViewerServer:
         self._httpd.server_close()
 
 
-def open_viewer_url(url: str) -> None:
-    """Best-effort open a viewer URL in the local default browser."""
-    with contextlib.suppress(webbrowser.Error, OSError):
-        webbrowser.open(url)
+def _spawn_detached(argv: list[str]) -> bool:
+    """Spawn a GUI helper completely detached from stdio so MCP pipes stay clean."""
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+        if flags:
+            kwargs["creationflags"] = flags
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(argv, **kwargs)
+    except OSError:
+        return False
+    return True
+
+
+def open_viewer_url(url: str) -> bool:
+    """Best-effort open a viewer URL in a detached browser window without blocking."""
+    if sys.platform == "darwin":
+        opener = shutil.which("open")
+        return bool(opener and _spawn_detached([opener, url]))
+
+    if sys.platform == "win32":
+        try:
+            chrome_bin = server.find_chrome()
+        except server.ServerError:
+            chrome_bin = ""
+        if chrome_bin and _spawn_detached([chrome_bin, f"--app={url}"]):
+            return True
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            with contextlib.suppress(OSError):
+                startfile(url)
+                return True
+        return False
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    try:
+        chrome_bin = server.find_chrome()
+    except server.ServerError:
+        chrome_bin = ""
+    if chrome_bin and _spawn_detached([chrome_bin, f"--app={url}"]):
+        return True
+    xdg_open = shutil.which("xdg-open")
+    return bool(xdg_open and _spawn_detached([xdg_open, url]))
+
+
+def notify_handoff(message: str) -> bool:
+    """Best-effort detached desktop notification for a pending handoff (never includes URLs)."""
+    first_line = message.strip().splitlines()[0][:160] if message.strip() else "Action required"
+    title = "chrome-cdp: Action required"
+    if sys.platform == "darwin":
+        osascript = shutil.which("osascript")
+        if not osascript:
+            return False
+        script = f'on run argv\ndisplay notification (item 1 of argv) with title "{title}"\nend run'
+        return _spawn_detached([osascript, "-e", script, "--", first_line])
+    if sys.platform == "win32":
+        return False
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    notify_send = shutil.which("notify-send")
+    if not notify_send:
+        return False
+    return _spawn_detached([notify_send, title, first_line])
 
 
 def run_handoff(
@@ -1119,6 +1211,10 @@ def run_handoff(
     timeout: float = DEFAULT_HANDOFF_TIMEOUT,
     on_viewer_ready: Callable[[str, Handoff], None] | None = None,
     open_viewer: bool = False,
+    bring_to_front: bool = False,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[float, float, str], None] | None = None,
+    progress_interval: float = 5.0,
 ) -> HandoffOutcome:
     """Create a handoff, serve a temporary viewer, and block until done or timeout."""
     if not math.isfinite(timeout) or timeout <= 0:
@@ -1137,12 +1233,33 @@ def run_handoff(
     try:
         viewer = ViewerServer(session, directory, port=0)
         viewer.start()
+        if bring_to_front:
+            session.bring_to_front()
         if on_viewer_ready is not None:
             on_viewer_ready(viewer.url, handoff)
         if open_viewer:
             open_viewer_url(viewer.url)
+            notify_handoff(handoff.message)
+        if on_progress is not None:
+            on_progress(0.0, timeout, f"Waiting for handoff in viewer: {viewer.url}")
+        _tick = (
+            (
+                lambda elapsed, total: on_progress(
+                    elapsed, total, f"Waiting for handoff ({int(elapsed)}s/{int(total)}s)"
+                )
+            )
+            if on_progress is not None
+            else None
+        )
         try:
-            status = wait_for_handoff(directory, handoff, timeout=timeout)
+            status = wait_for_handoff(
+                directory,
+                handoff,
+                timeout=timeout,
+                cancel_event=cancel_event,
+                on_progress=_tick,
+                progress_interval=progress_interval,
+            )
         except ViewerError as exc:
             return HandoffOutcome(
                 status="superseded" if "superseded" in str(exc) else "cancelled",
@@ -1152,6 +1269,14 @@ def run_handoff(
                 error=str(exc),
             )
         except KeyboardInterrupt:
+            return HandoffOutcome(
+                status="cancelled",
+                handoff=handoff,
+                viewer_url=viewer.url,
+                target_id=target_id,
+                error="handoff cancelled",
+            )
+        if status == "cancelled":
             return HandoffOutcome(
                 status="cancelled",
                 handoff=handoff,
@@ -1196,6 +1321,7 @@ __all__ = [
     "create_handoff",
     "handoff_path",
     "load_handoff",
+    "notify_handoff",
     "open_viewer_url",
     "run_handoff",
     "save_handoff",

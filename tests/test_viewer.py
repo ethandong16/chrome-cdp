@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -15,7 +17,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from chrome_cdp import cdp, cli, mcp_native, state, targets, viewer
+from chrome_cdp import cdp, cli, mcp_native, server, state, targets, viewer
 from chrome_cdp.cli import common
 
 
@@ -85,6 +87,7 @@ def _prepare_viewer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "resolve_target",
         lambda *_a, **_k: _target(),
     )
+    monkeypatch.setattr(viewer, "notify_handoff", lambda _msg: False)
 
 
 def _http(
@@ -838,3 +841,110 @@ def test_viewer_mjpeg_stream_auth_frames_and_clean_shutdown(
     assert any(method == "Page.startScreencast" for method, _params in stream_clients[-1].calls)
     assert ("Page.screencastFrameAck", {"sessionId": 42}) in stream_clients[-1].nowait_calls
     assert any(method == "Page.stopScreencast" for method, _params in stream_clients[-1].calls)
+
+
+def test_open_viewer_url_and_notify_handoff_are_detached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawned: list[tuple[list[str], dict[str, Any]]] = []
+
+    class _FakeProc:
+        pass
+
+    def _fake_popen(argv: list[str], **kwargs: Any) -> _FakeProc:
+        spawned.append((list(argv), dict(kwargs)))
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(server, "find_chrome", lambda: "/usr/bin/google-chrome-stable")
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("xdg-open", "notify-send") else None,
+    )
+
+    assert viewer.open_viewer_url("http://127.0.0.1:4567/?token=secret-tok") is True
+    assert spawned[-1][0] == [
+        "/usr/bin/google-chrome-stable",
+        "--app=http://127.0.0.1:4567/?token=secret-tok",
+    ]
+    assert spawned[-1][1]["stdin"] is subprocess.DEVNULL
+    assert spawned[-1][1]["stdout"] is subprocess.DEVNULL
+    assert spawned[-1][1]["stderr"] is subprocess.DEVNULL
+    assert spawned[-1][1]["start_new_session"] is True
+
+    # Fallback to xdg-open when Chrome is missing.
+    spawned.clear()
+    monkeypatch.setattr(
+        server,
+        "find_chrome",
+        lambda: (_ for _ in ()).throw(server.ServerError("no chrome")),
+    )
+    assert viewer.open_viewer_url("http://127.0.0.1:4567/?token=secret-tok") is True
+    assert spawned[-1][0] == ["/usr/bin/xdg-open", "http://127.0.0.1:4567/?token=secret-tok"]
+
+    # No-op on Linux without DISPLAY or WAYLAND_DISPLAY.
+    spawned.clear()
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert viewer.open_viewer_url("http://127.0.0.1:4567/?token=secret-tok") is False
+    assert viewer.notify_handoff("Please log in") is False
+    assert spawned == []
+
+    # Notification never includes any URL/token.
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    assert viewer.notify_handoff("Please log in\nSecond line") is True
+    assert spawned[-1][0] == [
+        "/usr/bin/notify-send",
+        "chrome-cdp: Action required",
+        "Please log in",
+    ]
+
+    # macOS uses detached `open`.
+    spawned.clear()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("open", "osascript") else None,
+    )
+    assert viewer.open_viewer_url("http://127.0.0.1:4567/?token=secret-tok") is True
+    assert spawned[-1][0] == ["/usr/bin/open", "http://127.0.0.1:4567/?token=secret-tok"]
+
+
+def test_run_handoff_cancel_progress_and_bring_to_front(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prepare_viewer(monkeypatch, tmp_path)
+    cancel_ev = threading.Event()
+    progress_events: list[tuple[float, float, str]] = []
+
+    def _runner() -> viewer.HandoffOutcome:
+        return viewer.run_handoff(
+            9222,
+            "127.0.0.1",
+            tmp_path,
+            message="Need login",
+            timeout=10.0,
+            bring_to_front=True,
+            cancel_event=cancel_ev,
+            on_progress=lambda elapsed, total, msg: progress_events.append((elapsed, total, msg)),
+            progress_interval=0.05,
+        )
+
+    box: list[viewer.HandoffOutcome] = []
+    thread = threading.Thread(target=lambda: box.append(_runner()))
+    thread.start()
+    time.sleep(0.12)
+    cancel_ev.set()
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    assert box[0].status == "cancelled"
+    assert progress_events
+    assert "Waiting for handoff in viewer:" in progress_events[0][2]
+    assert any(
+        method == "Page.bringToFront" for method, _params in _FakeCDPClient.created[-1].calls
+    )

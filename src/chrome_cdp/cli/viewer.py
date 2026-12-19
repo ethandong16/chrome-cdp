@@ -98,8 +98,6 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         print(f"viewer   {url}")
         print(f"waiting for Done (timeout {timeout:g}s)...")
         sys.stdout.flush()
-        if getattr(args, "open", False):
-            viewer.open_viewer_url(url)
 
     try:
         outcome = viewer.run_handoff(
@@ -110,6 +108,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
             target_spec=getattr(args, "target", None),
             timeout=timeout,
             on_viewer_ready=_ready,
+            open_viewer=bool(getattr(args, "open", False)),
+            bring_to_front=not current.headless,
         )
     except (server.ServerError, targets.TargetError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
