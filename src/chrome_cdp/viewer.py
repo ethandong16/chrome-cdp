@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -251,6 +251,15 @@ class ViewerSession:
         self._target_id = ""
         self._target_url = ""
         self._target_title = ""
+        self._ws_url = ""
+        self._frame_cond = threading.Condition()
+        self._latest_frame: bytes | None = None
+        self._frame_seq = 0
+        self._stream_subscribers = 0
+        self._stream_stop = threading.Event()
+        self._stream_thread: threading.Thread | None = None
+        self._stream_error: str | None = None
+        self._closed = False
 
     @property
     def target_id(self) -> str:
@@ -259,11 +268,12 @@ class ViewerSession:
     def _close_locked(self) -> None:
         client = self._client
         self._client = None
+        self._ws_url = ""
         if client is not None:
             with contextlib.suppress(cdp.CDPError, OSError):
                 client.close()
 
-    def _connect_locked(self) -> CDPClient:
+    def _resolve_ws_url(self) -> tuple[str, str, str, str]:
         target = targets.resolve_target(
             self.port,
             bind=self.bind,
@@ -274,9 +284,6 @@ class ViewerSession:
         target_id = str(target.get("id") or "")
         if not target_id:
             raise ViewerError("browser returned a page target without an id")
-        if self._client is not None and self._target_id == target_id:
-            return self._client
-        self._close_locked()
         raw_ws = str(target.get("webSocketDebuggerUrl") or "")
         if not raw_ws:
             raise ViewerError(
@@ -284,6 +291,17 @@ class ViewerSession:
                 "(another DevTools client may hold exclusive access)"
             )
         ws_url = targets.rewrite_ws_url(raw_ws, self.bind, self.port)
+        return (
+            target_id,
+            ws_url,
+            str(target.get("url") or ""),
+            str(target.get("title") or ""),
+        )
+
+    def _connect_locked(self) -> CDPClient:
+        if self._client is not None:
+            return self._client
+        target_id, ws_url, target_url, target_title = self._resolve_ws_url()
         client = CDPClient.connect(ws_url, timeout=5.0)
         try:
             with contextlib.suppress(cdp.CDPCommandError):
@@ -294,8 +312,9 @@ class ViewerSession:
             raise
         self._client = client
         self._target_id = target_id
-        self._target_url = str(target.get("url") or "")
-        self._target_title = str(target.get("title") or "")
+        self._ws_url = ws_url
+        self._target_url = target_url
+        self._target_title = target_title
         return client
 
     def _with_client(self, action: Callable[[CDPClient], Any]) -> Any:
@@ -374,6 +393,134 @@ class ViewerSession:
 
         return cast(bytes, self._with_client(_action))
 
+    def _publish_frame(self, frame: bytes) -> None:
+        with self._frame_cond:
+            self._latest_frame = frame
+            self._frame_seq += 1
+            self._stream_error = None
+            self._frame_cond.notify_all()
+
+    def _run_screencast_loop(self) -> None:
+        stream_client: CDPClient | None = None
+        try:
+            with self._lock:
+                ws_url = self._ws_url
+            if not ws_url:
+                target_id, ws_url, target_url, target_title = self._resolve_ws_url()
+                with self._lock:
+                    if not self._target_id:
+                        self._target_id = target_id
+                    if not self._ws_url:
+                        self._ws_url = ws_url
+                    if not self._target_url:
+                        self._target_url = target_url
+                    if not self._target_title:
+                        self._target_title = target_title
+            stream_client = CDPClient.connect(ws_url, timeout=5.0)
+            with contextlib.suppress(cdp.CDPCommandError):
+                stream_client.send("Page.enable", timeout=5.0)
+            stream_client.send(
+                "Page.startScreencast",
+                {"format": "jpeg", "quality": _FRAME_QUALITY, "everyNthFrame": 1},
+                timeout=5.0,
+            )
+            # Seed one initial frame so idle pages render without waiting for a repaint.
+            with contextlib.suppress(cdp.CDPError, OSError, ValueError, binascii.Error):
+                raw = stream_client.send(
+                    "Page.captureScreenshot",
+                    {"format": "jpeg", "quality": _FRAME_QUALITY, "fromSurface": True},
+                    timeout=5.0,
+                )
+                seed_data = raw.get("data")
+                if isinstance(seed_data, str) and seed_data:
+                    self._publish_frame(base64.b64decode(seed_data, validate=True))
+
+            while not self._stream_stop.is_set():
+                with self._frame_cond:
+                    if self._stream_subscribers <= 0 or self._closed:
+                        break
+                events = stream_client.poll_events(timeout=0.15)
+                for event in events:
+                    if event.get("method") != "Page.screencastFrame":
+                        continue
+                    params = event.get("params")
+                    if not isinstance(params, dict):
+                        continue
+                    session_id = params.get("sessionId")
+                    if session_id is not None:
+                        with contextlib.suppress(cdp.CDPError, OSError):
+                            stream_client.send_nowait(
+                                "Page.screencastFrameAck",
+                                {"sessionId": session_id},
+                                discard_response=True,
+                            )
+                    data = params.get("data")
+                    if isinstance(data, str) and data:
+                        with contextlib.suppress(ValueError, binascii.Error):
+                            self._publish_frame(base64.b64decode(data, validate=True))
+        except (
+            cdp.CDPError,
+            OSError,
+            targets.TargetError,
+            server.ServerError,
+            AttributeError,
+        ) as exc:
+            with self._frame_cond:
+                self._stream_error = str(exc)
+                self._frame_cond.notify_all()
+        finally:
+            if stream_client is not None:
+                with contextlib.suppress(cdp.CDPError, OSError):
+                    stream_client.send("Page.stopScreencast", timeout=1.0)
+                with contextlib.suppress(cdp.CDPError, OSError):
+                    stream_client.close()
+            with self._frame_cond:
+                self._stream_thread = None
+                self._frame_cond.notify_all()
+
+    def iter_frames(self, *, wait_timeout: float = 0.5) -> Iterator[bytes]:
+        """Yield JPEG frames from a shared ``Page.startScreencast`` loop."""
+        with self._frame_cond:
+            if self._closed:
+                return
+            self._stream_subscribers += 1
+            self._stream_error = None
+            if self._stream_thread is None or not self._stream_thread.is_alive():
+                self._stream_stop.clear()
+                thread = threading.Thread(
+                    target=self._run_screencast_loop,
+                    name="chrome-cdp-screencast",
+                    daemon=True,
+                )
+                self._stream_thread = thread
+                thread.start()
+            last_seq = 0
+        try:
+            while True:
+                with self._frame_cond:
+                    if self._closed or self._stream_stop.is_set():
+                        return
+                    if self._stream_error is not None:
+                        return
+                    if self._frame_seq <= last_seq:
+                        self._frame_cond.wait(timeout=wait_timeout)
+                        if self._closed or self._stream_stop.is_set():
+                            return
+                        if self._stream_error is not None:
+                            return
+                    if self._frame_seq > last_seq and self._latest_frame is not None:
+                        last_seq = self._frame_seq
+                        frame = self._latest_frame
+                    else:
+                        continue
+                yield frame
+        finally:
+            with self._frame_cond:
+                self._stream_subscribers = max(0, self._stream_subscribers - 1)
+                if self._stream_subscribers == 0:
+                    self._stream_stop.set()
+                self._frame_cond.notify_all()
+
     def dispatch_input(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Validate and dispatch one viewer input event over CDP."""
         action = payload.get("action")
@@ -426,6 +573,65 @@ class ViewerSession:
                 return {"ok": True, "action": "click"}
 
             return cast(dict[str, Any], self._with_client(_click))
+
+        if action in ("mousedown", "mouseup"):
+            x = _number(payload.get("x"), "x")
+            y = _number(payload.get("y"), "y")
+            button = str(payload.get("button") or "left")
+            if button not in input_events.BUTTON_MASKS:
+                raise ViewerError(f"unknown mouse button {button!r}", status=400)
+            click_count = payload.get("click_count", 1)
+            if isinstance(click_count, bool) or not isinstance(click_count, int):
+                raise ViewerError("input 'click_count' must be an integer", status=400)
+            if click_count not in (1, 2, 3):
+                raise ViewerError("input 'click_count' must be 1, 2, or 3", status=400)
+            modifiers = _modifiers(payload.get("modifiers"))
+            is_down = action == "mousedown"
+            event_type = "mousePressed" if is_down else "mouseReleased"
+            buttons = input_events.BUTTON_MASKS[button] if is_down else 0
+
+            def _mouse_button(client: CDPClient) -> dict[str, Any]:
+                client.send(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": event_type,
+                        "x": x,
+                        "y": y,
+                        "button": button,
+                        "buttons": buttons,
+                        "clickCount": click_count,
+                        "modifiers": modifiers,
+                    },
+                    timeout=5.0,
+                )
+                return {"ok": True, "action": action}
+
+            return cast(dict[str, Any], self._with_client(_mouse_button))
+
+        if action == "mousemove":
+            x = _number(payload.get("x"), "x")
+            y = _number(payload.get("y"), "y")
+            buttons = payload.get("buttons", 0)
+            if isinstance(buttons, bool) or not isinstance(buttons, int) or not (0 <= buttons <= 7):
+                raise ViewerError("input 'buttons' must be an integer from 0 to 7", status=400)
+            modifiers = _modifiers(payload.get("modifiers"))
+
+            def _mouse_move(client: CDPClient) -> dict[str, Any]:
+                client.send(
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseMoved",
+                        "x": x,
+                        "y": y,
+                        "button": "none",
+                        "buttons": buttons,
+                        "modifiers": modifiers,
+                    },
+                    timeout=5.0,
+                )
+                return {"ok": True, "action": "mousemove"}
+
+            return cast(dict[str, Any], self._with_client(_mouse_move))
 
         if action == "wheel":
             x = _number(payload.get("x"), "x")
@@ -511,6 +717,13 @@ class ViewerSession:
         raise ViewerError(f"unknown input action {action!r}", status=400)
 
     def close(self) -> None:
+        with self._frame_cond:
+            self._closed = True
+            self._stream_stop.set()
+            thread = self._stream_thread
+            self._frame_cond.notify_all()
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
         with self._lock:
             self._close_locked()
 
@@ -583,7 +796,15 @@ button:disabled { opacity: 0.5; cursor: default; }
   border-radius: 8px;
   background: #030712;
 }
-#frame { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+#frame {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
 #empty { position: absolute; color: #6b7280; }
 footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #text-input {
@@ -616,7 +837,7 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 <footer>
   <input id="text-input" type="text" placeholder="Type text and press Enter">
   <button id="send-text" type="button">Send text</button>
-  <span class="hint">Click the page to interact; scroll to scroll; keys go to the page
+  <span class="hint">Click or drag the page to interact; scroll to scroll; type or paste
   when the text box is not focused.</span>
 </footer>
 <script src="/viewer.js?token=__TOKEN__"></script>
@@ -775,6 +996,26 @@ class _ViewerHandler(http.server.BaseHTTPRequestHandler):
                 return
             self._send_bytes(200, frame, "image/jpeg")
             return
+        if path == "/api/stream":
+            self.send_response(200)
+            self._common_headers()
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for frame in self._server().session.iter_frames():
+                    header = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                    )
+                    self.wfile.write(header)
+                    self.wfile.write(frame)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
+            return
         self._send_error_json(404, "not found")
 
     def do_POST(self) -> None:
@@ -855,11 +1096,11 @@ class ViewerServer:
         if self._closed:
             return
         self._closed = True
+        self.session.close()
         if self._thread is not None:
             self._httpd.shutdown()
             self._thread.join(timeout=3.0)
         self._httpd.server_close()
-        self.session.close()
 
 
 def open_viewer_url(url: str) -> None:

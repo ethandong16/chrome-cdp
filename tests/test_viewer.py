@@ -667,3 +667,174 @@ def test_viewer_is_loopback_only() -> None:
     )
     assert "--bind" not in view_parser.format_help()
     assert viewer.VIEWER_HOST == "127.0.0.1"
+
+
+def test_viewer_session_caches_connection_and_resets_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _FakeCDPClient.created.clear()
+    _FakeCDPClient.fail_on.clear()
+    resolve_calls = 0
+
+    def _resolve(*_a: Any, **_k: Any) -> dict[str, Any]:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return _target()
+
+    monkeypatch.setattr(viewer, "CDPClient", _FakeCDPClient)
+    monkeypatch.setattr(targets, "resolve_target", _resolve)
+    session = viewer.ViewerSession(9222, "127.0.0.1", instance_dir=tmp_path)
+    try:
+        assert session.state()["connected"] is True
+        assert session.capture_frame() == b"\xff\xd8jpegdata"
+        assert session.dispatch_input({"action": "click", "x": 1, "y": 2})["ok"] is True
+        assert resolve_calls == 1
+        assert len(_FakeCDPClient.created) == 1
+
+        _FakeCDPClient.fail_on.add("Runtime.evaluate")
+        assert session.state()["connected"] is False
+        _FakeCDPClient.fail_on.clear()
+        assert session.state()["connected"] is True
+        assert resolve_calls == 2
+        assert len(_FakeCDPClient.created) == 2
+    finally:
+        session.close()
+
+
+def test_viewer_session_drag_mouse_events_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prepare_viewer(monkeypatch, tmp_path)
+    session = viewer.ViewerSession(9222, "127.0.0.1", instance_dir=tmp_path)
+    try:
+        assert session.dispatch_input(
+            {"action": "mousedown", "x": 10, "y": 20, "button": "left", "click_count": 1}
+        ) == {"ok": True, "action": "mousedown"}
+        assert session.dispatch_input(
+            {"action": "mousemove", "x": 30, "y": 40, "buttons": 1, "modifiers": 2}
+        ) == {"ok": True, "action": "mousemove"}
+        assert session.dispatch_input(
+            {"action": "mouseup", "x": 30, "y": 40, "button": "left", "click_count": 1}
+        ) == {"ok": True, "action": "mouseup"}
+
+        client = _FakeCDPClient.created[-1]
+        mouse_calls = [
+            params for method, params in client.calls if method == "Input.dispatchMouseEvent"
+        ]
+        assert len(mouse_calls) == 3
+        assert mouse_calls[0] == {
+            "type": "mousePressed",
+            "x": 10.0,
+            "y": 20.0,
+            "button": "left",
+            "buttons": 1,
+            "clickCount": 1,
+            "modifiers": 0,
+        }
+        assert mouse_calls[1] == {
+            "type": "mouseMoved",
+            "x": 30.0,
+            "y": 40.0,
+            "button": "none",
+            "buttons": 1,
+            "modifiers": 2,
+        }
+        assert mouse_calls[2] == {
+            "type": "mouseReleased",
+            "x": 30.0,
+            "y": 40.0,
+            "button": "left",
+            "buttons": 0,
+            "clickCount": 1,
+            "modifiers": 0,
+        }
+
+        for bad in (
+            {"action": "mousedown", "x": 1, "y": 2, "button": "extra"},
+            {"action": "mouseup", "x": 1, "y": 2, "click_count": 4},
+            {"action": "mousemove", "x": 1, "y": 2, "buttons": -1},
+            {"action": "mousemove", "x": 1, "y": 2, "buttons": 8},
+            {"action": "mousemove", "x": 1, "y": 2, "buttons": True},
+            {"action": "mousemove", "x": 1, "y": 2, "modifiers": 99},
+        ):
+            with pytest.raises(viewer.ViewerError) as excinfo:
+                session.dispatch_input(bad)
+            assert excinfo.value.status == 400
+    finally:
+        session.close()
+
+
+def test_viewer_mjpeg_stream_auth_frames_and_clean_shutdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream_clients: list[Any] = []
+
+    class _FakeStreamClient(_FakeCDPClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.nowait_calls: list[tuple[str, dict[str, Any] | None]] = []
+            self._emitted = False
+            stream_clients.append(self)
+
+        def send_nowait(
+            self,
+            method: str,
+            params: dict[str, Any] | None = None,
+            *,
+            session_id: str | None = None,
+            timeout: float = 10.0,
+            discard_response: bool = False,
+        ) -> int:
+            del session_id, timeout, discard_response
+            self.nowait_calls.append((method, dict(params) if params is not None else None))
+            return 1
+
+        def poll_events(self, timeout: float = 0.05) -> list[dict[str, Any]]:
+            if not self._emitted:
+                self._emitted = True
+                return [
+                    {
+                        "method": "Page.screencastFrame",
+                        "params": {
+                            "data": base64.b64encode(b"\xff\xd8streamframe").decode("ascii"),
+                            "sessionId": 42,
+                        },
+                    }
+                ]
+            time.sleep(min(timeout, 0.02))
+            return []
+
+    monkeypatch.setattr(viewer, "CDPClient", _FakeStreamClient)
+    monkeypatch.setattr(targets, "resolve_target", lambda *_a, **_k: _target())
+    session = viewer.ViewerSession(9222, "127.0.0.1", instance_dir=tmp_path)
+    srv = viewer.ViewerServer(session, tmp_path, port=0, token="stream-token")
+    srv.start()
+    try:
+        status, _headers, _body = _http(srv.port, "GET", "/api/stream")
+        assert status == 403
+
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+        try:
+            conn.request("GET", "/api/stream?token=stream-token")
+            resp = conn.getresponse()
+            assert resp.status == 200
+            assert resp.getheader("Content-Type") == "multipart/x-mixed-replace; boundary=frame"
+            chunks = bytearray()
+            deadline = time.monotonic() + 3.0
+            while b"\xff\xd8streamframe" not in chunks and time.monotonic() < deadline:
+                chunks.extend(resp.read1(4096))
+            assert b"--frame\r\n" in chunks
+            assert b"Content-Type: image/jpeg\r\n" in chunks
+            assert b"\xff\xd8jpegdata" in chunks or b"\xff\xd8streamframe" in chunks
+        finally:
+            conn.close()
+    finally:
+        srv.close()
+
+    assert stream_clients
+    assert any(method == "Page.startScreencast" for method, _params in stream_clients[-1].calls)
+    assert ("Page.screencastFrameAck", {"sessionId": 42}) in stream_clients[-1].nowait_calls
+    assert any(method == "Page.stopScreencast" for method, _params in stream_clients[-1].calls)
