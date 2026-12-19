@@ -1,7 +1,7 @@
 [project]
 name = "chrome-cdp"
 version = "0.10.0"
-description = "Supervised local Chrome manager, low-token browser CLI, and zero-Node MCP server over CDP"
+description = "Control a local Chrome browser from the command line or an AI agent with accessibility snapshots and diffs. The CLI and MCP server use only the Python standard library."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
