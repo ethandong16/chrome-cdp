@@ -3112,3 +3112,72 @@ def test_open_surfaces_http_4xx_5xx_notice_and_net_logs_captures_nav_and_img_fai
     ]
     assert failed[0]["status"] == 404 and failed[0]["type"] == "document"
     assert failed[1]["failed"] is True and failed[1]["type"] in ("image", "img")
+
+
+def test_click_old_ref_after_partial_snapshot(tmp_path: Path) -> None:
+    """A selector-scoped snap must not invalidate refs from the full snap.
+
+    Regression: full snap -> partial snap (``--selector``) -> click a ref that
+    only existed in the full snapshot used to fail with "ref not found in
+    cached snapshot" because the partial snapshot replaced the ref cache.
+    """
+    full_nodes = [
+        {
+            "nodeId": "1",
+            "role": {"value": "RootWebArea"},
+            "name": {"value": "Demo"},
+            "childIds": ["2", "3"],
+        },
+        {
+            "nodeId": "2",
+            "role": {"value": "button"},
+            "name": {"value": "Outside Button"},
+            "backendDOMNodeId": 10,
+        },
+        {
+            "nodeId": "3",
+            "role": {"value": "button"},
+            "name": {"value": "Inner Button"},
+            "backendDOMNodeId": 11,
+        },
+    ]
+    partial_nodes = [full_nodes[2]]
+    mouse_events: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Accessibility.getFullAXTree":
+            return {"nodes": full_nodes}
+        if method == "Accessibility.getPartialAXTree":
+            return {"nodes": partial_nodes}
+        if method == "Runtime.evaluate":
+            expr = str(params.get("expression", ""))
+            if "location.href" in expr:
+                return {"result": {"value": {"url": "https://demo.local", "title": "Demo"}}}
+            if "querySelector" in expr:
+                return {"result": {"objectId": "obj-inner"}}
+            return {"result": {"value": []}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 11}}
+        if method == "DOM.getContentQuads":
+            return {"quads": [[0, 0, 100, 0, 100, 20, 0, 20]]}
+        if method == "Input.dispatchMouseEvent":
+            mouse_events.append(params)
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+
+    full, _ = page.snap(vision_hints=False)
+    outside_ref = next(n.ref for n in full.nodes if n.name == "Outside Button")
+    partial, _ = page.snap(selector="#inner", vision_hints=False)
+    assert partial.find_ref(outside_ref) is None  # outside the partial scope
+
+    # A later full snap must keep the original ref, not renumber it.
+    again, _ = page.snap(vision_hints=False)
+    assert next(n.ref for n in again.nodes if n.name == "Outside Button") == outside_ref
+    page.snap(selector="#inner", vision_hints=False)
+
+    res = page.click(outside_ref, diff=False, wait_after=0.0)
+    assert "Outside Button" in res.summary
+    assert any(e.get("type") == "mousePressed" for e in mouse_events)

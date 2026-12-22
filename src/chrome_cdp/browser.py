@@ -605,6 +605,28 @@ class BrowserPage:
         if previous is not None and previous.url == curr.url and previous.som_marks:
             curr.som_marks = previous.som_marks
 
+    def _previous_for_refs(
+        self,
+        latest: snapshot.Snapshot | None,
+        baseline: snapshot.Snapshot | None,
+    ) -> snapshot.Snapshot | None:
+        """Snapshot whose refs the next build should reuse.
+
+        When the latest snapshot is filtered/partial, merge in the full
+        baseline's nodes (latest first, so its refs win) so elements outside
+        the partial scope keep their original refs instead of renumbering.
+        """
+        if latest is None or latest.is_full_baseline or baseline is None:
+            return latest if latest is not None else baseline
+        if baseline.url.split("#", 1)[0] != latest.url.split("#", 1)[0]:
+            return latest
+        return snapshot.Snapshot(
+            url=latest.url,
+            title=latest.title,
+            nodes=[*latest.nodes, *baseline.nodes],
+            scope=latest.scope,
+        )
+
     def page_info(self) -> tuple[str, str]:
         """Return ``(url, title)`` for the current page."""
         self.enable("Runtime")
@@ -1206,7 +1228,7 @@ class BrowserPage:
             include_urls=include_urls,
             vision_regions=regions,
             clickable_backend_ids=pointer_ids,
-            previous=latest,
+            previous=self._previous_for_refs(latest, self._load_baseline_snapshot()),
         )
         curr.scope = scope
         self._preserve_som_marks(curr, latest)
@@ -1287,7 +1309,7 @@ class BrowserPage:
                 url=url,
                 title=title,
                 clickable_backend_ids=pointer_ids,
-                previous=latest if latest is not None else baseline,
+                previous=self._previous_for_refs(latest, baseline),
             )
             self._preserve_som_marks(curr, latest if latest is not None else baseline)
             self._save_snapshot(curr)
@@ -1582,6 +1604,16 @@ class BrowserPage:
                     f"no cached snapshot found for ref {ref!r}; run `chrome-cdp snap` first"
                 )
             item = cached.find_ref(ref)
+            if item is None and not cached.is_full_baseline:
+                # A filtered/partial snap replaces the latest ref cache, but it
+                # must not invalidate refs issued by the last full snapshot for
+                # elements outside its scope. Fall back to that baseline while
+                # still on the same document (fragment changes keep backend ids).
+                baseline = self._load_baseline_snapshot()
+                if baseline is not None and baseline.url.split("#", 1)[0] == cached.url.split(
+                    "#", 1
+                )[0]:
+                    item = baseline.find_ref(ref)
             if item is None:
                 raise BrowserError(
                     f"ref {ref!r} not found in cached snapshot; run `chrome-cdp snap` to refresh"

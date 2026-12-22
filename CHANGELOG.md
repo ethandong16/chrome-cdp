@@ -101,6 +101,9 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 - Published `AGENTS.md` (the repository instructions for AI coding agents) and removed it from `.gitignore`.
 - Updated `README.md`, `SECURITY.md`, and `docs/integration.md` to explain that `--attach` discovers an endpoint over HTTP, that a `ws://` argument normalizes to discovery at the same host and port with path and query dropped, and that a hosted browser `wss://` URL belongs to a direct TLS CDP client such as Playwright. Added the local attach command to the SSH guide.
 
+### Fixed
+- Refs issued by a full snapshot stay valid after a filtered or selector-scoped `snap`: actions fall back to the last full snapshot for elements outside the partial scope, and later snapshots keep the original ref numbers instead of renumbering them.
+
 ## [0.6.3] - 2026-12-10
 
 ### Fixed
