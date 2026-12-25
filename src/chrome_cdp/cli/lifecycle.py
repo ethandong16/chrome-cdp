@@ -913,12 +913,14 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 
 def _win_file_version(chrome_path: str) -> str | None:
-    """Read Windows executable ProductVersion via PowerShell when ``--version`` is silent."""
+    """Read the browser's name and version without launching a Windows GUI process."""
     env = os.environ.copy()
     env["CHROME_CDP_PROBE_BIN"] = chrome_path
     script = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
         "$v = (Get-Item -LiteralPath $env:CHROME_CDP_PROBE_BIN).VersionInfo; "
-        "if ($v.ProductVersion) { [Console]::Out.Write($v.ProductVersion) }"
+        "if ($v.ProductVersion) { [Console]::Out.Write("
+        "($v.ProductName + ' ' + $v.ProductVersion).Trim()) }"
     )
     try:
         result = subprocess.run(
@@ -936,12 +938,13 @@ def _win_file_version(chrome_path: str) -> str | None:
         return None
     if result.returncode != 0:
         return None
-    version = result.stdout.strip()
-    return f"Chrome {version}" if version else None
+    return result.stdout.strip() or None
 
 
 def probe_chrome_version(chrome_path: str) -> str | None:
-    """Run ``<chrome> --version`` with a short timeout (with Windows metadata fallback)."""
+    """Query metadata on Windows, where ``--version`` can open a personal profile."""
+    if sys.platform == "win32":
+        return _win_file_version(chrome_path)
     try:
         result = subprocess.run(
             [chrome_path, "--version"],
@@ -956,9 +959,47 @@ def probe_chrome_version(chrome_path: str) -> str | None:
     text = (result.stdout or result.stderr).strip()
     if text:
         return text.splitlines()[0]
-    if sys.platform == "win32":
-        return _win_file_version(chrome_path)
     return None
+
+
+def _windows_acl_checks(directory: Path, names: list[str]) -> dict[str, bool]:
+    """Check explicit and inherited grants by SID in one PowerShell process."""
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4')
+    foreach ($name in (ConvertFrom-Json $env:CHROME_CDP_ACL_NAMES)) {
+        $acl = Get-Acl -LiteralPath (Join-Path $env:CHROME_CDP_ACL_DIR $name)
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $private = $acl.Sddl -notmatch 'NO_ACCESS_CONTROL'
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -eq 'Allow' -and
+                $rule.IdentityReference.Value -notin $trusted -and
+                ($rule.FileSystemRights -band 0x1F01FF)) { $private = $false }
+        }
+        [Console]::WriteLine([int]$private)
+    }
+    """
+    env = dict(
+        os.environ, CHROME_CDP_ACL_DIR=str(directory), CHROME_CDP_ACL_NAMES=json.dumps(names)
+    )
+    try:
+        result = subprocess.run(
+            [server._win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env,
+            capture_output=True,
+            encoding="ascii",
+            errors="replace",
+            timeout=10.0,
+            check=False,
+            creationflags=server._win_no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != len(names) or not set(lines) <= {"0", "1"}:
+        return {}
+    return dict(zip(names, (line == "1" for line in lines), strict=True))
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -1006,17 +1047,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     is_windows = sys.platform == "win32"
     dir_mode_ok = True
     dir_mode: str | None = None
-    if directory.exists():
-        if is_windows:
-            dir_mode = "windows-acl"
-        else:
-            mode_bits = directory.stat().st_mode & 0o777
-            dir_mode = oct(mode_bits)
-            dir_mode_ok = (mode_bits & 0o077) == 0
+    if directory.exists() and not is_windows:
+        mode_bits = directory.stat().st_mode & 0o777
+        dir_mode = oct(mode_bits)
+        dir_mode_ok = (mode_bits & 0o077) == 0
 
     state_files: dict[str, Any] = {}
     files_ok = True
-    for file_name in (
+    file_names = [
         "state.json",
         "lock",
         "chrome.log",
@@ -1025,7 +1063,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "pending-login.json",
         "session-cookies.json",
         "handoff.json",
-    ):
+    ]
+    if is_windows and directory.exists():
+        file_names.extend(["chrome.log.1", "supervisor.log.1", "cache"])
+        present = [name for name in file_names if (directory / name).exists()]
+        acl = _windows_acl_checks(directory, [".", *present])
+        dir_mode = "windows-acl" if acl else "windows-acl-unverified"
+        dir_mode_ok = acl.get(".", False)
+    else:
+        acl = {}
+    for file_name in file_names:
         file_path = directory / file_name
         if not file_path.exists():
             state_files[file_name] = {
@@ -1036,11 +1083,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             }
             continue
         if is_windows:
+            file_ok = acl.get(file_name, False)
+            files_ok = files_ok and file_ok
             state_files[file_name] = {
                 "path": str(file_path),
                 "exists": True,
-                "mode": "windows-acl",
-                "ok": True,
+                "mode": dir_mode,
+                "ok": file_ok,
             }
             continue
         file_mode = file_path.stat().st_mode & 0o777
@@ -1149,8 +1198,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if settings.attach_url is not None:
         print(f"attach       {'ok' if port_ok else 'FAIL'} ({settings.attach_url})")
     print(f"port         {'ok' if port_ok else 'IN USE'} ({port_bind}:{port_number})")
-    if dir_mode == "windows-acl":
-        perm_label = "ok (Windows ACLs)"
+    if is_windows and dir_mode:
+        if not acl:
+            perm_label = "WARN (could not read Windows ACLs, check PowerShell and permissions)"
+        elif not dir_mode_ok:
+            perm_label = "WARN (other accounts have access, restrict Windows ACLs)"
+        else:
+            perm_label = "ok (Windows ACLs)"
     else:
         perm_label = f"ok ({dir_mode})" if dir_mode else "not created yet"
         if not dir_mode_ok:
@@ -1158,7 +1212,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"state_dir    {perm_label}  {directory}")
     bad_files = [name for name, meta in state_files.items() if not meta["ok"]]
     present_files = [name for name, meta in state_files.items() if meta["exists"]]
-    if bad_files:
+    if bad_files and is_windows:
+        print(f"state_files  WARN (check Windows ACLs on {', '.join(bad_files)})")
+    elif bad_files:
         print(f"state_files  WARN (expected 0600: {', '.join(bad_files)})")
     elif present_files and is_windows:
         print(f"state_files  ok ({len(present_files)} file(s), Windows ACLs)")

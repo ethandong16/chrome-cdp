@@ -11,7 +11,7 @@ By default, `chrome-cdp` limits exposure in the following ways:
 - Binds to `127.0.0.1` (loopback only).
 - Keeps Chrome’s sandbox enabled and never passes `--no-sandbox` by default.
 - Bypasses `HTTP_PROXY` and `ALL_PROXY` for local CDP HTTP probes using `urllib.request.ProxyHandler({})` so loopback traffic doesn’t route through an external proxy.
-- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `supervisor.log.1`, `active_target`, `pending-login.json`, `session-cookies.json`, `handoff.json`, and `cache/*.json` with mode `0600` on Linux and macOS. On Windows (experimental), state files default to `%LOCALAPPDATA%\chrome-cdp` (inheriting user-profile NTFS access control lists) and exclusive locking uses `msvcrt.locking`.
+- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `supervisor.log.1`, `active_target`, `pending-login.json`, `session-cookies.json`, `handoff.json`, and `cache/*.json` with mode `0600` on Linux and macOS. On Windows, state files inherit NTFS permissions. The default directory is `%LOCALAPPDATA%\chrome-cdp`. Exclusive locking uses `msvcrt.locking`.
 - Verifies exact `--user-data-dir=` argument boundaries (and supervisor `--name` arguments) before signaling a process ID (PID).
 - Accepts only [defined JSON steps](docs/cli-reference.md#run-pipelines) in `run` pipelines. The `eval` step runs JavaScript in the page. The runner never executes local Python scripts.
 - Applies `run --mock` request interception and response mocking only through CDP `Fetch` on the driven page session, and turns it off in a `finally` block when `run` exits. It never installs a system-wide proxy, modifies operating system certificates, or intercepts traffic outside the driven page.
@@ -19,6 +19,12 @@ By default, `chrome-cdp` limits exposure in the following ways:
 - Passes `--no-usage-statistics` and `--no-performance-crux` by default when bridging `chrome-devtools-mcp`.
 - Uses the CLI’s loopback bind, sandbox, and state permissions for Model Context Protocol (MCP) launches. With `--attach`, the server connects to the external endpoint over HTTP and leaves the external browser running when it disconnects.
 - Serves the live viewer (`view`, `handoff`, or MCP `browser_handoff`) only on `127.0.0.1`. Each viewer requires a random token on every route, rejects requests with a mismatched `Origin` header, and blocks framing.
+
+### Check Windows permissions
+
+Keep `CHROME_CDP_HOME` in a private NTFS folder. Run `chrome-cdp doctor` after starting an instance, especially if you move its state outside your user profile. Use `--name NAME` to check a named instance. The command uses PowerShell to inspect explicit and inherited access control entries on the instance directory, its state files, logs, and cache directory. It warns about grants to other accounts or groups, including Everyone, Users, and Authenticated Users. It also exits with status 1 if it can’t read the permissions.
+
+If you see a warning, open the folder’s **Properties**, select **Security**, and review **Advanced** permissions, including inherited grants. Restrict access to your account, SYSTEM, and Administrators. Check the reported files individually and run `doctor` again. The command doesn’t change permissions or calculate effective access after deny rules. It doesn’t inspect every file inside `cache` or `chrome-profile`, custom browser profiles, or exported files.
 
 ### Sensitive data on disk
 

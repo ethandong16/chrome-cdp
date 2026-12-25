@@ -1428,7 +1428,7 @@ def test_tabs_isolated_list_new_close_and_prune(
     assert disposed_calls == [(None, set())]
 
 
-def test_doctor_windows_acls_and_version_fallback(
+def test_doctor_windows_acls_and_version_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1443,11 +1443,16 @@ def test_doctor_windows_acls_and_version_fallback(
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
 
-    def fake_run(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
-        if "--version" in argv:
-            return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+    acl_output = "1\r\n1\r\n"
+
+    def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        assert "--version" not in argv
+        if "Get-Acl" in argv[-1]:
+            assert json.loads(kw["env"]["CHROME_CDP_ACL_NAMES"]) == [".", "state.json"]
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=acl_output)
+        assert "-LiteralPath" in argv[-1]
         return subprocess.CompletedProcess(
-            args=argv, returncode=0, stdout="131.0.6778.86", stderr=""
+            args=argv, returncode=0, stdout="Google Chrome 131.0.6778.86", stderr=""
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -1462,6 +1467,18 @@ def test_doctor_windows_acls_and_version_fallback(
     assert report["state_dir"]["mode"] == "windows-acl"
     assert report["state_files"]["state.json"]["ok"] is True
     assert report["state_files"]["state.json"]["mode"] == "windows-acl"
+
+    acl_output = "0\n0\n"
+    assert cli.main(["doctor"]) == 1
+    text = capsys.readouterr().out
+    assert "restrict Windows ACLs" in text and "check Windows ACLs on state.json" in text
+    acl_output = "1\n0\n"
+    assert cli.main(["doctor", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["state_dir"]["ok"] and not report["state_files"]["state.json"]["ok"]
+    acl_output = "1\n"
+    assert cli.main(["doctor"]) == 1
+    assert "could not read Windows ACLs" in capsys.readouterr().out
 
 
 def test_mcp_devtools_windows_uses_subprocess_run(

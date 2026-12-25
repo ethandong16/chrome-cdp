@@ -6,7 +6,7 @@ Each `chrome-cdp` instance stores its runtime state, logs, caches, and profile i
 
 The `default` instance stores files in `~/.local/state/chrome-cdp/` on Linux and macOS, or `%LOCALAPPDATA%\chrome-cdp\` on Windows. If `XDG_STATE_HOME` is set, the root directory is `$XDG_STATE_HOME/chrome-cdp/`. `CHROME_CDP_HOME` overrides both. Named instances live under `STATE_DIR/instances/NAME/`.
 
-On Linux and macOS, state directories use mode `0700` and state files use mode `0600`. On Windows (experimental), files inherit the user profile’s NTFS permissions.
+On Linux and macOS, state directories use mode `0700` and state files use mode `0600`. On Windows, files inherit the parent directory’s NTFS permissions. Run `chrome-cdp doctor` to [check Windows permissions](../SECURITY.md#check-windows-permissions).
 
 | Path | Mode (Linux and macOS) | Contents |
 | --- | --- | --- |
