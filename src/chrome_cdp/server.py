@@ -131,8 +131,8 @@ def _windows_app_candidates() -> list[str]:
         if root not in roots:
             roots.append(root)
     candidates: list[str] = []
-    for root in roots:
-        for rel in WINDOWS_APP_RELPATHS:
+    for rel in WINDOWS_APP_RELPATHS:
+        for root in roots:
             candidates.append(str(root / rel))
     return candidates
 

@@ -767,6 +767,27 @@ def test_find_chrome_windows_candidates_and_pathext(
     assert server._which("msedge") == str(edge)
 
 
+def test_windows_per_user_chrome_precedes_system_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    local = tmp_path / "测试 é" / "Local AppData"
+    programs = tmp_path / "Program Files"
+    monkeypatch.setenv("PROGRAMFILES", str(programs))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    chrome = local / "Google/Chrome/Application/chrome.exe"
+    edge = programs / "Microsoft/Edge/Application/msedge.exe"
+    for exe in (chrome, edge):
+        exe.parent.mkdir(parents=True)
+        exe.touch(mode=0o755)
+    assert server.find_chrome() == str(chrome)
+    chrome.unlink()
+    assert server.find_chrome() == str(edge)
+
+
 def test_windows_cmdline_ownership_and_quotes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
 
