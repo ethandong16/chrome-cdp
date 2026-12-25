@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -341,7 +341,7 @@ def test_merge_storage_restores_through_temporary_page(monkeypatch: pytest.Monke
 
 
 def test_cookie_identity_includes_partition_key() -> None:
-    plain = cast(dict[str, Any], {**_SESSION_COOKIE})
+    plain: dict[str, Any] = _SESSION_COOKIE.copy()
     partitioned = {**plain, "partitionKey": {"topLevelSite": "https://top.example"}}
     assert profile_auth.cookie_identity(plain) != profile_auth.cookie_identity(partitioned)
     assert profile_auth.summarize_cookies([plain]).domains == ("sso.example.com",)
