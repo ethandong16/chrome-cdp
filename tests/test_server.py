@@ -398,8 +398,9 @@ def test_rotate_log_inplace_tail_lines_and_follow_rotation(tmp_path: Path) -> No
             os.replace(log, tmp_path / "chrome.log.1")
             log.write_text("after-rename\n", encoding="utf-8")
             wait_for("after-rename")
-        os.truncate(log, 0)
-        log.write_text("after-trunc\n", encoding="utf-8")
+        with log.open("a", encoding="utf-8") as writer:
+            assert server.rotate_log_inplace(log, max_bytes=1)
+            writer.write("after-trunc\n")
         wait_for("after-trunc")
     finally:
         stop_ev.set()

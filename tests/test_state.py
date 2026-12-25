@@ -328,3 +328,32 @@ def test_windows_state_dir_and_lock_polling(
     # write_private_text works under win32 without calling os.fchmod.
     state.write_private_text(directory / "sample.txt", "ok\n")
     assert (directory / "sample.txt").read_text(encoding="utf-8") == "ok\n"
+
+
+@pytest.mark.parametrize("failures", [1, 5])
+def test_windows_atomic_replace_retries_and_cleans_temporary_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    path = tmp_path / "state.json"
+    path.write_text("old", encoding="utf-8")
+    replace = os.replace
+    attempts = 0
+
+    def locked_file(source: str, target: Path) -> None:
+        nonlocal attempts
+        attempts += 1
+        assert target.read_text(encoding="utf-8") == "old"
+        if attempts <= failures:
+            raise PermissionError("file is open")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", locked_file)
+    if failures == 5:
+        with pytest.raises(PermissionError, match="file is open"):
+            state.write_private_text(path, "new")
+        assert attempts == 5 and path.read_text(encoding="utf-8") == "old"
+    else:
+        state.write_private_text(path, "new")
+        assert attempts == 2 and path.read_text(encoding="utf-8") == "new"
+    assert list(tmp_path.iterdir()) == [path]
