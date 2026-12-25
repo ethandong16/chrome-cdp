@@ -914,8 +914,6 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 def _win_file_version(chrome_path: str) -> str | None:
     """Read the browser's name and version without launching a Windows GUI process."""
-    env = os.environ.copy()
-    env["CHROME_CDP_PROBE_BIN"] = chrome_path
     script = (
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
         "$v = (Get-Item -LiteralPath $env:CHROME_CDP_PROBE_BIN).VersionInfo; "
@@ -925,7 +923,7 @@ def _win_file_version(chrome_path: str) -> str | None:
     try:
         result = subprocess.run(
             [server._win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
-            env=env,
+            env=server._win_powershell_env(CHROME_CDP_PROBE_BIN=chrome_path),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -980,13 +978,12 @@ def _windows_acl_checks(directory: Path, names: list[str]) -> dict[str, bool]:
         [Console]::WriteLine([int]$private)
     }
     """
-    env = dict(
-        os.environ, CHROME_CDP_ACL_DIR=str(directory), CHROME_CDP_ACL_NAMES=json.dumps(names)
-    )
     try:
         result = subprocess.run(
             [server._win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
-            env=env,
+            env=server._win_powershell_env(
+                CHROME_CDP_ACL_DIR=str(directory), CHROME_CDP_ACL_NAMES=json.dumps(names)
+            ),
             capture_output=True,
             encoding="ascii",
             errors="replace",

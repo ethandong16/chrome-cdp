@@ -24,7 +24,9 @@ By default, `chrome-cdp` limits exposure in the following ways:
 
 Keep `CHROME_CDP_HOME` in a private NTFS folder. Run `chrome-cdp doctor` after starting an instance, especially if you move its state outside your user profile. Use `--name NAME` to check a named instance. The command uses PowerShell to inspect explicit and inherited access control entries on the instance directory, its state files, logs, and cache directory. It warns about grants to other accounts or groups, including Everyone, Users, and Authenticated Users. It also exits with status 1 if it can’t read the permissions.
 
-If you see a warning, open the folder’s **Properties**, select **Security**, and review **Advanced** permissions, including inherited grants. Restrict access to your account, SYSTEM, and Administrators. Check the reported files individually and run `doctor` again. The command doesn’t change permissions or calculate effective access after deny rules. It doesn’t inspect every file inside `cache` or `chrome-profile`, custom browser profiles, or exported files.
+If `doctor` can’t read the permissions, check that PowerShell can load `Get-Acl` from its default module search path. The check leaves your shell’s `PSModulePath` unchanged.
+
+If other accounts have access, open the folder’s **Properties**, select **Security**, and review **Advanced** permissions, including inherited grants. Restrict access to your account, SYSTEM, and Administrators. Check the reported files individually and run `doctor` again. The command doesn’t change permissions or calculate effective access after deny rules. It doesn’t inspect every file inside `cache` or `chrome-profile`, custom browser profiles, or exported files.
 
 ### Sensitive data on disk
 

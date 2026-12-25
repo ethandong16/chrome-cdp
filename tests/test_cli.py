@@ -1442,14 +1442,18 @@ def test_doctor_windows_acls_and_version_metadata(
     monkeypatch.setattr(server, "find_chrome", lambda _c=None: r"C:\Chrome\chrome.exe")
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
 
     acl_output = "1\r\n1\r\n"
 
     def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         assert "--version" not in argv
+        assert all(key.upper() != "PSMODULEPATH" for key in kw["env"])
         if "Get-Acl" in argv[-1]:
+            assert kw["env"]["CHROME_CDP_ACL_DIR"] == str(home)
             assert json.loads(kw["env"]["CHROME_CDP_ACL_NAMES"]) == [".", "state.json"]
             return subprocess.CompletedProcess(args=argv, returncode=0, stdout=acl_output)
+        assert kw["env"]["CHROME_CDP_PROBE_BIN"] == r"C:\Chrome\chrome.exe"
         assert "-LiteralPath" in argv[-1]
         return subprocess.CompletedProcess(
             args=argv, returncode=0, stdout="Google Chrome 131.0.6778.86", stderr=""

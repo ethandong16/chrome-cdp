@@ -11,6 +11,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 - Updated the development tools to mypy 2.5.0 and Ruff 0.17.8 and the GitHub release action to 3.0.6.
 
 ### Fixed
+- When you run `chrome-cdp` from PowerShell 7, Windows PowerShell can load its own modules for `doctor` and fallback process queries.
 - `stop` now cancels a foreground supervisor’s pending restart. Detached supervisors preserve extra browser flags without duplicating `CHROME_CDP_ARGS`.
 - If the CLI can’t save `state.json` during startup, it stops the browser it launched and reports the file error.
 - The live viewer returns HTTP 403 reliably on Windows when it rejects a POST request with an invalid origin or token.

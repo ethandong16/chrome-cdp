@@ -912,6 +912,8 @@ def test_taskkill_ignores_localized_output() -> None:
 def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(server, "_win32", None)
+    modules = r"C:\Program Files\PowerShell\7\Modules"
+    monkeypatch.setenv("PSMODULEPATH", modules)
 
     with mock.patch.object(
         subprocess,
@@ -921,8 +923,9 @@ def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch
             returncode=0,
             stdout='chrome.exe "--user-data-dir=C:\\tmp\\prof"\n',
         ),
-    ):
+    ) as run:
         assert server._process_cmdline(42) == 'chrome.exe "--user-data-dir=C:\\tmp\\prof"'
+        assert "PSMODULEPATH" not in run.call_args.kwargs["env"]
 
     # Process tree: root 100 -> children 101, 102 -> grandchild 103; unrelated 200.
     tree_stdout = (
@@ -937,8 +940,10 @@ def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch
         return_value=subprocess.CompletedProcess(
             args=["powershell.exe"], returncode=0, stdout=tree_stdout
         ),
-    ):
+    ) as run:
         assert server.process_group_rss_kb(100) == 4096
+        assert "PSMODULEPATH" not in run.call_args.kwargs["env"]
+    assert os.environ["PSMODULEPATH"] == modules
 
 
 def test_windows_stop_taskkill_and_launch_creationflags(

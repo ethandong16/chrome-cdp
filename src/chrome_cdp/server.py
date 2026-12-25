@@ -509,6 +509,13 @@ def _win_powershell() -> str:
     return _which("powershell.exe") or _which("powershell") or _which("pwsh") or "powershell.exe"
 
 
+def _win_powershell_env(**overrides: str) -> dict[str, str]:
+    # Python can inherit PowerShell 7 modules that Windows PowerShell 5.1 can't load.
+    # Let the child shell construct its own module search path.
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    return env | overrides
+
+
 def launch(
     flags: list[str],
     log_path: Path,
@@ -753,6 +760,7 @@ def _win_process_cmdline(process_id: int) -> str | None:
     try:
         result = subprocess.run(
             [_win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=_win_powershell_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -813,6 +821,7 @@ def _win_process_tree_rss_kb(root_pid: int) -> int | None:
     try:
         result = subprocess.run(
             [_win_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=_win_powershell_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
