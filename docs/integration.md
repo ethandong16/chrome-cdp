@@ -325,6 +325,58 @@ Use `chrome-cdp start --console` so the service manager supervises the process i
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrome-cdp.server.plist
    ```
 
+### Windows
+
+Use Task Scheduler to start a headless instance when you sign in. The task runs as your Windows account while you’re signed in. A console window can appear. Use an installed copy of `chrome-cdp.exe` that your account can run without elevation.
+
+1. Open Windows PowerShell. Choose an unused instance name and task name. Run the steps in the same window so PowerShell retains the variables.
+
+   ```powershell
+   $instance = 'worker'
+   $task = "chrome-cdp-$instance"
+   $cli = (Get-Command chrome-cdp.exe -ErrorAction Stop).Source
+   $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+   ```
+
+   Task Scheduler uses the full executable path. If you set `CHROME_CDP_HOME`, make sure the task and your shell use the same directory. A variable set only in this window won’t reach the scheduled task.
+
+2. Register the task. `--port 0` lets Chrome choose a free port. The supervisor reuses that port after a crash. These settings let the task run on battery power and remove the time limit.
+
+   ```powershell
+   $action = New-ScheduledTaskAction -Execute $cli -Argument "start $instance --console --auto-restart --port 0"
+   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+   Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+   ```
+
+3. Start the task now. Wait a few seconds, then check the task, the browser endpoint, and the last 10 lines of the browser log.
+
+   ```powershell
+   Start-ScheduledTask -TaskName $task
+   (Get-ScheduledTask -TaskName $task).State
+   & $cli status $instance
+   & $cli logs $instance -n 10
+   ```
+
+   The task should show `Running`. If it returns to `Ready` before Chrome starts, check the last result. Code `2147942405` means access denied. Check that the signed-in account can run the executable and access its parent directories.
+
+   ```powershell
+   (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+   ```
+
+4. To stop the browser and supervisor, use `stop`. Ending the task directly can interrupt cleanup. After a clean shutdown, the task returns to `Ready` with a last result of `0`.
+
+   ```powershell
+   & $cli stop $instance
+   ```
+
+5. To prevent startup at the next sign-in, remove the stopped task. This keeps the browser profile.
+
+   ```powershell
+   Unregister-ScheduledTask -TaskName $task -Confirm:$false
+   ```
+
 ## Troubleshooting
 
 | Symptom | What to do |
