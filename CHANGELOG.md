@@ -4,6 +4,20 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+- Windows is now a supported platform. The [integration guide](docs/integration.md#windows) explains how to run a supervised browser at sign-in with Task Scheduler.
+- Windows process queries use native APIs for command lines, process trees, and memory. PowerShell CIM remains a fallback for command-line and memory queries.
+- On Windows, `doctor` reads browser version metadata without starting the browser. It warns about broad NTFS permissions or unreadable access control lists and exits with status 1.
+- Updated the development tools to mypy 2.5.0 and Ruff 0.17.8 and the GitHub release action to 3.0.6.
+
+### Fixed
+- `stop` now cancels a foreground supervisor’s pending restart. Detached supervisors preserve extra browser flags without duplicating `CHROME_CDP_ARGS`.
+- If the CLI can’t save `state.json` during startup, it stops the browser it launched and reports the file error.
+- The live viewer returns HTTP 403 reliably on Windows when it rejects a POST request with an invalid origin or token.
+- Windows shutdown waits for browser descendants, handles localized `taskkill` output, and checks quoted profile paths and instance names before signaling a process. `rm --force` handles unresponsive browsers, transient file locks, and profile files with paths longer than 260 characters.
+- Browser discovery checks per-user Chrome installations before system-wide Edge installations on Windows.
+- MCP configuration detects temporary `uvx` executables when you set `UV_CACHE_DIR`.
+
 ## [0.10.1] - 2026-12-19
 
 ### Changed

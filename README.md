@@ -13,7 +13,7 @@ The command-line interface (CLI) and both built-in Model Context Protocol (MCP) 
 
 ## Quick start
 
-You need Python 3.10 or later and an installed copy of Google Chrome, Chromium, Brave, or Microsoft Edge. You can use Linux or macOS. Windows support is experimental.
+You need Python 3.10 or later on Linux, macOS, or Windows and an installed copy of Google Chrome, Chromium, Brave, or Microsoft Edge.
 
 1. Install `chrome-cdp` with [uv](https://docs.astral.sh/uv/).
 
@@ -46,6 +46,8 @@ You need Python 3.10 or later and an installed copy of Google Chrome, Chromium, 
    ```
 
 To try a single command without installing the CLI permanently, run `uvx chrome-cdp open https://example.com --snap`. You can also [install from source or verify a release](#install-or-update-chrome-cdp).
+
+On Windows, run `chrome-cdp doctor` to check the browser version and [state folder permissions](https://github.com/ethandong16/chrome-cdp/blob/master/SECURITY.md#check-windows-permissions). The CLI searches `PATH` first, then checks system and per-user installations in browser preference order. To select a specific browser, pass its full path to `start --chrome`. Put paths that contain spaces in double quotes. To start Chrome at sign-in, [set up Task Scheduler](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#windows).
 
 ## Connect an AI agent
 

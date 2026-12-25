@@ -1,6 +1,6 @@
 # Contributing
 
-`chrome-cdp` uses only the Python 3.10 or later standard library at runtime. It targets Linux and macOS, with experimental Windows support.
+`chrome-cdp` supports Linux, macOS, and Windows. It uses only the Python 3.10 or later standard library at runtime.
 
 ## Development setup
 
@@ -40,6 +40,16 @@ To run the live headless Chrome end-to-end suite (requires a local Chrome or Chr
 ```bash
 CHROME_CDP_E2E=1 uv run pytest tests/test_e2e.py -v
 ```
+
+In a new Windows PowerShell window, use the following commands.
+
+```powershell
+$env:CHROME_CDP_E2E = '1'
+uv run pytest tests/test_e2e.py -v
+Remove-Item Env:CHROME_CDP_E2E
+```
+
+For Windows changes, include the Windows, shell, Python, and browser versions in your pull request. Run both mypy checks and the live suite on Windows. For changes to `login`, `view --open`, or `handoff --open`, also test in a signed-in desktop session with a separate test profile. Remove personal paths and tokens from any diagnostic output you share.
 
 ### Regenerate the demo
 
@@ -116,7 +126,7 @@ sha=$(gh api "repos/$repo/commits/$ref" --jq .sha)
 ## Guidelines
 
 - Keep `dependencies = []` in `pyproject.toml`. Use only the Python standard library at runtime, with no Node.js, Playwright, or Pillow runtime requirements.
-- Keep changes working on both Linux and macOS, providing a macOS fallback whenever you read `/proc`.
+- Keep changes working on Linux, macOS, and Windows. Provide a fallback for other platforms whenever you read `/proc` or use a platform-specific API.
 - Add regression unit tests for bug fixes and new CLI options or MCP parameters.
 - Update `README.md`, `docs/integration.md`, `SECURITY.md`, and the `[Unreleased]` section of `CHANGELOG.md` whenever user-facing behavior or security surfaces change.
 - Keep commits small and focused.

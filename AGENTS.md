@@ -20,11 +20,11 @@ Repository instructions for AI coding agents working on `chrome-cdp`.
 ## Security and platform invariants
 
 - Keep the default bind address on loopback (`127.0.0.1`) and keep Chrome’s sandbox enabled (never pass `--no-sandbox` by default).
-- Enforce mode `0700` on state directories and mode `0600` on state, log, lock, and cache files (`state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `cache/*.json`).
+- On Linux and macOS, enforce mode `0700` on state directories and mode `0600` on state, log, lock, and cache files (`state.json`, `lock`, `chrome.log`, `supervisor.log`, `active_target`, `cache/*.json`). On Windows, preserve inherited NTFS permissions and report unsafe grants in `doctor`.
 - Bypass `HTTP_PROXY` and `ALL_PROXY` for local Chrome DevTools Protocol (CDP) HTTP probes.
 - Verify exact `--user-data-dir=` (and supervisor `--name`) argument boundaries before signaling a process ID (PID). Never signal an unverified or reused PID.
 - Never commit secrets, cookies, `chrome-profile/`, or tokens, and never point tests or benchmarks at a user’s personal browser profile.
-- Support both **Linux and macOS** on Python 3.10 through 3.13. Provide a macOS fallback (or document the limitation explicitly) whenever using `/proc` or Linux-only APIs.
+- Support **Linux, macOS, and Windows** on Python 3.10 through 3.13. Provide a fallback for other platforms (or document the limitation explicitly) whenever using `/proc` or platform-specific APIs.
 
 ## Architecture and key invariants
 
@@ -32,7 +32,7 @@ Repository instructions for AI coding agents working on `chrome-cdp`.
 - Put nontrivial browser scripts in `src/chrome_cdp/js/*.js` rather than large inline Python strings.
 - Preserve snapshot and diff semantics: filtered snapshots (`snap -i`, `--selector`, `--max-depth`) update the reference map without overwriting the full diff baseline.
 - Always remove temporary DOM overlays (such as `shot --som`) inside a `finally` block.
-- Serialize state mutations with blocking `flock`, and wait for process-group exit and port release before restarting Chrome.
+- Serialize state mutations with `state.locked` (`flock` on POSIX and `msvcrt.locking` on Windows). Wait for the process group or tree to exit and the port to become available before restarting Chrome.
 
 ## Code quality and error handling
 
@@ -49,6 +49,7 @@ Run the checks that match your changes before reporting completion:
   - `uv run ruff check .`
   - `uv run ruff format --check .`
   - `uv run mypy`
+  - `uv run mypy --platform win32`
   - `uv run pytest`
 - If `src/chrome_cdp/js/*.js` or packaging changed:
   - `node --check src/chrome_cdp/js/*.js`
