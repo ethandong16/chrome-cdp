@@ -79,7 +79,7 @@ Use the exit status to decide what to do next in a script. For example, `chrome-
 | `--profile DIR` | `CHROME_CDP_PROFILE` | Set Chrome’s `--user-data-dir`. Use a dedicated profile for automation. |
 | `--chrome PATH` | `CHROME_CDP_CHROME`, then `CHROME_PATH` | Specify the browser executable. |
 | `--gpu`, `--no-gpu` | `CHROME_CDP_GPU` | Turn GPU acceleration on or off. |
-| `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Load an unpacked extension. Repeat the option or separate paths in the variable with commas. |
+| `--extension DIR` | `CHROME_CDP_EXTENSIONS` | Load an unpacked extension. Repeat the option or separate paths in the variable with commas. Some Google Chrome builds ignore `--load-extension`. If the extension doesn’t run, try Chromium or Brave. |
 | `--proxy URL` | `CHROME_CDP_PROXY` | Set a browser proxy, such as `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`. |
 | `--viewport WxH` | `CHROME_CDP_VIEWPORT` | Set the window size, such as `1280x800`. Check the page size with `chrome-cdp eval '[innerWidth, innerHeight]'`. |
 | `--user-agent UA` | `CHROME_CDP_USER_AGENT` | Override the `User-Agent` header. |

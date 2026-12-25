@@ -125,6 +125,7 @@ _EXTRAS_PAGE = """<!doctype html>
 <body>
   <main id="scope-box">
     <h1>Extras</h1>
+    <a id="download" href="data:text/plain,local-fixture" download="sample.txt">Download</a>
     <input type="file" id="hiddenFile" style="display:none" />
     <button id="uploadBtn" onclick="document.getElementById('hiddenFile').click()">
       Trigger Upload
@@ -254,14 +255,21 @@ def local_site() -> Iterator[str]:
             thread.join(timeout=2.0)
 
 
-def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
+@pytest.fixture(autouse=True)
+def isolated_browser_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Keep the selected binary, but never inherit a personal profile or launch flags.
+    for key in list(os.environ):
+        if key.startswith("CHROME_CDP_") and key not in {"CHROME_CDP_CHROME", "CHROME_CDP_E2E"}:
+            monkeypatch.delenv(key)
     try:
-        server.find_chrome()
+        server.find_chrome(os.environ.get("CHROME_CDP_CHROME"))
     except server.ServerError as exc:
         pytest.skip(str(exc))
 
+
+def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
     env = os.environ.copy()
-    env["CHROME_CDP_HOME"] = str(tmp_path / "home")
+    env["CHROME_CDP_HOME"] = str(tmp_path / "state 测试 é")
     env["PYTHONUTF8"] = "1"
     # Ensure local CDP probes bypass bogus system proxy settings.
     env["HTTP_PROXY"] = "http://127.0.0.1:1"
@@ -299,11 +307,15 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
     try:
         # 1. Start with ephemeral port 0 + viewport and verify restart preserves options.
         step("1 start/restart preserves options")
-        run_cli("start", "--port", "0", "--viewport", "1280x800")
+        profile = tmp_path / "profile 测试 é"
+        run_cli("start", "--port", "0", "--viewport", "1280x800", "--profile", str(profile))
         st = json.loads(run_cli("status", "--json").stdout)
         assert st["running"] is True and st["port"] > 0 and st["viewport"] == "1280x800"
+        assert server.owns_process(st["pid"], str(profile.resolve()))
+        assert not server.owns_process(st["pid"], str(tmp_path / "profile"))
         run_cli("restart")
         st2 = json.loads(run_cli("status", "--json").stdout)
+        assert st2["pid"] != st["pid"] and not server.alive(st["pid"])
         assert st2["port"] == st["port"] and st2["viewport"] == "1280x800"
 
         step("1b attach mode")
@@ -577,7 +589,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert "! auth-required (high)" in r_login.stdout
 
         step("10b upload, net filter, wait --network-idle, scroll --text, open --selector")
-        upload_a = tmp_path / "alpha.txt"
+        upload_a = tmp_path / "alpha 测试 é.txt"
         upload_a.write_text("alpha", encoding="utf-8")
         upload_b = tmp_path / "beta.txt"
         upload_b.write_text("beta", encoding="utf-8")
@@ -596,9 +608,9 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
 
         # Direct upload on hidden <input type="file">.
         r_up = run_cli("upload", "--selector", "#hiddenFile", str(upload_a))
-        assert "uploaded alpha.txt" in r_up.stdout
+        assert f"uploaded {upload_a.name}" in r_up.stdout
         assert (
-            "uploaded:alpha.txt"
+            f"uploaded:{upload_a.name}"
             in run_cli("eval", "document.getElementById('upload-out').textContent").stdout
         )
 
@@ -609,6 +621,22 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             "uploaded:beta.txt"
             in run_cli("eval", "document.getElementById('upload-out').textContent").stdout
         )
+
+        downloads = tmp_path / "downloads 测试 é"
+        run_cli("download", "--selector", "#download", "--out", str(downloads))
+        assert (downloads / "sample.txt").read_bytes() == b"local-fixture"
+        artifacts = tmp_path / "artifacts 测试 é"
+        failed = run_cli(
+            "run",
+            "-",
+            "--artifacts",
+            str(artifacts),
+            check=False,
+            stdin_text='[{"expect":{"text":"missing-text","timeout":0.1}}]',
+        )
+        assert failed.returncode == 1
+        assert not json.loads((artifacts / "report.json").read_text(encoding="utf-8"))["ok"]
+        assert (artifacts / "failure.png").stat().st_size > 0
 
         # Slow fetch awaited with --network-idle and filtered via net --type / --match.
         run_cli("click", "--selector", "#slowFetchBtn", "--no-diff")
@@ -964,11 +992,6 @@ def test_e2e_viewer_and_handoff(tmp_path: Path, local_site: str) -> None:
 
 
 def test_e2e_isolated_browser_contexts(local_site: str, tmp_path: Path) -> None:
-    try:
-        server.find_chrome()
-    except server.ServerError as exc:
-        pytest.skip(str(exc))
-
     env = os.environ.copy()
     env["CHROME_CDP_HOME"] = str(tmp_path / "home")
     env["PYTHONUTF8"] = "1"
