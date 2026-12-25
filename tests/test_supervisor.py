@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -73,7 +74,8 @@ def test_supervise_loop_restarts_crashes_with_backoff(
 
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", lambda _pid: False)
-    monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stops.append(pid))
+    monkeypatch.setattr(server, "wait_windows_tree", lambda pid: stops.append(pid))
 
     def fake_wait(*args: Any, **_kwargs: Any) -> bool:
         waits.append(args)
@@ -114,8 +116,9 @@ def test_supervise_loop_restarts_on_rss_watchdog(
 
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", lambda pid: pid == 2000)
+    monkeypatch.setattr(server, "owns_process", lambda pid, _profile: pid == 2000)
     monkeypatch.setattr(server, "process_group_rss_kb", lambda _pid: 4096)
-    monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stops.append(pid))
 
     def fake_wait(*args: Any, **_kwargs: Any) -> bool:
         waits.append(args)
@@ -161,8 +164,9 @@ def test_supervise_loop_restarts_when_endpoint_hangs(
 
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", lambda pid: pid == 3000)
+    monkeypatch.setattr(server, "owns_process", lambda pid, _profile: pid == 3000)
     monkeypatch.setattr(server, "endpoint_alive", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stops.append(pid))
     monkeypatch.setattr(server, "wait_port_available", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(supervisor, "_ENDPOINT_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(supervisor, "_sleep_interruptible", fake_sleep)
@@ -172,6 +176,36 @@ def test_supervise_loop_restarts_when_endpoint_hangs(
 
     assert len(launches) == 2
     assert stops[0] == launches[0].pid
+
+
+@pytest.mark.parametrize("during_backoff", [False, True])
+def test_console_stop_cancels_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_backoff: bool
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path))
+    settings = _settings(auto_restart=True)
+    _, path, log = common.state_paths(settings.name)
+    record = _record(0, log, pid=4444, port=0)
+    launches = 0
+
+    def launch(*_args: Any, **_kwargs: Any) -> tuple[state.State, dict[str, str]]:
+        nonlocal launches
+        launches += 1
+        assert launches == 1
+        record.save(path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def exited(_pid: int) -> bool:
+        if not during_backoff:
+            path.unlink(missing_ok=True)
+        return False
+
+    monkeypatch.setattr(common, "launch_and_record", launch)
+    monkeypatch.setattr(server, "alive", exited)
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: None)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", lambda *_: path.unlink())
+    assert supervisor.supervise_loop(settings) == 0
+    assert not path.exists()
 
 
 def test_supervise_loop_unlinks_matching_state_under_lock(
@@ -311,7 +345,7 @@ def test_supervise_loop_retries_launch_after_a_restart(
     monkeypatch.setattr(common, "launch_and_record", flaky_launch)
     monkeypatch.setattr(common, "is_live", lambda _state: (False, None))
     monkeypatch.setattr(server, "alive", lambda _pid: False)
-    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "stop", lambda _pid, **kw: None)
     monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
     monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_retry)
 
@@ -380,7 +414,7 @@ def test_supervise_loop_restores_cookies_after_restart(
 
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", alive)
-    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "stop", lambda _pid, **kw: None)
     monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
     monkeypatch.setattr(
         session, "capture_session_cookies", lambda *_a, **_k: [{"name": "JSESSIONID"}]
@@ -433,7 +467,7 @@ def test_supervise_loop_survives_cookie_restore_failure(
 
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", alive)
-    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "stop", lambda _pid, **kw: None)
     monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
     monkeypatch.setattr(
         session, "capture_session_cookies", lambda *_a, **_k: [{"name": "JSESSIONID"}]
@@ -551,7 +585,8 @@ def test_launch_detached_supervisor_times_out_and_cleans_up(
 
     monkeypatch.setattr(server, "launch", lambda *_a, **_k: 4444)
     monkeypatch.setattr(server, "alive", lambda _pid: True)
-    monkeypatch.setattr(server, "stop", lambda pid: stops.append(pid))
+    monkeypatch.setattr(server, "owns_supervisor_process", lambda pid, name: pid == 4444)
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stops.append(pid))
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
     clock = {"now": 0.0}
@@ -565,13 +600,15 @@ def test_launch_detached_supervisor_times_out_and_cleans_up(
     with pytest.raises(server.ServerError, match="did not become ready"):
         supervisor.launch_detached_supervisor(settings, timeout=0.2)
     assert stops == [4444]
+    monkeypatch.setattr(server, "owns_supervisor_process", lambda *_: False)
+    with pytest.raises(server.ServerError, match="did not become ready"):
+        supervisor.launch_detached_supervisor(settings, timeout=0.2)
+    assert stops == [4444]
 
 
 def test_launch_detached_supervisor_matches_windows_venv_child_pid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sys
-
     monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sys, "platform", "win32")
     settings = _settings(name="worker1")

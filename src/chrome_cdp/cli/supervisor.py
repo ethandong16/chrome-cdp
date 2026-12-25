@@ -122,8 +122,8 @@ def launch_detached_supervisor(
             f"supervised Chrome for {settings.name!r} did not become ready within {timeout:.0f}s"
         )
     except BaseException:
-        if server.alive(sup_pid):
-            server.stop(sup_pid)
+        if server.alive(sup_pid) and server.owns_supervisor_process(sup_pid, settings.name):
+            server.stop(sup_pid, supervisor_name=settings.name)
         raise
 
 
@@ -163,8 +163,12 @@ def supervise_loop(
                 with state.locked(directory) as acquired:
                     if not acquired:
                         raise server.ServerError("timed out waiting for chrome-cdp lock")
-                    if restart_count == 0:
-                        existing = state.State.load(state_path)
+                    existing = state.State.load(state_path)
+                    if restart_count:
+                        # A stop or a replacement during backoff cancels this restart.
+                        if existing != record:
+                            return 0
+                    else:
                         live, info = common.is_live(existing)
                         if live and existing is not None and info is not None:
                             common.warn_if_mismatched(existing, active_settings)
@@ -286,11 +290,23 @@ def supervise_loop(
             if restart_reason and (
                 active_settings.auto_restart or restart_reason.startswith("RSS ")
             ):
-                # Reap the old process group and wait for the port to be free so
-                # helper processes cannot survive into the next launch.
-                server.stop(record.pid)
-                if record.port > 0:
-                    server.wait_port_available(record.port, record.bind, timeout=5.0)
+                # A console supervisor has no detached PID. `stop` removes its
+                # record under this lock, which distinguishes a stop from a crash.
+                with state.locked(directory) as acquired:
+                    if not acquired:
+                        _log("[supervisor] timed out waiting for the instance lock")
+                        return 1
+                    if state.State.load(state_path) != record:
+                        return 0
+                    running = server.alive(record.pid)
+                    if running and not server.owns_process(record.pid, record.user_data_dir):
+                        _log(f"[supervisor] cannot verify Chrome PID {record.pid}, stopping")
+                        return 1
+                    if sys.platform == "win32" and not running:
+                        server.wait_windows_tree(record.pid)
+                    else:
+                        server.stop(record.pid, profile=record.user_data_dir)
+                    common.wait_for_port_release(record)
                 restart_count += 1
                 _log(
                     f"[supervisor] Chrome (pid {record.pid}) {restart_reason}; "
@@ -305,20 +321,14 @@ def supervise_loop(
     finally:
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
-        if record is not None:
+        if record is not None and state_path.exists():
             with state.locked(directory) as acquired:
-                if acquired:
+                if acquired and state.State.load(state_path) == record:
                     if server.alive(record.pid) and server.owns_process(
                         record.pid, record.user_data_dir
                     ):
-                        server.stop(record.pid)
-                    current = state.State.load(state_path)
-                    if (
-                        current is not None
-                        and current.pid == record.pid
-                        and current.supervisor_pid == record.supervisor_pid
-                    ):
-                        state_path.unlink(missing_ok=True)
+                        server.stop(record.pid, profile=record.user_data_dir)
+                    state_path.unlink(missing_ok=True)
 
 
 def _sleep_interruptible(seconds: float, should_stop: Any) -> None:
