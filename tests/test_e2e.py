@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, Queue
 
@@ -220,6 +221,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         pages = {
+            "/unicode": "<h1>Résumé 测试</h1>",
             "/page2": _PAGE2,
             "/login": _LOGIN_PAGE,
             "/mock-page": _MOCK_PAGE,
@@ -780,10 +782,11 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
 
         step("12 supervisor restart")
         # 12. Multi-instance supervisor crash recovery.
-        run_cli("start", "worker1", "--port", "0", "--auto-restart")
+        run_cli("start", "worker1", "--port", "0", "--auto-restart", "--extra-arg=--disable-sync")
         w_st = json.loads(run_cli("status", "worker1", "--json").stdout)
         old_pid = w_st["pid"]
         assert w_st["supervisor_pid"] is not None
+        assert server.owns_process(old_pid, w_st["user_data_dir"])
         if sys.platform == "win32":
             server._win_taskkill(old_pid, force=True)
         else:
@@ -804,18 +807,128 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
                 break
         assert restarted, "supervisor did not restart killed Chrome"
 
+        assert cur["port"] == w_st["port"]
+        run_cli("rm", "worker1", "--force")
+        assert not server.alive(cur["pid"]) and not server.alive(cur["supervisor_pid"])
         run_cli("stop", "--all")
-        run_cli("rm", "worker1")
     finally:
         run_cli("stop", "--all", check=False)
 
 
-def test_e2e_viewer_and_handoff(tmp_path: Path, local_site: str) -> None:
-    try:
-        server.find_chrome()
-    except server.ServerError as exc:
-        pytest.skip(str(exc))
+def test_e2e_console_memory_restart_and_stop(tmp_path: Path) -> None:
+    env = dict(os.environ, CHROME_CDP_HOME=str(tmp_path))
+    cli = [sys.executable, "-m", "chrome_cdp.cli"]
+    path = tmp_path / "state.json"
+    proc = subprocess.Popen(
+        [*cli, "start", "--console", "--auto-restart", "--max-memory", "1", "--port", "0"],
+        env=env,
+    )
 
+    def wait_for_launch(count: int) -> state.State:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and proc.poll() is None:
+            current = state.State.load(path)
+            if current is not None and current.restart_count >= count:
+                assert server.owns_process(current.pid, current.user_data_dir)
+                return current
+            time.sleep(0.1)
+        pytest.fail(f"console supervisor did not reach restart count {count}")
+
+    try:
+        first = wait_for_launch(0)
+        assert (server.process_group_rss_kb(first.pid) or 0) > 1024
+        second = wait_for_launch(1)
+        assert second.port == first.port and not server.alive(first.pid)
+        subprocess.run([*cli, "stop"], env=env, timeout=35, check=True)
+        assert proc.wait(timeout=10) == 0
+        assert not path.exists() and not server.alive(second.pid)
+        assert server.port_available(second.port, second.bind)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=25)
+        if path.exists():
+            subprocess.run([*cli, "stop"], env=env, timeout=35, check=True)
+
+
+def test_e2e_concurrent_commands_share_one_browser(tmp_path: Path) -> None:
+    env = dict(os.environ, CHROME_CDP_HOME=str(tmp_path), CHROME_CDP_PORT="0")
+    request = b""
+
+    def invoke(args: tuple[str, ...]) -> bytes:
+        result = subprocess.run(
+            [sys.executable, "-m", "chrome_cdp.cli", *args],
+            env=env,
+            input=request,
+            capture_output=True,
+            timeout=35,
+        )
+        assert result.returncode == 0, result.stderr
+        if args[0] == "mcp":
+            assert not json.loads(result.stdout)["result"].get("isError")
+        return result.stdout
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            starts = list(pool.map(invoke, [("start",)] * 4))
+            record = state.State.load(tmp_path / "state.json")
+            assert record and all(record.endpoint_url.encode() in output for output in starts)
+            # Keep the snapshot on the original tab. Navigation replaces a tab's JS context.
+            target = json.loads(invoke(("tabs", "ls", "--json")))[0]["id"]
+            params = {"name": "browser_snap", "arguments": {"target": target}}
+            rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+            request = json.dumps(rpc).encode() + b"\n"
+            commands = [
+                ("tabs",),
+                ("open", "about:blank", "--new-tab"),
+                ("mcp", "--native"),
+                ("start",),
+            ]
+            list(pool.map(invoke, commands))
+            assert state.State.load(tmp_path / "state.json") == record
+            assert len(json.loads(invoke(("tabs", "ls", "--json")))) == 2
+    finally:
+        invoke(("stop",))
+
+
+@pytest.mark.parametrize("mode", ["--native", "--slim"])
+def test_e2e_mcp_stdio(tmp_path: Path, local_site: str, mode: str) -> None:
+    env = dict(os.environ, CHROME_CDP_HOME=str(tmp_path / "MCP 测试 é"), CHROME_CDP_PORT="0")
+    cli = [sys.executable, "-m", "chrome_cdp.cli"]
+    large_id = "测试" * 32768
+    calls: list[dict[str, object]] = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list"},
+        {
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "browser_open", "arguments": {"url": f"{local_site}/unicode"}},
+        },
+        {
+            "id": large_id,
+            "method": "tools/call",
+            "params": {"name": "browser_snap", "arguments": {}},
+        },
+    ]
+    data = "".join(
+        json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False) + "\r\n" for msg in calls
+    )
+    try:
+        proc = subprocess.run(
+            [*cli, "mcp", mode], input=data.encode(), env=env, capture_output=True, timeout=40
+        )
+        assert proc.returncode == 0, proc.stderr
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        assert [reply["id"] for reply in replies] == [1, 2, 3, large_id]
+        assert len(replies[1]["result"]["tools"]) == (4 if mode == "--slim" else 12)
+        for reply in replies[2:]:
+            assert "Résumé 测试" in reply["result"]["content"][0]["text"]
+    finally:
+        subprocess.run([*cli, "stop"], env=env, timeout=30, check=True)
+
+
+def test_e2e_viewer_and_handoff(tmp_path: Path, local_site: str) -> None:
     env = os.environ.copy()
     env["CHROME_CDP_HOME"] = str(tmp_path / "home")
     env["PYTHONUTF8"] = "1"
