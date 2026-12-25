@@ -143,7 +143,7 @@ After the person clicks Done, check the snapshot to confirm that the site accept
 
 ## Install or update chrome-cdp
 
-If you installed the CLI with uv, run `uv tool upgrade chrome-cdp` to update it. Version 0.10.0 adds `view`, `handoff`, `guide`, and `browser_handoff`. If you use pipx, install the CLI with `pipx install chrome-cdp`.
+If you installed the CLI with uv, run `uv tool upgrade chrome-cdp` to update it. Version 0.11.0 supports Windows, with Task Scheduler guidance and native process management. If you use pipx, install the CLI with `pipx install chrome-cdp`.
 
 To run the CLI from a local copy of the source code, install it in editable mode.
 

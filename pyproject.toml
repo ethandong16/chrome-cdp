@@ -1,6 +1,6 @@
 [project]
 name = "chrome-cdp"
-version = "0.10.1"
+version = "0.11.0"
 description = "Control a local Chrome browser from the command line or an AI agent with accessibility snapshots and diffs. The CLI and MCP server use only the Python standard library."
 readme = "README.md"
 license = "MIT"

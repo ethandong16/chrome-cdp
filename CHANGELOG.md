@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Changed
 - Windows is now a supported platform. The [integration guide](docs/integration.md#windows) explains how to run a supervised browser at sign-in with Task Scheduler.
 - Windows process queries use native APIs for command lines, process trees, and memory. PowerShell CIM remains a fallback for command-line and memory queries.
