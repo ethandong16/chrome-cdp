@@ -267,6 +267,8 @@ def test_stop_escalates_to_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_owns_process_boundary_and_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Linux Chrome rewrites argv as a space-joined string without quoting paths.
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         server,
         "_process_cmdline",
@@ -634,8 +636,16 @@ def _force_no_proc(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "is_dir", fake_is_dir)
 
 
-def test_process_group_rss_kb_linux_current_group() -> None:
-    if sys.platform == "win32" or not Path("/proc").is_dir():
+def test_process_group_rss_kb_current_process() -> None:
+    if sys.platform == "win32":
+        from chrome_cdp import _win32
+
+        pid = os.getpid()
+        assert _win32.alive(pid) and _win32.command_line(pid)
+        assert _win32.descendants(pid) is not None
+        assert (_win32.tree_rss_kb(pid) or 0) > 0
+        return
+    if not Path("/proc").is_dir():
         pytest.skip("requires /proc")
     assert (server.process_group_rss_kb(os.getpgrp()) or 0) > 0
 
@@ -813,8 +823,94 @@ def test_windows_cmdline_ownership_and_quotes(monkeypatch: pytest.MonkeyPatch) -
     assert not server.owns_supervisor_process(99, "work2")
 
 
+def test_windows_process_ownership_requires_distinct_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    api = mock.Mock()
+    monkeypatch.setattr(server, "_win32", api)
+    monkeypatch.setattr(server, "_process_cmdline", lambda pid: "command")
+    profile = r"C:\Users\测试 é\example"
+    flag = f"--user-data-dir={profile}"
+    for args in [[f"--note=text {flag}"], [flag, flag + "2"], [flag + " --headless=new"]]:
+        api.argv.return_value = ["chrome.exe", *args]
+        assert not server.owns_process(42, profile)
+    api.argv.return_value = ["chrome.exe", flag]
+    assert server.owns_process(42, profile)
+    api.argv.return_value = ["python.exe", "-c", "chrome_cdp.cli _supervise --name test"]
+    assert not server.owns_supervisor_process(42, "test")
+    api.argv.return_value = [
+        "python.exe",
+        "-m",
+        "chrome_cdp.cli",
+        "_supervise",
+        "--name",
+        "test",
+        "--name=other",
+    ]
+    assert not server.owns_supervisor_process(42, "test")
+
+
+def test_windows_stop_never_signals_a_reused_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(server, "_win32", None)
+    checks = iter([False, True, False])
+    monkeypatch.setattr(server, "alive", lambda _pid: next(checks))
+    kill = mock.Mock()
+    monkeypatch.setattr(server, "_win_taskkill", kill)
+    server.stop(44, timeout=1)
+    kill.assert_not_called()
+
+
+def test_windows_stop_rechecks_ownership_while_holding_process_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    api = mock.MagicMock()
+    api.descendants.return_value = set()
+    monkeypatch.setattr(server, "_win32", api)
+    monkeypatch.setattr(server, "alive", lambda pid: True)
+    monkeypatch.setattr(server, "_process_cmdline", lambda pid: "unrelated")
+    api.argv.return_value = ["other.exe"]
+    kill = mock.Mock()
+    monkeypatch.setattr(server, "_win_taskkill", kill)
+    with pytest.raises(server.ServerError, match="cannot verify PID 44"):
+        server.stop(44, profile=r"C:\profile")
+    with pytest.raises(server.ServerError, match="cannot verify PID 45"):
+        server.stop(45, supervisor_name="worker")
+    assert api.process_handle.return_value.__exit__.call_count == 2
+    kill.assert_not_called()
+
+
+def test_windows_waits_for_descendants_without_signaling_child_pids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    api = mock.MagicMock()
+    api.descendants.side_effect = [{45, 46}, set(), set(), set()]
+    monkeypatch.setattr(server, "_win32", api)
+    monkeypatch.setattr(server, "alive", lambda pid: pid == 46 and api.descendants.call_count < 3)
+    kill = mock.Mock()
+    monkeypatch.setattr(server, "_win_taskkill", kill)
+    server.stop(44, timeout=1)
+    assert api.descendants.call_count == 3
+    kill.assert_not_called()
+    monkeypatch.setattr(server, "alive", lambda pid: True)
+    with pytest.raises(server.ServerError, match="still running"):
+        server.stop(44, timeout=0.01)
+
+
+def test_taskkill_ignores_localized_output() -> None:
+    with mock.patch.object(subprocess, "run") as run:
+        run.return_value.returncode = 0
+        assert server._win_taskkill(123, force=True)
+        assert run.call_args.kwargs["stdout"] == subprocess.DEVNULL
+        assert run.call_args.kwargs["stderr"] == subprocess.DEVNULL
+
+
 def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(server, "_win32", None)
 
     with mock.patch.object(
         subprocess,
@@ -849,6 +945,7 @@ def test_windows_stop_taskkill_and_launch_creationflags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(server, "_win32", None)
 
     # Graceful taskkill succeeds and process exits -> no forced kill.
     calls: list[bool] = []
@@ -873,7 +970,7 @@ def test_windows_stop_taskkill_and_launch_creationflags(
 
     # Graceful taskkill rejected (e.g. headless process without window) -> immediate force kill.
     calls.clear()
-    monkeypatch.setattr(server, "alive", lambda _pid: True)
+    monkeypatch.setattr(server, "alive", lambda _pid: True not in calls)
     monkeypatch.setattr(server, "_win_taskkill", fake_taskkill_force_only)
     server.stop(400, timeout=0.05)
     assert calls == [False, True]

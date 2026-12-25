@@ -21,6 +21,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, TextIO
 
+if sys.platform == "win32":
+    from . import _win32
+else:
+    _win32 = None
+
 MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 LINUX_CANDIDATES = (
@@ -731,29 +736,15 @@ def wait_ready(
 
 
 def _win_alive(process_id: int) -> bool:
-    """Return whether ``process_id`` is running on Windows via Win32 OpenProcess."""
-    if sys.platform != "win32":
-        return False
-    import ctypes
-
-    process_query_limited_information = 0x1000
-    error_access_denied = 5
-    still_active = 259
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.OpenProcess(process_query_limited_information, False, int(process_id))
-    if not handle:
-        return ctypes.get_last_error() == error_access_denied
-    try:
-        exit_code = ctypes.c_ulong(0)
-        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
-        return bool(ok and exit_code.value == still_active)
-    finally:
-        kernel32.CloseHandle(handle)
+    return _win32 is not None and 1 < process_id <= 0xFFFFFFFF and _win32.alive(process_id)
 
 
 def _win_process_cmdline(process_id: int) -> str | None:
-    """Return the full command line for ``process_id`` on Windows via PowerShell CIM."""
+    """Read the Unicode command line, falling back to PowerShell CIM if necessary."""
+    if _win32 is not None:
+        command = _win32.command_line(process_id)
+        if command:
+            return command
     script = (
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {int(process_id)}'; "
@@ -811,6 +802,10 @@ def _parse_win_process_tree_rss_kb(stdout: str, root_pid: int) -> int | None:
 
 def _win_process_tree_rss_kb(root_pid: int) -> int | None:
     """Return total working set (KiB) for ``root_pid`` and its Windows process tree."""
+    if _win32 is not None:
+        rss = _win32.tree_rss_kb(root_pid)
+        if rss is not None:
+            return rss
     script = (
         "Get-CimInstance Win32_Process | ForEach-Object { "
         '"$($_.ProcessId) $($_.ParentProcessId) $([int64]$_.WorkingSetSize)" }'
@@ -841,8 +836,8 @@ def _win_taskkill(process_id: int, *, force: bool = False) -> bool:
     try:
         result = subprocess.run(
             cmd,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=5.0,
             check=False,
             creationflags=_win_no_window_flags(),
@@ -936,11 +931,22 @@ def _cmdline_has_user_data_dir(cmdline: str, profile: str) -> bool:
     ``/tmp/a b --headless=new``, while still supporting profile paths containing
     spaces and quoted Windows command-line arguments.
     """
+    if not profile:
+        return False
     candidates = [profile]
     resolved = str(Path(profile).expanduser().resolve(strict=False))
     if resolved not in candidates:
         candidates.append(resolved)
     if sys.platform == "win32":
+        if _win32 is not None:
+            paths = [
+                arg.partition("=")[2]
+                for arg in _win32.argv(cmdline)[1:]
+                if arg.startswith("--user-data-dir=")
+            ]
+            return len(paths) == 1 and os.path.normcase(paths[0]) in {
+                os.path.normcase(path) for path in candidates
+            }
         for raw in list(candidates):
             alt = raw.replace("/", "\\")
             if alt not in candidates:
@@ -978,6 +984,13 @@ def owns_supervisor_process(process_id: int, instance_name: str) -> bool:
     cmdline = _process_cmdline(process_id)
     if not cmdline:
         return False
+    if sys.platform == "win32" and _win32 is not None:
+        args = _win32.argv(cmdline)[1:]
+        if args[:3] != ["-m", "chrome_cdp.cli", "_supervise"]:
+            return False
+        if any(arg == "--name" or arg.startswith("--name=") for arg in args[4:]):
+            return False
+        return args[3:5] == ["--name", instance_name] or args[3:4] == [f"--name={instance_name}"]
     if "_supervise" not in cmdline or "chrome_cdp" not in cmdline:
         return False
     escaped = re.escape(instance_name)
@@ -1052,7 +1065,7 @@ def process_group_rss_kb(pgid: int) -> int | None:
 def _other_group_members_alive(pgid: int) -> bool:
     """Return whether any non-zombie process still belongs to process group ``pgid``."""
     if sys.platform == "win32":
-        return False
+        return _win32 is not None and bool(_win32.descendants(pgid))
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -1107,8 +1120,6 @@ def _other_group_members_alive(pgid: int) -> bool:
 
 def _group_alive(process_id: int) -> bool:
     """Return whether ``process_id`` or any non-zombie member of its process group is alive."""
-    if sys.platform == "win32":
-        return alive(process_id)
     return alive(process_id) or _other_group_members_alive(process_id)
 
 
@@ -1123,22 +1134,57 @@ def kill_group(process_id: int, sig: int) -> None:
         os.killpg(process_id, sig)
 
 
-def stop(process_id: int, timeout: float = 10.0) -> None:
+def wait_windows_tree(
+    process_id: int, timeout: float = 10.0, *, children: set[int] | None = None
+) -> None:
+    """Wait for the tree without signaling any PID, even if the root PID is reused."""
+    if children is None and _win32 is not None:
+        children = _win32.descendants(process_id)
+    deadline = time.monotonic() + max(0.05, timeout)
+    while _group_alive(process_id) or (children and any(alive(child) for child in children)):
+        if time.monotonic() >= deadline:
+            raise ServerError(
+                f"process tree for PID {process_id} is still running, check Task Manager "
+                "and retry `chrome-cdp stop`"
+            )
+        time.sleep(0.05)
+
+
+def stop(
+    process_id: int,
+    timeout: float = 10.0,
+    *,
+    profile: str | None = None,
+    supervisor_name: str | None = None,
+) -> None:
     """Stop a detached Chrome by pid (process group on POSIX, ``taskkill /T`` on Windows)."""
     if process_id <= 1:
         return
     if sys.platform == "win32":
-        if not alive(process_id):
-            return
-        if _win_taskkill(process_id, force=False):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline and alive(process_id):
-                time.sleep(0.1)
-        if alive(process_id):
-            _win_taskkill(process_id, force=True)
-            kill_deadline = time.monotonic() + min(2.0, max(0.05, timeout))
-            while time.monotonic() < kill_deadline and alive(process_id):
-                time.sleep(0.05)
+        # Once Chrome exits a fresh snapshot can lose the link to grandchildren.
+        # Observe their PIDs for cleanup only, never signal them individually.
+        # Keep the original process object open through escalation so its PID
+        # cannot be recycled while taskkill or the grace period is in progress.
+        ref = _win32.process_handle(process_id) if _win32 else contextlib.nullcontext(True)
+        with ref as handle:
+            children = _win32.descendants(process_id) if _win32 is not None else None
+            if handle and alive(process_id):
+                # The PID could have changed owners between the caller's check and OpenProcess.
+                if (profile is not None and not owns_process(process_id, profile)) or (
+                    supervisor_name is not None
+                    and not owns_supervisor_process(process_id, supervisor_name)
+                ):
+                    raise ServerError(
+                        f"cannot verify PID {process_id}, check `chrome-cdp status` before retrying"
+                    )
+                graceful = _win_taskkill(process_id, force=False)
+                deadline = time.monotonic() + (timeout if graceful else 0.0)
+                while alive(process_id):
+                    if time.monotonic() >= deadline:
+                        _win_taskkill(process_id, force=True)
+                        break
+                    time.sleep(0.1)
+            wait_windows_tree(process_id, timeout, children=children)
         return
 
     if not _group_alive(process_id):
