@@ -129,6 +129,8 @@ chrome-cdp mcp --native --print-config claude-desktop
 
 `--print-config` accepts `opencode`, `claude`, `codex`, `claude-desktop`, `cursor`, and `json`. `--install` accepts `opencode`, `claude`, and `codex`. To run through `uvx` without installing `chrome-cdp` permanently, set `command` to `uvx` and `args` to `["chrome-cdp", "mcp", "--native"]` in clients that configure `command` and `args` separately.
 
+On Windows, use `uv tool install chrome-cdp` for a stable path to `chrome-cdp.exe`. If `uvx` runs the CLI from a temporary cache, check the warning before you save the configuration. For Claude Desktop and Cursor, copy the JSON from `--print-config` into the client’s MCP settings. Keep the escaped backslashes in Windows paths. The built-in modes use Python directly. For `--devtools`, make sure the client can find `npx.cmd` or set `CHROME_CDP_MCP_BIN` to the full path of the server executable.
+
 ### Claude Code, Claude Desktop, and Cursor
 
 To register the server in Claude Code, run:
@@ -172,7 +174,9 @@ chrome-cdp mcp --slim --print-config opencode
 opencode mcp add --global chrome-cdp -- "$(command -v chrome-cdp)" mcp --slim
 ```
 
-Using `opencode mcp add` keeps configuration formatting intact across OpenCode versions. Substitute `--native` for `--slim` to expose all 12 tools. If you edit OpenCode’s configuration file directly, put the absolute path to `chrome-cdp` as the first element of `command` because OpenCode’s background service doesn’t inherit your shell `PATH`.
+Registration uses `opencode mcp add --global`, which requires OpenCode 2. If the command rejects `--global`, check `opencode --version`. Substitute `--native` for `--slim` to expose all 12 tools.
+
+On Windows, OpenCode 2.6.7 can show `No MCP servers configured` while the service starts. Wait a few seconds, then run `opencode mcp list` again without `--standalone`. Look for `chrome-cdp` with the status `connected`. If the list stays empty, run `opencode debug config` and check `mcp.servers.chrome-cdp`. Use the absolute path to `chrome-cdp` as the first element of `command` in [OpenCode’s configuration](https://opencode.ai/docs/mcp-servers) so the background service can find it.
 
 ### Codex
 

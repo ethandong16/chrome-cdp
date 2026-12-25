@@ -23,17 +23,17 @@ def _make_exe(path: Path) -> Path:
     return path
 
 
-def test_resolve_self_command_preserves_symlink_shim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if sys.platform == "win32":
-        pytest.skip("POSIX symlink behavior")
-    monkeypatch.setattr(sys, "platform", "linux")
-
-    target = _make_exe(tmp_path / "share" / "uv" / "tools" / "chrome-cdp" / "bin" / "chrome-cdp")
-    shim = tmp_path / ".local" / "bin" / "chrome-cdp"
+def test_resolve_self_command_preserves_symlink_shim(tmp_path: Path) -> None:
+    name = "chrome-cdp.exe" if sys.platform == "win32" else "chrome-cdp"
+    target = _make_exe(tmp_path / "share" / "uv" / "tools" / "chrome-cdp" / "bin" / name)
+    shim = tmp_path / ".local" / "bin" / name
     shim.parent.mkdir(parents=True, exist_ok=True)
-    shim.symlink_to(target)
+    try:
+        shim.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows requires the Create symbolic links privilege or Developer Mode")
+        raise
 
     inv = mcp_config.resolve_self_command(
         argv0=str(shim),
@@ -61,6 +61,18 @@ def test_is_in_service_path_linux_macos_and_windows(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
     assert mcp_config.is_in_service_path(r"C:\Windows\System32\chrome-cdp.exe") is True
     assert mcp_config.is_in_service_path(r"C:\Users\alice\.local\bin\chrome-cdp.exe") is False
+
+
+def test_custom_uv_cache_is_ephemeral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "custom cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    executable = _make_exe(cache / "archive-v0" / "example" / "Scripts" / "chrome-cdp.exe")
+    uvx = _make_exe(tmp_path / "uvx.exe")
+    monkeypatch.setattr(shutil, "which", lambda name: str(uvx) if name == "uvx" else None)
+    invocation = mcp_config.resolve_self_command(argv0=str(executable))
+    assert invocation.ephemeral and invocation.warning
+    assert invocation.argv == [str(uvx), "chrome-cdp"]
+    assert not mcp_config.is_ephemeral_path(str(tmp_path / "archive-v0" / "chrome-cdp.exe"))
 
 
 def test_resolve_self_command_ephemeral_uvx_prefers_installed_cli(

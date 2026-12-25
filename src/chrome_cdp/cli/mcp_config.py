@@ -70,8 +70,12 @@ def is_in_service_path(executable: str) -> bool:
 def is_ephemeral_path(path: str) -> bool:
     """Return True for transient uvx or pipx run cache paths that may be pruned."""
     parts = [part.lower() for part in Path(path).parts]
-    if "uv" in parts and any(part.startswith("archive-v") for part in parts):
-        return True
+    if any(part.startswith("archive-v") for part in parts):
+        cache = os.environ.get("UV_CACHE_DIR")
+        if "uv" in parts or (
+            cache and Path(path).is_relative_to(Path(cache).expanduser().absolute())
+        ):
+            return True
     return "pipx" in parts and any(part in (".cache", "cache") for part in parts)
 
 
