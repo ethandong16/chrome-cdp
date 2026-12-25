@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from chrome_cdp import server, session, state
-from chrome_cdp.cli import common, supervisor
+from chrome_cdp.cli import build_parser, common, supervisor
 
 
 class _StopLoop(Exception):
@@ -481,7 +481,9 @@ def test_cmd_supervise_internal_rejects_attach(
     assert "cannot supervise an attached browser" in capsys.readouterr().err
 
 
-def test_settings_to_supervisor_argv_round_trips_options(tmp_path: Path) -> None:
+def test_settings_to_supervisor_argv_round_trips_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = _settings(
         name="worker",
         port=9333,
@@ -501,7 +503,9 @@ def test_settings_to_supervisor_argv_round_trips_options(tmp_path: Path) -> None
     assert "_supervise" in argv and "--name" in argv and "worker" in argv
     assert "--no-gpu" in argv and "--auto-restart" in argv
     assert "--max-memory" in argv and "512" in argv
-    assert "--extra-arg" in argv and "--foo=bar" in argv
+    monkeypatch.setenv("CHROME_CDP_ARGS", "--foo=bar")
+    parsed = build_parser().parse_args(argv[3:])
+    assert common.resolve_settings(parsed).extra == ["--foo=bar"]
     assert "--viewport" in argv and "1280x800" in argv
 
 

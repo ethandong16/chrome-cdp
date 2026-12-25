@@ -208,7 +208,9 @@ def resolve_settings(args: argparse.Namespace) -> RunSettings:
     chrome = arg_chrome or env.get("CHROME_CDP_CHROME")
 
     env_extra_raw = env.get("CHROME_CDP_ARGS", "")
-    extra = shlex.split(env_extra_raw) if env_extra_raw else []
+    # The parent has already included the environment in the supervisor argv.
+    internal = getattr(args, "command", None) == "_supervise"
+    extra = shlex.split(env_extra_raw) if env_extra_raw and not internal else []
     arg_extra = list(getattr(args, "extra_arg", None) or [])
     if arg_extra:
         extra.extend(arg_extra)

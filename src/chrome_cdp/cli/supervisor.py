@@ -58,7 +58,7 @@ def settings_to_supervisor_argv(settings: common.RunSettings) -> list[str]:
     if settings.max_memory_mb is not None:
         argv += ["--max-memory", str(settings.max_memory_mb)]
     for item in settings.extra:
-        argv += ["--extra-arg", item]
+        argv.append(f"--extra-arg={item}")
     return argv
 
 
