@@ -1041,12 +1041,32 @@ class _ViewerHandler(http.server.BaseHTTPRequestHandler):
             return
         self._send_error_json(404, "not found")
 
+    def _reject_post(self, message: str) -> None:
+        self.close_connection = True
+        self._send_error_json(403, message)
+        # Closing with unread request bytes can reset the connection on Windows
+        # before the client sees the 403. Discard a bounded body without parsing it.
+        try:
+            remaining = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if not 0 < remaining <= _MAX_REQUEST_BYTES:
+            return
+        deadline = time.monotonic() + 0.25
+        with contextlib.suppress(ConnectionError, TimeoutError):
+            while remaining and (timeout := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+
     def do_POST(self) -> None:
         if not self._origin_ok():
-            self._send_error_json(403, "forbidden origin")
+            self._reject_post("forbidden origin")
             return
         if not self._authorized():
-            self._send_error_json(403, "forbidden")
+            self._reject_post("forbidden")
             return
         path = urllib.parse.urlsplit(self.path).path
         try:

@@ -343,6 +343,22 @@ def test_viewer_http_auth_routes_and_handoff_done(
     assert _FakeCDPClient.created[-1].closed is True
 
 
+def test_rejected_post_delivers_403_without_parsing_request(tmp_path: Path) -> None:
+    session = viewer.ViewerSession(9222, "127.0.0.1", instance_dir=tmp_path, target_spec="T1")
+    srv = viewer.ViewerServer(session, tmp_path, port=0, token="local-test")
+    srv.start()
+    try:
+        for path, headers, error in [
+            ("/api/input?token=local-test", {"Origin": "https://invalid.test"}, "forbidden origin"),
+            ("/api/input", {}, "forbidden"),
+        ]:
+            # A body larger than the socket buffer used to cause a reset on Windows.
+            status, _, body = _http(srv.port, "POST", path, body=b"x" * 262144, headers=headers)
+            assert status == 403 and json.loads(body) == {"ok": False, "error": error}
+    finally:
+        srv.close()
+
+
 def test_run_handoff_done_timeout_and_supersede(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
