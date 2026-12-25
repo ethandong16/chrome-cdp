@@ -519,6 +519,11 @@ def launch_and_record(
         user_agent=settings.user_agent,
         initial_url=initial_url,
     )
+    enable_gpu = (
+        any(a == "--enable-gpu" or a.startswith("--enable-gpu=") for a in settings.extra)
+        if settings.gpu is None
+        else settings.gpu
+    )
     max_log_bytes = server.max_log_bytes_from_env()
     pid = server.launch(flags, log_path, max_log_bytes=max_log_bytes)
     try:
@@ -534,38 +539,38 @@ def launch_and_record(
             raise server.ServerError(
                 f"Chrome (pid {pid}) exited after reporting CDP readiness; see {log_path}"
             )
+        record = state.State(
+            pid=pid,
+            port=actual_port,
+            bind=settings.bind,
+            endpoint=info.get("webSocketDebuggerUrl", ""),
+            user_data_dir=str(profile),
+            log_path=str(log_path),
+            chrome=chrome,
+            headless=settings.headless,
+            extra_args=list(settings.extra),
+            name=settings.name,
+            started_at=time.time(),
+            supervisor_pid=supervisor_pid,
+            restart_count=restart_count,
+            gpu=enable_gpu,
+            extensions=list(settings.extensions),
+            proxy=settings.proxy,
+            viewport=settings.viewport,
+            user_agent=settings.user_agent,
+            auto_restart=settings.auto_restart,
+            max_memory_mb=settings.max_memory_mb,
+        )
+        try:
+            record.save(state_path)
+        except OSError as exc:
+            raise server.ServerError(
+                f"cannot save {state_path}: {exc}. Close open files and check folder permissions."
+            ) from exc
     except BaseException:
-        server.stop(pid)
+        if server.alive(pid) and server.owns_process(pid, str(profile)):
+            server.stop(pid, profile=str(profile))
         raise
-
-    enable_gpu = (
-        any(a == "--enable-gpu" or a.startswith("--enable-gpu=") for a in settings.extra)
-        if settings.gpu is None
-        else settings.gpu
-    )
-    record = state.State(
-        pid=pid,
-        port=actual_port,
-        bind=settings.bind,
-        endpoint=info.get("webSocketDebuggerUrl", ""),
-        user_data_dir=str(profile),
-        log_path=str(log_path),
-        chrome=chrome,
-        headless=settings.headless,
-        extra_args=list(settings.extra),
-        name=settings.name,
-        started_at=time.time(),
-        supervisor_pid=supervisor_pid,
-        restart_count=restart_count,
-        gpu=enable_gpu,
-        extensions=list(settings.extensions),
-        proxy=settings.proxy,
-        viewport=settings.viewport,
-        user_agent=settings.user_agent,
-        auto_restart=settings.auto_restart,
-        max_memory_mb=settings.max_memory_mb,
-    )
-    record.save(state_path)
     try:
         restored = profile_auth.reinject_saved_session_cookies(
             directory,

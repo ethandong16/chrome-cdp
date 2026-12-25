@@ -1801,6 +1801,7 @@ def test_launch_and_record_ephemeral_port_and_cleanup_on_failure(
     monkeypatch.setattr(server, "clear_devtools_active_port", lambda p: cleared.append(p))
     monkeypatch.setattr(server, "launch", lambda *_a, **_k: 7171)
     monkeypatch.setattr(server, "alive", lambda pid: pid == 7171)
+    monkeypatch.setattr(server, "owns_process", lambda pid, _profile: pid == 7171)
     monkeypatch.setattr(
         server,
         "wait_ready_with_port",
@@ -1811,14 +1812,33 @@ def test_launch_and_record_ephemeral_port_and_cleanup_on_failure(
     assert cleared and rec.port == 45678 and info["Browser"] == "Chrome/131"
     assert state.State.load(state_path) is not None
 
-    # Failed readiness must stop the launched pid.
     stopped: list[int] = []
-    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+
+    def stop(pid: int, *, profile: str) -> None:
+        assert profile == rec.user_data_dir
+        stopped.append(pid)
+
+    def locked_state(_record: state.State, path: Path) -> None:
+        raise PermissionError(f"locked file {path}")
+
+    monkeypatch.setattr(server, "stop", stop)
+    monkeypatch.setattr(state.State, "save", locked_state)
+    with pytest.raises(server.ServerError, match=r"cannot save .*state\.json"):
+        common.launch_and_record(settings, directory, state_path, log_path)
+    assert stopped == [7171]
+    assert state.State.load(state_path) == rec
+    stopped.clear()
+
+    # Failed readiness must stop only a process we still own.
     monkeypatch.setattr(
         server,
         "wait_ready_with_port",
         lambda *_a, **_k: (_ for _ in ()).throw(server.ServerError("timed out")),
     )
+    with pytest.raises(server.ServerError, match="timed out"):
+        common.launch_and_record(settings, directory, state_path, log_path)
+    assert stopped == [7171]
+    monkeypatch.setattr(server, "owns_process", lambda *_: False)
     with pytest.raises(server.ServerError, match="timed out"):
         common.launch_and_record(settings, directory, state_path, log_path)
     assert stopped == [7171]
