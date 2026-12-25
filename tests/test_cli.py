@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -228,7 +229,7 @@ def test_stop_and_restart_preserves_previous_options(
     stopped_pids: list[int] = []
     monkeypatch.setattr(server, "alive", lambda pid: pid == record.pid)
     monkeypatch.setattr(server, "owns_process", lambda pid, prof: pid == record.pid)
-    monkeypatch.setattr(server, "stop", lambda pid: stopped_pids.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stopped_pids.append(pid))
 
     assert cli.main(["stop"]) == 0
     assert stopped_pids == [record.pid]
@@ -287,11 +288,39 @@ def test_stop_reports_stale_and_reused_pid_honestly(
     killed: list[int] = []
     monkeypatch.setattr(server, "alive", lambda _pid: True)
     monkeypatch.setattr(server, "owns_process", lambda _pid, _prof: False)
-    monkeypatch.setattr(server, "stop", lambda pid: killed.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: killed.append(pid))
     assert cli.main(["stop"]) == 0
     assert killed == []
     out_reused = capsys.readouterr().out.strip()
     assert "belongs to another process" in out_reused and "not killed" in out_reused
+
+
+@pytest.mark.parametrize(
+    "args", [("stop", "work"), ("start", "work"), ("restart", "work"), ("rm", "work", "--force")]
+)
+def test_windows_waits_for_children_after_browser_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: tuple[str, ...],
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path))
+    directory, path, _ = common.state_paths("work")
+    record = _make_state(directory, name="work")
+    record.save(path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(state, "locked", lambda _: contextlib.nullcontext(True))
+    monkeypatch.setattr(server, "alive", lambda _: False)
+    monkeypatch.setattr(server, "stop", lambda *_a, **_kw: pytest.fail("signaled a dead PID"))
+
+    def wait_for_children(pid: int) -> None:
+        assert pid == record.pid
+        raise server.ServerError("process tree is still running")
+
+    monkeypatch.setattr(server, "wait_windows_tree", wait_for_children)
+    assert cli.main(list(args)) == 1
+    assert "process tree is still running" in capsys.readouterr().err
+    assert state.State.load(path) == record
 
 
 def test_logs_command(
@@ -408,7 +437,7 @@ def test_multi_instance_ls_rm_and_stop_all(
     capsys.readouterr()
 
     stopped: list[int] = []
-    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stopped.append(pid))
     assert cli.main(["stop", "--all"]) == 0
     assert stopped == [88888]
     capsys.readouterr()
@@ -430,7 +459,7 @@ def test_login_headed_takeover_and_resume_headless(
     alive_set = {1001}
     monkeypatch.setattr(server, "alive", lambda pid: pid in alive_set)
     monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
-    monkeypatch.setattr(server, "stop", lambda pid: alive_set.discard(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: alive_set.discard(pid))
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.setattr(
         server,
@@ -489,7 +518,7 @@ def test_login_restores_session_only_cookies(
 
     monkeypatch.setattr(server, "alive", fake_alive)
     monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
-    monkeypatch.setattr(server, "stop", lambda pid: alive_set.discard(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: alive_set.discard(pid))
     monkeypatch.setattr(server, "port_available", lambda _p, _b="127.0.0.1": True)
     monkeypatch.setattr(
         server,
@@ -893,7 +922,7 @@ def test_attach_records_and_detaches_external_browser(
         ),
     )
     stopped: list[int] = []
-    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stopped.append(pid))
 
     assert cli.main(["start", "--attach", "http://127.0.0.1:9555"]) == 0
     record = state.State.load(home / "state.json")
@@ -1538,6 +1567,77 @@ def test_cmd_ls_dynamically_aligns_long_names_and_ipv6_endpoints(
     assert "http://[::1]:19222" in lines[1]
 
 
+def test_rm_waits_for_unresponsive_chrome_and_port_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path))
+    directory, path, _ = common.state_paths("hung")
+    record = _make_state(directory, name="hung")
+    record.save(path)
+    monkeypatch.setattr(server, "alive", lambda pid: pid == record.pid)
+    monkeypatch.setattr(
+        server, "owns_process", lambda pid, profile: profile == record.user_data_dir
+    )
+    monkeypatch.setattr(server, "endpoint_alive", lambda *_a, **_k: None)
+    stopped: list[int] = []
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stopped.append(pid))
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: False)
+    assert cli.main(["rm", "hung"]) == 1
+    assert not stopped and path.exists()
+    assert cli.main(["rm", "hung", "--force"]) == 1
+    assert stopped == [record.pid] and path.exists()
+    assert "still in use after shutdown" in capsys.readouterr().err
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    assert cli.main(["rm", "hung", "--force"]) == 0
+    assert not directory.exists()
+
+
+def test_windows_tree_path_preserves_network_and_device_paths() -> None:
+    assert lifecycle._windows_tree_path(r"C:\cdp\work") == r"\\?\C:\cdp\work"
+    assert lifecycle._windows_tree_path(r"\\host\share\work") == r"\\?\UNC\host\share\work"
+    for path in (r"\\?\C:\cdp\work", r"\\?\UNC\host\share\work", r"\\.\C:\cdp\work"):
+        assert lifecycle._windows_tree_path(path) == path
+
+
+def test_rm_removes_profile_files_beyond_windows_path_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "state 测试 é"))
+    directory = state.state_dir("deep")
+    root = Path("\\\\?\\" + str(directory)) if sys.platform == "win32" else directory
+    icons = root / "chrome-profile" / "Default" / ("a" * 120) / ("b" * 120) / "Trusted Icons"
+    icons.mkdir(parents=True)
+    (icons / "128.png").write_bytes(b"icon")
+    assert len(str(icons)) > 264
+    assert cli.main(["rm", "deep", "--force"]) == 0
+    assert not directory.exists()
+
+
+def test_windows_rm_retries_sharing_violation_and_reports_other_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    directory = state.state_dir("busy")
+    directory.mkdir(parents=True)
+    attempts: list[Path] = []
+
+    class SharingViolation(OSError):
+        winerror = 32
+
+    def remove(path: Path) -> None:
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise SharingViolation("sharing violation")
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(shutil, "rmtree", remove)
+    assert cli.main(["rm", "busy"]) == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert attempts[0].name == directory.name
+    assert "disk unavailable" in capsys.readouterr().err
+
+
 def test_cmd_rm_restart_logs_and_login_edge_cases(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1564,7 +1664,7 @@ def test_cmd_rm_restart_logs_and_login_edge_cases(
         lambda *_a, **_k: {"Browser": "Chrome/131", "webSocketDebuggerUrl": rec.endpoint},
     )
     stopped: list[int] = []
-    monkeypatch.setattr(server, "stop", lambda pid: stopped.append(pid))
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stopped.append(pid))
     monkeypatch.setattr(server, "port_available", lambda *_a, **_k: True)
 
     assert cli.main(["rm", "work"]) == 1
@@ -1660,7 +1760,7 @@ def test_verify_login_and_restart_cookie_flow(
     # restart captures and restores session-only cookies.
     monkeypatch.setattr(server, "alive", lambda pid: pid == 4444)
     monkeypatch.setattr(server, "owns_process", lambda _pid, _p: True)
-    monkeypatch.setattr(server, "stop", lambda _pid: None)
+    monkeypatch.setattr(server, "stop", lambda _pid, **kw: None)
     monkeypatch.setattr(server, "port_available", lambda *_a, **_k: True)
     monkeypatch.setattr(
         server,

@@ -8,7 +8,7 @@ import io
 import os
 import sys
 
-from .. import __version__
+from .. import __version__, server
 from . import common, guide, lifecycle, mcp_cmd, mcp_config, page, supervisor, tabs, viewer
 
 DEFAULT_PORT = common.DEFAULT_PORT
@@ -299,6 +299,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except server.ServerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except BrokenPipeError:
         with contextlib.suppress(OSError, ValueError, AttributeError):
             devnull_fd = os.open(os.devnull, os.O_WRONLY)

@@ -183,6 +183,15 @@ def cmd_ls(args: argparse.Namespace) -> int:
     return 0
 
 
+def _windows_tree_path(path: str) -> str:
+    """Allow deep Chrome profile files even when Windows limits ordinary paths."""
+    if path.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    if path.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + path[2:]
+    return "\\\\?\\" + path
+
+
 def cmd_rm(args: argparse.Namespace) -> int:
     try:
         name = state.validate_instance_name(args.instance)
@@ -201,27 +210,32 @@ def cmd_rm(args: argparse.Namespace) -> int:
         print(f"error: instance {name!r} does not exist", file=sys.stderr)
         return 1
     current = state.State.load(state_path)
-    live, _ = common.is_live(current)
-    if live:
-        if not getattr(args, "force", False):
+    if current is not None:
+        if getattr(args, "force", False):
+            common.stop_instance(name)
+        elif current.alive() or current.supervisor_alive():
             print(
                 f"error: instance {name!r} is running; stop it first or pass --force",
                 file=sys.stderr,
             )
             return 1
-        common.stop_instance(name)
-    if sys.platform == "win32":
-        # Stopped Chrome/venv-shim processes may take a short moment to release handles.
-        for attempt in range(20):
-            try:
-                shutil.rmtree(directory)
-                break
-            except PermissionError:
-                if attempt == 19:
-                    raise
-                time.sleep(0.1)
-    else:
-        shutil.rmtree(directory)
+        elif sys.platform == "win32":
+            server.wait_windows_tree(current.pid)
+    # Keep the instance itself unresolved so rmtree can reject links and junctions.
+    tree = Path(_windows_tree_path(os.path.abspath(directory))) if os.name == "nt" else directory
+    attempts = 20 if sys.platform == "win32" else 1
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(tree)
+            break
+        except OSError as exc:
+            if attempt + 1 == attempts or getattr(exc, "winerror", None) not in (5, 32, 145):
+                print(
+                    f"error: cannot remove {directory}: {exc}. Close open files and retry.",
+                    file=sys.stderr,
+                )
+                return 1
+            time.sleep(0.1)
     print(f"removed instance {name!r}")
     return 0
 
@@ -408,7 +422,7 @@ def cmd_login(args: argparse.Namespace) -> int:
         **{**settings.__dict__, "headless": False, "supervise": False}
     )
 
-    if was_running:
+    if previous is not None:
         common.stop_instance(settings.name)
     if isolated_mode:
         profile_auth.clear_pending_login(directory)
@@ -630,12 +644,8 @@ def cmd_login(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
         if headed_record is not None:
-            if server.alive(headed_record.pid) and server.owns_process(
-                headed_record.pid, headed_record.user_data_dir
-            ):
-                server.stop(headed_record.pid)
-            if headed_record.port > 0:
-                server.wait_port_available(headed_record.port, headed_record.bind, timeout=5.0)
+            common.stop_recorded_browser(headed_record)
+            common.wait_for_port_release(headed_record)
             with state.locked(directory) as acquired:
                 if acquired:
                     remaining = state.State.load(state_path)

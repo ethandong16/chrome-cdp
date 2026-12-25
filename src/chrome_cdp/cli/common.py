@@ -451,14 +451,33 @@ def is_live(current: state.State | None) -> tuple[bool, dict[str, str] | None]:
     return True, info
 
 
+def wait_for_port_release(current: state.State) -> None:
+    if current.port > 0 and not server.wait_port_available(current.port, current.bind, timeout=5.0):
+        raise server.ServerError(
+            f"port {current.port} on {current.bind} is still in use after shutdown, "
+            "check the listener before restarting Chrome"
+        )
+
+
+def stop_recorded_browser(current: state.State) -> str:
+    """Stop only the recorded browser, leaving external or reused PIDs alone."""
+    if current.attached:
+        return "detached"
+    if not current.alive():
+        if sys.platform == "win32":
+            # Renderers can still hold profile files after the browser exits.
+            server.wait_windows_tree(current.pid)
+        return "stale_dead"
+    if not server.owns_process(current.pid, current.user_data_dir):
+        return "stale_reused"
+    server.stop(current.pid, profile=current.user_data_dir)
+    return "stopped"
+
+
 def cleanup_dead_or_hung(current: state.State) -> None:
     """Stop a hung Chrome process we still own before replacing it."""
-    if current.attached:
-        return
-    if current.alive() and server.owns_process(current.pid, current.user_data_dir):
-        server.stop(current.pid)
-        if current.port > 0:
-            server.wait_port_available(current.port, current.bind, timeout=5.0)
+    if stop_recorded_browser(current) == "stopped":
+        wait_for_port_release(current)
 
 
 def launch_and_record(
@@ -649,32 +668,20 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
             state_path.unlink(missing_ok=True)
             return "not_running", None
 
-        if current.attached:
-            state_path.unlink(missing_ok=True)
-            state.set_active_target(directory, None)
-            return "detached", current
-
-        killed_any = False
+        stopped_supervisor = False
         if (
-            current.supervisor_pid is not None
+            not current.attached
+            and current.supervisor_pid is not None
             and server.alive(current.supervisor_pid)
             and server.owns_supervisor_process(current.supervisor_pid, current.name)
         ):
-            server.stop(current.supervisor_pid)
-            killed_any = True
+            server.stop(current.supervisor_pid, supervisor_name=current.name)
+            stopped_supervisor = True
 
-        if current.alive():
-            if server.owns_process(current.pid, current.user_data_dir):
-                server.stop(current.pid)
-                killed_any = True
-                outcome = "stopped"
-            else:
-                outcome = "stopped" if killed_any else "stale_reused"
-        else:
-            outcome = "stopped" if killed_any else "stale_dead"
-
-        if killed_any and current.port > 0:
-            server.wait_port_available(current.port, current.bind, timeout=5.0)
+        outcome = stop_recorded_browser(current)
+        if stopped_supervisor or outcome == "stopped":
+            wait_for_port_release(current)
+            outcome = "stopped"
 
         state_path.unlink(missing_ok=True)
         state.set_active_target(directory, None)
