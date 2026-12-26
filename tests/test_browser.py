@@ -2185,6 +2185,10 @@ def test_upload_sets_files_via_selector_and_cached_ref_without_visibility(
             if "location.href" in expr:
                 return {"result": {"value": {"url": "https://up.test/", "title": "Upload"}}}
             return {"result": {"objectId": "obj-file-input"}}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-file-input"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": True}}
         if method == "DOM.describeNode":
             return {"node": {"backendNodeId": 77}}
         if method == "DOM.setFileInputFiles":
@@ -3112,3 +3116,106 @@ def test_open_surfaces_http_4xx_5xx_notice_and_net_logs_captures_nav_and_img_fai
     ]
     assert failed[0]["status"] == 404 and failed[0]["type"] == "document"
     assert failed[1]["failed"] is True and failed[1]["type"] in ("image", "img")
+
+
+def test_stale_ref_self_heals_on_same_url_without_clobbering_baseline_and_blocks_cross_url(
+    tmp_path: Path,
+) -> None:
+    from chrome_cdp import snapshot
+
+    initial = snapshot.Snapshot(
+        url="https://spa.test/profile",
+        title="Profile",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="button",
+                name="Save Profile",
+                interactive=True,
+                backend_node_id=11,
+            )
+        ],
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T_HEAL", initial)
+    baseline_before = (tmp_path / "cache" / "T_HEAL.baseline.json").read_text(encoding="utf-8")
+
+    live_url = {"value": "https://spa.test/profile"}
+    live_buttons: list[tuple[int, str]] = [(77, "Save Profile")]
+    mouse_events: list[tuple[float, float]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in (
+            "DOM.getContentQuads",
+            "DOM.getBoxModel",
+            "DOM.resolveNode",
+            "DOM.describeNode",
+        ):
+            bid = params.get("backendNodeId")
+            if bid == 11:
+                raise cdp.CDPCommandError(method, -32000, "No node with given id")
+            if method == "DOM.getContentQuads":
+                return {"quads": [[10, 20, 90, 20, 90, 50, 10, 50]]}
+            if method == "DOM.resolveNode":
+                return {"object": {"objectId": f"obj-{bid}"}}
+            return {"node": {"backendNodeId": bid}}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": {"url": live_url["value"], "title": "Profile"}}}
+        if method == "Runtime.callFunctionOn":
+            fn_decl = str(params.get("functionDeclaration") or "")
+            if "HTMLOptionElement" in fn_decl:
+                return {"result": {"value": False}}
+            return {"result": {"value": {"ok": True, "x": 42.0, "y": 38.0, "fallback": True}}}
+        if method == "Accessibility.getFullAXTree":
+            child_ids = [str(idx) for idx in range(2, 2 + len(live_buttons))]
+            nodes: list[dict[str, Any]] = [
+                {
+                    "nodeId": "1",
+                    "role": {"type": "role", "value": "RootWebArea"},
+                    "name": {"type": "computedString", "value": "Profile"},
+                    "childIds": child_ids,
+                }
+            ]
+            for offset, (bid, label) in enumerate(live_buttons, start=2):
+                nodes.append(
+                    {
+                        "nodeId": str(offset),
+                        "backendDOMNodeId": bid,
+                        "role": {"type": "role", "value": "button"},
+                        "name": {"type": "computedString", "value": label},
+                    }
+                )
+            return {"nodes": nodes}
+        if method == "Input.dispatchMouseEvent":
+            if params.get("type") == "mousePressed":
+                mouse_events.append((float(params["x"]), float(params["y"])))
+            return {}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T_HEAL", instance_dir=tmp_path)
+
+    # 1. Unique match on the same URL self-heals backendNodeId 11 -> 77 and uses the
+    # exposed fallback hit-test point (42, 38) without overwriting .baseline.json before diffing.
+    res = page.click("e1", diff=False)
+    assert 'clicked [e1] button "Save Profile"' in res.summary
+    assert mouse_events == [(42.0, 38.0)]
+    assert (tmp_path / "cache" / "T_HEAL.baseline.json").read_text(
+        encoding="utf-8"
+    ) == baseline_before
+    reloaded = snapshot.load_cached_snapshot(tmp_path, "T_HEAL")
+    assert reloaded is not None
+    healed_node = reloaded.find_ref("e1")
+    assert isinstance(healed_node, snapshot.SnapshotNode) and healed_node.backend_node_id == 77
+
+    # 2. Ambiguous multi-match after DOM update reports candidate [eN] refs instead of guessing.
+    snapshot.save_cached_snapshot(tmp_path, "T_HEAL", initial)
+    live_buttons[:] = [(81, "Save Profile"), (82, "Save Profile")]
+    with pytest.raises(browser.BrowserError, match="matched 2 elements"):
+        page.click("e1", diff=False)
+
+    # 3. Cross-URL navigation never heals onto a button with the same label on another page.
+    snapshot.save_cached_snapshot(tmp_path, "T_HEAL", initial)
+    live_buttons[:] = [(99, "Save Profile")]
+    live_url["value"] = "https://spa.test/danger-zone"
+    with pytest.raises(browser.BrowserError, match="ref 'e1' is stale"):
+        page.click("e1", diff=False)

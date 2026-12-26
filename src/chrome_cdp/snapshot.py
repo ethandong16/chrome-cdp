@@ -1140,11 +1140,17 @@ def _read_snapshot_file(path: Path) -> Snapshot | None:
         return None
 
 
-def save_cached_snapshot(instance_dir: Path, target_id: str, snap: Snapshot) -> None:
+def save_cached_snapshot(
+    instance_dir: Path,
+    target_id: str,
+    snap: Snapshot,
+    *,
+    update_baseline: bool = True,
+) -> None:
     """Persist ``snap`` for ref resolution and update the full diff baseline if unfiltered."""
     payload = json.dumps(snap.to_dict(), separators=(",", ":"))
     state.write_private_text(_cache_path(instance_dir, target_id), payload)
-    if snap.is_full_baseline:
+    if update_baseline and snap.is_full_baseline:
         state.write_private_text(_cache_path(instance_dir, target_id, suffix=".baseline"), payload)
 
 

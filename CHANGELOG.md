@@ -8,6 +8,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 - Use `--attach` with Chrome’s remote debugging server, a profile directory containing `DevToolsActivePort`, or a browser WebSocket URL (`ws://` or `wss://`). Native and slim MCP sessions reuse the approved browser connection. When Chrome issues a local approval token, the CLI caches it for the same loopback port until you run `stop`.
 
 ### Changed
+- When a page replaces a control without changing its URL, actions reuse the reference if exactly one control has the same role and accessible name. If several controls match, the error lists their references.
 - When the center of a control is covered or a link wraps across lines, `click`, `fill`, and `drag` look for an exposed point on the control.
 - If you haven’t selected a tab, the CLI prefers web pages over extensions and browser settings. The DevTools MCP bridge passes browser WebSocket URLs to `--wsEndpoint`.
 - `status`, `ls`, `doctor`, and connection warnings mask credentials and query strings in attachment URLs. The `url` command still prints the full endpoint.

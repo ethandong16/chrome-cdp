@@ -79,7 +79,11 @@ def _format_upload_label(abs_files: Sequence[str]) -> str:
 
 def _is_stale_node_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return "no node with given id" in msg or "could not find node" in msg
+    return (
+        "no node with given id" in msg
+        or "could not find node" in msg
+        or "is no longer in the dom" in msg
+    )
 
 
 def wait_for_target_ready(
@@ -1518,6 +1522,7 @@ class BrowserPage:
                     "objectId": object_id,
                     "functionDeclaration": (
                         "function() {"
+                        "  if (!this.isConnected) return {detached: true};"
                         "  const el = this.nodeType === 3 ? this.parentElement : this;"
                         "  if (!el || !el.getBoundingClientRect) return null;"
                         "  el.scrollIntoView({block:'center', inline:'center'});"
@@ -1530,6 +1535,8 @@ class BrowserPage:
                 },
             )
             val = call.get("result", {}).get("value")
+            if isinstance(val, dict) and val.get("detached"):
+                raise BrowserError(f"element (backendNodeId={backend_id}) is no longer in the DOM")
             if isinstance(val, dict) and (val.get("w", 0) > 0 or val.get("h", 0) > 0):
                 return float(val["x"]), float(val["y"])
         finally:
@@ -1598,9 +1605,115 @@ class BrowserPage:
             raise BrowserError("target has zero size or is not visible on the page")
         return None
 
+    def _heal_stale_ref(
+        self,
+        cached: snapshot.Snapshot,
+        item: snapshot.SnapshotNode,
+        ref: str,
+        *,
+        cause: Exception | None = None,
+    ) -> int:
+        """Re-resolve a stale ``[eN]`` ref on the same URL by unique ``(role, name)``."""
+        stale_msg = (
+            f"ref {ref!r} is stale (element no longer in DOM); run `chrome-cdp snap` to refresh"
+        )
+        norm_name = " ".join(item.name.split())
+        if not cached.url or not item.role or not norm_name:
+            raise BrowserError(stale_msg) from cause
+        try:
+            cur_url, cur_title = self.page_info()
+        except (BrowserError, cdp.CDPError):
+            raise BrowserError(stale_msg) from cause
+        if cur_url != cached.url:
+            raise BrowserError(stale_msg) from cause
+        try:
+            self.enable("Accessibility")
+            raw_nodes = self._collect_full_ax_tree()
+            pointer_ids = self._collect_pointer_backend_ids()
+            live_snap = snapshot.build_snapshot_from_ax_tree(
+                raw_nodes,
+                url=cur_url,
+                title=cur_title,
+                clickable_backend_ids=pointer_ids,
+                previous=cached,
+            )
+        except (BrowserError, cdp.CDPError):
+            raise BrowserError(stale_msg) from cause
+
+        matches = [
+            node
+            for node in live_snap.nodes
+            if node.backend_node_id is not None
+            and node.role == item.role
+            and " ".join(node.name.split()) == norm_name
+        ]
+        if len(matches) == 1:
+            healed_id = matches[0].backend_node_id
+            assert healed_id is not None
+            item.backend_node_id = healed_id
+            if self.instance_dir is not None:
+                snapshot.save_cached_snapshot(
+                    self.instance_dir,
+                    self.target_id,
+                    cached,
+                    update_baseline=False,
+                )
+            return healed_id
+        if len(matches) > 1:
+            if self.instance_dir is not None:
+                live_snap.scope = cached.scope
+                self._preserve_som_marks(live_snap, cached)
+                snapshot.save_cached_snapshot(
+                    self.instance_dir,
+                    self.target_id,
+                    live_snap,
+                    update_baseline=False,
+                )
+            candidates = ", ".join(f'[{m.ref}] {m.role} "{m.name[:30]}"' for m in matches[:5])
+            raise BrowserError(
+                f"ref {ref!r} is stale after DOM update and matched {len(matches)} elements "
+                f"({candidates}); pick a candidate ref or run `chrome-cdp snap` to refresh"
+            ) from cause
+        raise BrowserError(stale_msg) from cause
+
+    def _ensure_live_backend_node_id(
+        self,
+        cached: snapshot.Snapshot,
+        item: snapshot.SnapshotNode,
+        ref: str,
+    ) -> int:
+        """Verify ``item.backend_node_id`` still exists in the DOM, healing once if replaced."""
+        if item.backend_node_id is None:
+            raise BrowserError(f"ref {ref!r} does not map to a DOM node")
+        self.enable("DOM")
+        try:
+            resolved = self.client.send("DOM.resolveNode", {"backendNodeId": item.backend_node_id})
+            object_id = _as_dict(resolved.get("object")).get("objectId")
+            if not object_id:
+                return self._heal_stale_ref(cached, item, ref)
+            try:
+                check = self.client.send(
+                    "Runtime.callFunctionOn",
+                    {
+                        "objectId": object_id,
+                        "functionDeclaration": "function() { return this.isConnected; }",
+                        "returnByValue": True,
+                    },
+                )
+            finally:
+                self._release_object(object_id)
+            if _as_dict(check.get("result")).get("value") is False:
+                return self._heal_stale_ref(cached, item, ref)
+            return item.backend_node_id
+        except cdp.CDPError as exc:
+            if _is_stale_node_error(exc):
+                return self._heal_stale_ref(cached, item, ref, cause=exc)
+            raise
+
     def _resolve_backend_node_id(
         self,
         *,
+        cached: snapshot.Snapshot | None = None,
         ref: str | None = None,
         selector: str | None = None,
     ) -> tuple[int, str]:
@@ -1609,7 +1722,8 @@ class BrowserPage:
             backend_id = self._query_backend_node_id(selector)
             return backend_id, f"selector {selector!r}"
         if ref is not None:
-            cached = self._load_latest_snapshot()
+            if cached is None:
+                cached = self._load_latest_snapshot()
             if cached is None:
                 raise BrowserError(
                     f"no cached snapshot found for ref {ref!r}; run `chrome-cdp snap` first"
@@ -1620,10 +1734,11 @@ class BrowserPage:
                     f"ref {ref!r} not found in cached snapshot; run `chrome-cdp snap` to refresh"
                 )
             if isinstance(item, snapshot.SnapshotNode) and item.backend_node_id is not None:
+                backend_id = self._ensure_live_backend_node_id(cached, item, ref)
                 label = f"[{item.ref}] {item.role}"
                 if item.name:
                     label += f' "{item.name[:40]}"'
-                return item.backend_node_id, label
+                return backend_id, label
             raise BrowserError(f"ref {ref!r} does not map to a DOM node")
         raise BrowserError("upload requires a ref (e.g. e1) or --selector")
 
@@ -1688,6 +1803,7 @@ class BrowserPage:
     def _resolve_target_point(
         self,
         *,
+        cached: snapshot.Snapshot | None = None,
         ref: str | None = None,
         selector: str | None = None,
         xy: tuple[float, float] | None = None,
@@ -1709,7 +1825,8 @@ class BrowserPage:
             cx, cy = self._center_for_backend_node(backend_id)
             return cx, cy, backend_id, f"selector {selector!r}"
         if ref is not None:
-            cached = self._load_latest_snapshot()
+            if cached is None:
+                cached = self._load_latest_snapshot()
             if cached is None:
                 raise BrowserError(
                     f"no cached snapshot found for ref {ref!r}; run `chrome-cdp snap` first"
@@ -1721,19 +1838,19 @@ class BrowserPage:
                 )
             if isinstance(item, snapshot.SnapshotNode):
                 if item.backend_node_id is not None:
+                    backend_id = item.backend_node_id
                     try:
-                        cx, cy = self._center_for_backend_node(item.backend_node_id)
-                    except cdp.CDPError as exc:
+                        cx, cy = self._center_for_backend_node(backend_id)
+                    except (cdp.CDPError, BrowserError) as exc:
                         if _is_stale_node_error(exc):
-                            raise BrowserError(
-                                f"ref {ref!r} is stale (element no longer in DOM); "
-                                "run `chrome-cdp snap` to refresh"
-                            ) from exc
-                        raise
+                            backend_id = self._heal_stale_ref(cached, item, ref, cause=exc)
+                            cx, cy = self._center_for_backend_node(backend_id)
+                        else:
+                            raise
                     label = f"[{item.ref}] {item.role}"
                     if item.name:
                         label += f' "{item.name[:40]}"'
-                    return cx, cy, item.backend_node_id, label
+                    return cx, cy, backend_id, label
                 if item.bbox and len(item.bbox) == 4:
                     cx = item.bbox[0] + item.bbox[2] / 2.0
                     cy = item.bbox[1] + item.bbox[3] / 2.0
@@ -2096,7 +2213,7 @@ class BrowserPage:
         self._last_dialog = None
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
-        backend_id, label = self._resolve_backend_node_id(ref=ref, selector=selector)
+        backend_id, label = self._resolve_backend_node_id(cached=latest, ref=ref, selector=selector)
         try:
             self.client.send(
                 "DOM.setFileInputFiles",
@@ -2152,6 +2269,7 @@ class BrowserPage:
         latest = self._load_latest_snapshot()
 
         cx, cy, backend_id, label = self._resolve_target_point(
+            cached=latest,
             ref=ref,
             selector=selector,
             xy=xy,
@@ -2342,6 +2460,7 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         cx, cy, _backend_id, label = self._resolve_target_point(
+            cached=latest,
             ref=ref,
             selector=selector,
             xy=xy,
@@ -2667,6 +2786,7 @@ class BrowserPage:
         dialog_event: dict[str, Any] | None = None
         if has_target:
             cx, cy, backend_id, label = self._resolve_target_point(
+                cached=latest,
                 ref=ref,
                 selector=selector,
                 xy=xy,
@@ -2808,6 +2928,7 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         _, _, backend_id, desc = self._resolve_target_point(
+            cached=latest,
             ref=ref,
             selector=selector,
             role=role,
@@ -2936,6 +3057,7 @@ class BrowserPage:
         baseline = self._load_baseline_snapshot()
         latest = self._load_latest_snapshot()
         sx, sy, backend_id, label = self._resolve_target_point(
+            cached=latest,
             ref=ref,
             selector=selector,
             xy=xy,
@@ -2943,6 +3065,7 @@ class BrowserPage:
             text=text,
         )
         tx, ty, _to_backend, to_label = self._resolve_target_point(
+            cached=latest,
             ref=to_ref,
             selector=to_selector,
             xy=to_xy,
@@ -3114,7 +3237,9 @@ class BrowserPage:
                 stats=stats,
             )
         if (ref or selector) and direction == "into-view":
-            _, _, backend_id, label = self._resolve_target_point(ref=ref, selector=selector)
+            _, _, backend_id, label = self._resolve_target_point(
+                cached=latest, ref=ref, selector=selector
+            )
             if backend_id is not None:
                 self._scroll_backend_node_to_center(backend_id)
             return self._after_action(
@@ -3139,7 +3264,9 @@ class BrowserPage:
             )
         dx, dy = deltas[dir_lower]
         if xy is not None or ref is not None or selector is not None:
-            px, py, _, _ = self._resolve_target_point(ref=ref, selector=selector, xy=xy)
+            px, py, _, _ = self._resolve_target_point(
+                cached=latest, ref=ref, selector=selector, xy=xy
+            )
         else:
             dims = self.eval_js(
                 "({w: window.innerWidth || 800, h: window.innerHeight || 600})",
