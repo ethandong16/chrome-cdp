@@ -102,10 +102,17 @@ def compute_accept_key(client_key: str) -> str:
 class WebSocket:
     """Minimal synchronous RFC 6455 WebSocket client over stdlib sockets."""
 
-    def __init__(self, sock: socket.socket, initial_buffer: bytes = b"") -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        initial_buffer: bytes = b"",
+        *,
+        response_headers: dict[str, str] | None = None,
+    ) -> None:
         self._sock = sock
         self._buf = bytearray(initial_buffer)
         self._closed = False
+        self.response_headers: dict[str, str] = dict(response_headers or {})
 
     @classmethod
     def connect(
@@ -170,11 +177,11 @@ class WebSocket:
             while b"\r\n\r\n" not in raw_resp:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise CDPTimeoutError(f"WebSocket handshake timed out for {url}")
+                    raise CDPTimeoutError("WebSocket handshake timed out")
                 sock.settimeout(remaining)
                 chunk = sock.recv(4096)
                 if not chunk:
-                    raise CDPConnectionClosed(f"EOF during WebSocket handshake for {url}")
+                    raise CDPConnectionClosed("EOF during WebSocket handshake")
                 raw_resp.extend(chunk)
                 if len(raw_resp) > 65536:
                     raise CDPError("WebSocket handshake response headers too large")
@@ -186,7 +193,7 @@ class WebSocket:
             lines = head_bytes.decode("latin-1").split("\r\n")
             if not lines or " 101 " not in f"{lines[0]} ":
                 status = lines[0] if lines else "<empty>"
-                raise CDPError(f"WebSocket handshake failed for {url}: {status}")
+                raise CDPError(f"WebSocket handshake failed: {status}")
 
             resp_headers: dict[str, str] = {}
             for line in lines[1:]:
@@ -198,7 +205,7 @@ class WebSocket:
             if resp_headers.get("sec-websocket-accept") != expected_accept:
                 raise CDPError("WebSocket handshake rejected: invalid Sec-WebSocket-Accept")
 
-            return cls(sock, leftover)
+            return cls(sock, leftover, response_headers=resp_headers)
         except BaseException:
             with contextlib.suppress(OSError):
                 sock.close()
@@ -359,8 +366,20 @@ EventCallback = Callable[[dict[str, Any]], None]
 class CDPClient:
     """Synchronous JSON-RPC client speaking Chrome DevTools Protocol over WebSocket."""
 
-    def __init__(self, ws: WebSocket) -> None:
+    def __init__(
+        self,
+        ws: WebSocket,
+        *,
+        parent: CDPClient | None = None,
+        default_session_id: str | None = None,
+        owns_browser: bool = True,
+    ) -> None:
         self._ws = ws
+        self._parent = parent
+        self._default_session_id = default_session_id
+        self._owns_browser = owns_browser
+        self._session_closed = False
+        self._parent_callbacks: list[tuple[str, EventCallback]] = []
         self._next_id = 1
         self._responses: dict[int, dict[str, Any]] = {}
         self._ignored_response_ids: set[int] = set()
@@ -368,11 +387,91 @@ class CDPClient:
         self._listeners: dict[str, list[EventCallback]] = {}
 
     @classmethod
-    def connect(cls, ws_url: str, *, timeout: float = 10.0) -> CDPClient:
-        return cls(WebSocket.connect(ws_url, timeout=timeout))
+    def connect(
+        cls,
+        ws_url: str,
+        *,
+        timeout: float = 10.0,
+        headers: dict[str, str] | None = None,
+    ) -> CDPClient:
+        return cls(WebSocket.connect(ws_url, timeout=timeout, headers=headers))
+
+    @property
+    def closed(self) -> bool:
+        if self._session_closed:
+            return True
+        if self._parent is not None:
+            return self._parent.closed
+        return self._ws.closed
+
+    @property
+    def response_headers(self) -> dict[str, str]:
+        if self._parent is not None:
+            return self._parent.response_headers
+        return self._ws.response_headers
+
+    def attach_target(
+        self,
+        target_id: str,
+        *,
+        owns_browser: bool = False,
+        timeout: float = 10.0,
+    ) -> CDPClient:
+        """Attach to ``target_id`` as a flattened CDP session sharing this browser socket."""
+        root = self._parent if self._parent is not None else self
+        res = root.send(
+            "Target.attachToTarget",
+            {"targetId": target_id, "flatten": True},
+            timeout=timeout,
+        )
+        session_id = str(res.get("sessionId") or "")
+        if not session_id:
+            raise CDPError(f"Target.attachToTarget returned no sessionId for {target_id}")
+        return CDPClient(
+            root._ws,
+            parent=root,
+            default_session_id=session_id,
+            owns_browser=owns_browser,
+        )
+
+    def _effective_session_id(self, method: str, session_id: str | None) -> str | None:
+        if session_id is not None:
+            return session_id
+        if self._default_session_id is None:
+            return None
+        if method.startswith(("Browser.", "Target.")):
+            return None
+        return self._default_session_id
 
     def close(self) -> None:
+        if self._session_closed:
+            return
+        self._session_closed = True
+        if self._parent is not None:
+            for method, wrapper in self._parent_callbacks:
+                callbacks = self._parent._listeners.get(method)
+                if callbacks and wrapper in callbacks:
+                    callbacks.remove(wrapper)
+            self._parent_callbacks.clear()
+            if self._default_session_id is not None:
+                self._parent._drop_session_events(self._default_session_id)
+                if not self._parent.closed:
+                    with contextlib.suppress(CDPError, OSError):
+                        self._parent.send(
+                            "Target.detachFromTarget",
+                            {"sessionId": self._default_session_id},
+                            timeout=2.0,
+                        )
+            if self._owns_browser:
+                self._parent.close()
+            return
         self._ws.close()
+
+    def _drop_session_events(self, session_id: str) -> None:
+        self._events = deque(
+            (ev for ev in self._events if ev.get("sessionId") != session_id),
+            maxlen=_MAX_EVENT_BUFFER,
+        )
 
     def __enter__(self) -> CDPClient:
         return self
@@ -382,6 +481,16 @@ class CDPClient:
 
     def on(self, method: str, callback: EventCallback) -> None:
         """Subscribe ``callback`` to CDP event ``method`` (or ``"*"`` for all events)."""
+        if self._parent is not None:
+            expected_sid = self._default_session_id
+
+            def _filtered(ev: dict[str, Any]) -> None:
+                if ev.get("sessionId") in (None, expected_sid):
+                    callback(ev)
+
+            self._parent_callbacks.append((method, _filtered))
+            self._parent.on(method, _filtered)
+            return
         self._listeners.setdefault(method, []).append(callback)
 
     def _dispatch_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -426,6 +535,15 @@ class CDPClient:
         discard_response: bool = False,
     ) -> int:
         """Send a CDP command and return its request id without waiting for the reply."""
+        effective_sid = self._effective_session_id(method, session_id)
+        if self._parent is not None:
+            return self._parent.send_nowait(
+                method,
+                params,
+                session_id=effective_sid,
+                timeout=timeout,
+                discard_response=discard_response,
+            )
         msg_id = self._next_id
         self._next_id += 1
         if discard_response:
@@ -438,8 +556,8 @@ class CDPClient:
         payload: dict[str, Any] = {"id": msg_id, "method": method}
         if params is not None:
             payload["params"] = params
-        if session_id is not None:
-            payload["sessionId"] = session_id
+        if effective_sid is not None:
+            payload["sessionId"] = effective_sid
         self._ws.send_text(json.dumps(payload, separators=(",", ":")), timeout=timeout)
         return msg_id
 
@@ -452,7 +570,15 @@ class CDPClient:
         timeout: float = 30.0,
     ) -> dict[str, Any]:
         """Execute a CDP command and return its ``result`` mapping."""
-        msg_id = self.send_nowait(method, params, session_id=session_id, timeout=min(timeout, 10.0))
+        effective_sid = self._effective_session_id(method, session_id)
+        if self._parent is not None:
+            return self._parent.send(method, params, session_id=effective_sid, timeout=timeout)
+        msg_id = self.send_nowait(
+            method,
+            params,
+            session_id=effective_sid,
+            timeout=min(timeout, 10.0),
+        )
         deadline = time.monotonic() + timeout
         try:
             while True:
@@ -491,13 +617,27 @@ class CDPClient:
         (``Page.javascriptDialogOpening``), which prevents Chrome from acknowledging
         the input command until the dialog is dismissed.
         """
+        effective_sid = self._effective_session_id(method, session_id)
+        if self._parent is not None:
+            return self._parent.send_or_event(
+                method,
+                params,
+                interrupt_events=interrupt_events,
+                session_id=effective_sid,
+                timeout=timeout,
+            )
         for idx, buffered in enumerate(self._events):
             if buffered.get("method") in interrupt_events and (
-                session_id is None or buffered.get("sessionId") == session_id
+                effective_sid is None or buffered.get("sessionId") == effective_sid
             ):
                 del self._events[idx]
                 return None, buffered
-        msg_id = self.send_nowait(method, params, session_id=session_id, timeout=min(timeout, 10.0))
+        msg_id = self.send_nowait(
+            method,
+            params,
+            session_id=effective_sid,
+            timeout=min(timeout, 10.0),
+        )
         deadline = time.monotonic() + timeout
         try:
             while True:
@@ -520,7 +660,7 @@ class CDPClient:
                 if (
                     event
                     and event.get("method") in interrupt_events
-                    and (session_id is None or event.get("sessionId") == session_id)
+                    and (effective_sid is None or event.get("sessionId") == effective_sid)
                 ):
                     # The command may never be acknowledged while the dialog is open.
                     self._responses.pop(msg_id, None)
@@ -531,6 +671,9 @@ class CDPClient:
 
     def poll_events(self, timeout: float = 0.05) -> list[dict[str, Any]]:
         """Read any currently arriving events up to ``timeout`` seconds."""
+        if self._parent is not None:
+            events = self._parent.poll_events(timeout=timeout)
+            return [ev for ev in events if ev.get("sessionId") in (None, self._default_session_id)]
         collected: list[dict[str, Any]] = []
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
@@ -547,6 +690,17 @@ class CDPClient:
 
     def drain_events(self, method: str | None = None) -> list[dict[str, Any]]:
         """Pop and return buffered events (optionally filtered by ``method``)."""
+        if self._parent is not None:
+            matched_child: list[dict[str, Any]] = []
+            kept_parent: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENT_BUFFER)
+            for item in self._parent._events:
+                in_session = item.get("sessionId") in (None, self._default_session_id)
+                if in_session and (method is None or item.get("method") == method):
+                    matched_child.append(item)
+                else:
+                    kept_parent.append(item)
+            self._parent._events = kept_parent
+            return matched_child
         if method is None:
             items = list(self._events)
             self._events.clear()
@@ -571,11 +725,20 @@ class CDPClient:
         check_buffered: bool = True,
     ) -> dict[str, Any]:
         """Wait until CDP emits ``method`` matching ``predicate``."""
+        effective_sid = self._effective_session_id(method, session_id)
+        if self._parent is not None:
+            return self._parent.wait_for_event(
+                method,
+                predicate=predicate,
+                session_id=effective_sid,
+                timeout=timeout,
+                check_buffered=check_buffered,
+            )
 
         def _matches(ev: dict[str, Any]) -> bool:
             if ev.get("method") != method:
                 return False
-            if session_id is not None and ev.get("sessionId") != session_id:
+            if effective_sid is not None and ev.get("sessionId") != effective_sid:
                 return False
             return predicate(ev) if predicate is not None else True
 
