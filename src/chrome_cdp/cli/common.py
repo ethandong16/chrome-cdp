@@ -7,7 +7,6 @@ import os
 import shlex
 import sys
 import time
-import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
@@ -58,41 +57,8 @@ class RunSettings:
 
 
 def normalize_attach_url(raw: str, port: int = DEFAULT_PORT) -> str:
-    """Return the HTTP CDP base URL for ``--attach``.
-
-    Accepts ``http://host:port``, ``ws://host:port/...``, ``host:port``, or a
-    digits-only port number (mapped to loopback); an empty value uses the
-    configured port on loopback. TLS is intentionally unsupported because CDP
-    endpoints are normally plain HTTP behind a local tunnel.
-    """
-    cleaned = raw.strip()
-    if not cleaned:
-        return f"http://{DEFAULT_BIND}:{port}"
-    if cleaned.isascii() and cleaned.isdigit():
-        parsed_port = int(cleaned)
-        if not (1 <= parsed_port <= 65535):
-            raise server.ServerError(
-                f"invalid --attach port {parsed_port}: expected 1..65535 "
-                "(do not attach with --port 0)"
-            )
-        return f"http://{DEFAULT_BIND}:{parsed_port}"
-    if "://" not in cleaned:
-        cleaned = f"http://{cleaned}"
-    try:
-        parsed = urllib.parse.urlsplit(cleaned)
-    except ValueError as exc:
-        raise server.ServerError(f"invalid --attach URL {raw!r}: {exc}") from exc
-    scheme = parsed.scheme.lower()
-    if scheme == "ws":
-        scheme = "http"
-    elif scheme != "http":
-        raise server.ServerError(
-            f"unsupported --attach scheme {parsed.scheme!r}: use http:// or ws:// "
-            "(terminate TLS in a local tunnel)"
-        )
-    if not parsed.netloc:
-        raise server.ServerError(f"invalid --attach URL {raw!r}: missing host")
-    return urllib.parse.urlunsplit((scheme, parsed.netloc, "", "", ""))
+    """Return the canonical ``http://``, ``ws://``, or ``wss://`` URL for ``--attach``."""
+    return attach.normalize_attach_url(raw, port, default_bind=DEFAULT_BIND)
 
 
 def warn_if_remote_attach(attach_url: str) -> None:
@@ -101,17 +67,8 @@ def warn_if_remote_attach(attach_url: str) -> None:
 
 
 def attach_endpoint(attach_url: str) -> tuple[str, int]:
-    """Return ``(host, port)`` for an attach base URL."""
-    parsed = urllib.parse.urlsplit(attach_url)
-    host = parsed.hostname
-    if not host:
-        raise server.ServerError(f"invalid --attach URL {attach_url!r}: missing host")
-    port = parsed.port if parsed.port is not None else 80
-    if not (1 <= port <= 65535):
-        raise server.ServerError(
-            f"invalid --attach port {port}: expected 1..65535 (do not attach with --port 0)"
-        )
-    return host, port
+    """Return ``(host, port)`` for an attach URL."""
+    return attach.attach_endpoint(attach_url)
 
 
 def _parse_bool_env(name: str) -> bool | None:
@@ -407,7 +364,9 @@ def warn_if_mismatched(current: state.State, settings: RunSettings) -> None:
     if settings.supervise and current.supervisor_pid is None:
         diffs.append("--supervise (running: unsupervised)")
     if settings.attach_url is not None and settings.attach_url != current.attach_url:
-        diffs.append(f"--attach {settings.attach_url} (running: {current.attach_url or 'managed'})")
+        shown_new = attach.redact_url(settings.attach_url)
+        shown_cur = attach.redact_url(current.attach_url) if current.attach_url else "managed"
+        diffs.append(f"--attach {shown_new} (running: {shown_cur})")
     if diffs:
         joined = ", ".join(diffs)
         print(
@@ -421,6 +380,8 @@ def is_live(current: state.State | None) -> tuple[bool, dict[str, str] | None]:
     """Check whether recorded state points to a live, responsive Chrome endpoint."""
     if not current or not current.alive():
         return False, None
+    if current.attached and current.ws_only:
+        return attach.is_ws_endpoint_live(current)
     info = server.endpoint_alive(current.port, bind=current.bind)
     if not info:
         return False, None
@@ -562,18 +523,14 @@ def launch_and_record(
 
 
 def ensure_attached(
-    settings: RunSettings, *, warn_mismatch: bool = True
+    settings: RunSettings,
+    *,
+    warn_mismatch: bool = True,
 ) -> tuple[state.State, dict[str, str], bool]:
     """Attach to an already running external Chrome instead of launching one."""
     attach_url = settings.attach_url or ""
     warn_if_remote_attach(attach_url)
     host, port = attach_endpoint(attach_url)
-    info = server.endpoint_alive(port, bind=host)
-    if not info:
-        raise server.ServerError(
-            f"no live CDP endpoint at {attach_url}; start Chrome with "
-            f"--remote-debugging-port={port} or check the URL"
-        )
     directory, state_path, _ = state_paths(settings.name)
     with state.locked(directory) as acquired:
         if not acquired:
@@ -589,25 +546,37 @@ def ensure_attached(
             if warn_mismatch:
                 warn_if_mismatched(current, settings)
             return current, current_info, True
-        if current is not None:
-            cleanup_dead_or_hung(current)
-        state_path.unlink(missing_ok=True)
-        record = state.State(
-            pid=0,
-            port=port,
-            bind=host,
-            endpoint=str(info.get("webSocketDebuggerUrl", "")),
-            user_data_dir="",
-            log_path="",
-            chrome=str(info.get("Browser", "")),
-            headless=False,
-            name=settings.name,
-            started_at=time.time(),
-            attached=True,
-            attach_url=attach_url,
-        )
-        record.save(state_path)
-        return record, info, False
+        info, client = attach.probe_attach_target(attach_url, instance_dir=directory)
+        try:
+            if current is not None:
+                cleanup_dead_or_hung(current)
+            state_path.unlink(missing_ok=True)
+            record = state.State(
+                pid=0,
+                port=port,
+                bind=host,
+                endpoint=str(info.get("webSocketDebuggerUrl", "")),
+                user_data_dir="",
+                log_path="",
+                chrome=str(info.get("Browser", "")),
+                headless=False,
+                name=settings.name,
+                started_at=time.time(),
+                attached=True,
+                attach_url=attach_url,
+                ws_only=client is not None,
+            )
+            record.save(state_path)
+            if client is not None:
+                token = client.response_headers.get(attach.AUTH_HEADER, "").strip()
+                if token:
+                    attach.save_auth_token(directory, record.endpoint, token)
+            return record, info, False
+        except OSError as exc:
+            raise server.ServerError(f"cannot save attachment to {state_path}: {exc}") from exc
+        finally:
+            if client is not None:
+                client.close()
 
 
 def ensure_detached(
@@ -646,6 +615,7 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
             raise server.ServerError(f"timed out waiting for lock on instance {name!r}")
         current = state.State.load(state_path)
         if not current:
+            attach.clear_auth_token(directory)
             state_path.unlink(missing_ok=True)
             return "not_running", None
 
@@ -664,6 +634,7 @@ def stop_instance(name: str) -> tuple[str, state.State | None]:
             wait_for_port_release(current)
             outcome = "stopped"
 
+        attach.clear_auth_token(directory)
         state_path.unlink(missing_ok=True)
         state.set_active_target(directory, None)
         return outcome, current
@@ -705,7 +676,7 @@ def print_running_summary(
         label = "attached (reused)" if reused else "attached"
     else:
         label = "running (reused)" if reused else "listening"
-    print(f"{label:<16} {record.endpoint_url}")
+    print(f"{label:<16} {attach.redact_url(record.endpoint_url)}")
     browser_ver = info.get("Browser")
     if browser_ver:
         print(f"{'browser':<16} {browser_ver}")

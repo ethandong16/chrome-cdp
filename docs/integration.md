@@ -217,25 +217,45 @@ Export `CHROME_CDP_NAME=work` to target a named instance without repeating `--na
 
 ## Attach to an existing Chrome
 
-Start Chrome with a dedicated profile and a loopback CDP port, leave it running, and run `chrome-cdp` from a second terminal. Make sure the port and instance name are free before you start.
+Use `--attach` to control a browser you already started. Choose an unused instance name and a browser you trust. Run `chrome-cdp stop` to remove the saved connection and any cached approval token. The external browser stays open.
+
+### Connect through Chrome settings
+
+[Chrome 136 and later](https://developer.chrome.com/blog/remote-debugging-port) ignore `--remote-debugging-port` for the default user data directory. In [Chrome 144 and later](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session), you can approve connections in the browser.
+
+1. Open `chrome://inspect/#remote-debugging` and turn on remote debugging.
+2. Run `chrome-cdp start --attach 9222`. Replace `9222` with the port shown in Chrome.
+3. If Chrome asks for permission, click **Allow** within 60 seconds.
+4. Run `chrome-cdp tabs` to list tabs. Use `chrome-cdp tabs focus ID` to select one.
+
+When `/json/version` returns HTTP 404, the CLI tries the browser WebSocket at `/devtools/browser` on the same host and port. You can also pass a profile directory or the path to its `DevToolsActivePort` file. The CLI reads only the path you specify.
+
+Separate CLI commands reconnect. If Chrome returns an `x-devtools-auth-token` header, the CLI saves the token in [`devtools-auth.json`](state-files.md) for the same loopback port. Chrome can ask again if the token expires or the browser restarts.
+
+### Connect through a dedicated debug port
+
+Start Chrome with a separate user data directory and keep the debug port on loopback.
 
 ```bash
 google-chrome --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
   --user-data-dir="$HOME/.cache/chrome-agent"
+```
+
+In a second terminal, connect to the browser and open a page.
+
+```bash
 chrome-cdp start --attach http://127.0.0.1:9222
 chrome-cdp open https://example.com --snap
 chrome-cdp stop
 ```
 
-Running `chrome-cdp stop` clears the saved attachment state and leaves the external browser running.
+You can’t combine `--attach` with `--console`, `--supervise`, `--auto-restart`, or `--max-memory`. Sign in directly in the external browser. The `login` command can’t open a window in attach mode.
 
-You can’t combine `--attach` with `--console`, `--supervise`, `--auto-restart`, or `--max-memory`. Use a dedicated profile and sign in directly in the external browser. `chrome-cdp login` can’t open a window on an attached browser.
+### Connect with a WebSocket URL
 
-`--attach` discovers the browser and its tabs over HTTP:
+Pass the full browser endpoint to `--attach`. Both `ws://` and `wss://` preserve the path and query string. For a page URL such as `ws://127.0.0.1:9222/devtools/page/ID` without a query string, the CLI uses HTTP discovery on the same host and port. Use `--target` to select a tab.
 
-- A digits-only argument such as `--attach 9222` expands to `http://127.0.0.1:9222`. Ports outside 1 through 65535 are rejected.
-- A `ws://` URL is normalized to an `http://` base URL at the same host and port (defaulting to port 80 if omitted), dropping its path, query, and fragment. Because a page URL such as `ws://127.0.0.1:9222/devtools/page/ID` becomes browser-level discovery, select the tab with `chrome-cdp tabs focus ID` or `--target` instead of encoding it in the URL.
-- `--attach` doesn’t support TLS. If a hosted browser provides a `wss://` URL, pass the full URL (including its path and query) to a TLS client such as Playwright’s `chromium.connectOverCDP()` (JavaScript) or `chromium.connect_over_cdp()` (Python), and treat the URL as a credential.
+Treat the full URL as a credential. The `status`, `ls`, and `doctor` commands mask user information and query strings, including in JSON output. The `url` command, saved state, and generated MCP configuration include the full endpoint. To avoid triggering approval prompts, `status` checks TCP reachability for browser WebSockets. Run `chrome-cdp tabs` to verify access.
 
 ## Remote Chrome over SSH
 

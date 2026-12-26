@@ -64,7 +64,7 @@ def add_run_flags(parser: argparse.ArgumentParser) -> None:
         metavar="URL",
         help=(
             "connect to a running CDP endpoint instead of starting Chrome "
-            "(default: http://127.0.0.1:PORT)"
+            "(accepts PORT, http://, ws://, wss://, or a profile directory)"
         ),
     )
     parser.add_argument(

@@ -45,9 +45,9 @@ chrome-cdp stop work
 
 ### Connect to a running browser
 
-Use `chrome-cdp start --attach 9222` to connect to `http://127.0.0.1:9222`. You can also specify `host:port`, `http://host:port`, or `ws://host:port/path`. The command uses HTTP discovery at the specified host and port. It drops the path, query, and fragment. If you omit the value after `--attach`, the command uses the configured port on loopback.
+Use `chrome-cdp start --attach 9222` to connect to `http://127.0.0.1:9222` (or `ws://127.0.0.1:9222/devtools/browser` when Chrome’s `chrome://inspect/#remote-debugging` server answers HTTP 404). You can also specify `host:port`, `http://host:port`, `ws://host:port/path`, `wss://host:port/path`, or a local profile directory containing `DevToolsActivePort`. Browser `ws://` and `wss://` URLs preserve their path and query string. The CLI removes fragments. If you omit the value after `--attach`, the command uses the configured port on loopback.
 
-Use a port from 1 through 65535. You can’t combine `--attach` with `--console`, `--supervise`, `--auto-restart`, or `--max-memory`. For TLS connections and tab selection, see [Attach to an existing Chrome](integration.md#attach-to-an-existing-chrome).
+Use a port from 1 through 65535. You can’t combine `--attach` with `--console`, `--supervise`, `--auto-restart`, or `--max-memory`. See [Attach to an existing Chrome](integration.md#attach-to-an-existing-chrome) for `chrome://inspect` approval prompts, TLS endpoints, and tab selection.
 
 ## Exit codes
 

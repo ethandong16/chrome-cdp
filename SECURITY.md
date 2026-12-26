@@ -11,13 +11,13 @@ By default, `chrome-cdp` limits exposure in the following ways:
 - Binds to `127.0.0.1` (loopback only).
 - Keeps Chrome’s sandbox enabled and never passes `--no-sandbox` by default.
 - Bypasses `HTTP_PROXY` and `ALL_PROXY` for local CDP HTTP probes using `urllib.request.ProxyHandler({})` so loopback traffic doesn’t route through an external proxy.
-- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `supervisor.log.1`, `active_target`, `pending-login.json`, `session-cookies.json`, `handoff.json`, and `cache/*.json` with mode `0600` on Linux and macOS. On Windows, state files inherit NTFS permissions. The default directory is `%LOCALAPPDATA%\chrome-cdp`. Exclusive locking uses `msvcrt.locking`.
+- Creates state and cache directories with mode `0700` and writes `state.json`, `lock`, `chrome.log`, `chrome.log.1`, `supervisor.log`, `supervisor.log.1`, `active_target`, `pending-login.json`, `session-cookies.json`, `handoff.json`, `devtools-auth.json`, and `cache/*.json` with mode `0600` on Linux and macOS. On Windows, state files inherit NTFS permissions. The default directory is `%LOCALAPPDATA%\chrome-cdp`. Exclusive locking uses `msvcrt.locking`.
 - Verifies exact `--user-data-dir=` argument boundaries (and supervisor `--name` arguments) before signaling a process ID (PID).
 - Accepts only [defined JSON steps](docs/cli-reference.md#run-pipelines) in `run` pipelines. The `eval` step runs JavaScript in the page. The runner never executes local Python scripts.
 - Applies `run --mock` request interception and response mocking only through CDP `Fetch` on the driven page session, and turns it off in a `finally` block when `run` exits. It never installs a system-wide proxy, modifies operating system certificates, or intercepts traffic outside the driven page.
 - Runs `run --isolated`, `open --isolated`, and `tabs new --isolated` in disposable CDP `BrowserContext` instances with separate cookies, storage, and caches from the persistent default profile. `run --isolated` sets `disposeOnDetach: true`, disposes the context in a `finally` block, and removes its temporary snapshot cache files. CDP itself still has access to every context in the connected browser process.
 - Passes `--no-usage-statistics` and `--no-performance-crux` by default when bridging `chrome-devtools-mcp`.
-- Uses the CLI’s loopback bind, sandbox, and state permissions for Model Context Protocol (MCP) launches. With `--attach`, the server connects to the external endpoint over HTTP and leaves the external browser running when it disconnects.
+- Uses the CLI’s loopback bind, sandbox, and state permissions for Model Context Protocol (MCP) launches. With `--attach`, the server connects to the external HTTP, `ws://`, or `wss://` endpoint and leaves the external browser running when it disconnects.
 - Serves the live viewer (`view`, `handoff`, or MCP `browser_handoff`) only on `127.0.0.1`. Each viewer requires a random token on every route, rejects requests with a mismatched `Origin` header, and blocks framing.
 
 ### Check Windows permissions
@@ -38,12 +38,14 @@ If other accounts have access, open the folder’s **Properties**, select **Secu
 - `login --save` merges cookies and site storage into the managed `default` profile after confirmation. Declining discards the pending sign-in. If a cookie write fails, the command attempts to roll it back; a later storage error can leave the cookies in place.
 - Explicitly saved session-only cookies persist in `session-cookies.json`. Ordinary `login`, `restart`, and supervisor restarts keep session-cookie snapshots in memory.
 - `handoff.json` stores the pending message and target ID until completion, timeout, cancellation, or replacement. The viewer token is part of the URL and can appear in browser history, MCP output, and debug logs.
+- If Chrome issues an `x-devtools-auth-token`, `devtools-auth.json` stores the token and port. The CLI reuses it only for a `ws://` browser endpoint on `127.0.0.1` or `[::1]` at the same port, without user information or a query string. Running `stop` removes the file.
+- `status`, `ls`, `doctor`, and connection warnings mask user information and query strings. The URL path remains visible. The `url` command, `state.json`, process arguments, and MCP configuration can contain the full attachment URL. Keep these private.
 
 ### Operational recommendations
 
 - Don’t bind the CDP port to a public interface (`--bind 0.0.0.0`) on untrusted networks. Forward the loopback port over SSH (`ssh -N -L 9222:127.0.0.1:9222 user@host`) for remote access.
-- Don’t point `--profile` at your daily personal browser profile when AI agents or scripts drive Chrome. To reuse a running browser, pass its explicit CDP endpoint with `--attach` and keep that port on loopback or behind an SSH tunnel.
-- Attach only to a browser and endpoint you started yourself, and never expose an attached port on an untrusted network. `--attach` trusts the remote CDP endpoint completely and supports only plain HTTP, so connecting across a network sends every CDP command in clear text. `chrome-cdp` prints a warning to standard error when `--attach` resolves to a non-loopback host.
+- Don’t point `--profile` at your daily personal browser profile when AI agents or scripts drive Chrome. To reuse a running browser, enable `chrome://inspect/#remote-debugging` or pass an explicit CDP endpoint with `--attach`, keeping local ports on loopback or behind an SSH tunnel.
+- Attach only to a browser and endpoint you trust, and never expose an unauthenticated CDP port on an untrusted network. `--attach` trusts the remote CDP endpoint completely. Plain `http://` and `ws://` connections send every CDP command in clear text. Use an SSH tunnel or a TLS `wss://` endpoint across networks, and treat any `wss://` URL or query token as a credential. `chrome-cdp` prints a warning to standard error when `--attach` resolves to a non-loopback host.
 - Treat page content returned by `snap`, `text`, or `eval` as untrusted input when passing it to a large language model (LLM) to reduce prompt-injection risk.
 - Use `--extra-arg=--no-sandbox` only inside isolated containers that lack kernel user namespaces.
 - Verify downloaded release artifacts against the published `SHA256SUMS` file before installing (`sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS).

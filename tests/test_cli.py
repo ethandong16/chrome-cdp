@@ -817,7 +817,7 @@ def test_merge_login_to_default_targets_global_default_instance(
     assert stopped == [state.DEFAULT_INSTANCE]
 
 
-def test_attach_url_normalization() -> None:
+def test_attach_url_normalization(tmp_path: Path) -> None:
     assert common.normalize_attach_url("", 9333) == "http://127.0.0.1:9333"
     assert common.normalize_attach_url("9222") == "http://127.0.0.1:9222"
     assert common.normalize_attach_url("9222", 9333) == "http://127.0.0.1:9222"
@@ -826,11 +826,23 @@ def test_attach_url_normalization() -> None:
     assert common.attach_endpoint(common.normalize_attach_url("9222")) == ("127.0.0.1", 9222)
     assert (
         common.normalize_attach_url("ws://127.0.0.1:9222/devtools/browser/abc", 9222)
-        == "http://127.0.0.1:9222"
+        == "ws://127.0.0.1:9222/devtools/browser/abc"
     )
     assert (
         common.normalize_attach_url("ws://127.0.0.1:9222/devtools/browser/abc?token=x#frag", 9222)
+        == "ws://127.0.0.1:9222/devtools/browser/abc?token=x"
+    )
+    assert (
+        common.normalize_attach_url("ws://127.0.0.1:9222/devtools/page/TAB1#frag", 9222)
         == "http://127.0.0.1:9222"
+    )
+    assert (
+        common.normalize_attach_url("wss://cdp.example.test/devtools/browser?token=sec#frag", 9222)
+        == "wss://cdp.example.test/devtools/browser?token=sec"
+    )
+    assert common.attach_endpoint("wss://cdp.example.test/devtools/browser") == (
+        "cdp.example.test",
+        443,
     )
     assert (
         common.normalize_attach_url("http://127.0.0.1:9222/json/version?a=1#b", 9222)
@@ -840,6 +852,21 @@ def test_attach_url_normalization() -> None:
     assert common.normalize_attach_url("localhost:9333") == "http://localhost:9333"
     assert common.attach_endpoint("http://example.test:9555") == ("example.test", 9555)
 
+    prof_dir = tmp_path / "ext-profile"
+    prof_dir.mkdir()
+    (prof_dir / "DevToolsActivePort").write_text(
+        "9444\n/devtools/browser/uuid-144\n",
+        encoding="utf-8",
+    )
+    assert (
+        common.normalize_attach_url(str(prof_dir))
+        == "ws://127.0.0.1:9444/devtools/browser/uuid-144"
+    )
+    assert (
+        common.normalize_attach_url(str(prof_dir / "DevToolsActivePort"))
+        == "ws://127.0.0.1:9444/devtools/browser/uuid-144"
+    )
+
     with pytest.raises(server.ServerError, match="unsupported --attach scheme"):
         common.normalize_attach_url("https://example.test:9222", 9222)
     with pytest.raises(
@@ -847,6 +874,11 @@ def test_attach_url_normalization() -> None:
         match=r"invalid --attach port 0: expected 1\.\.65535 \(do not attach with --port 0\)",
     ):
         common.normalize_attach_url("0")
+    with pytest.raises(
+        server.ServerError,
+        match=r"invalid --attach port 0: expected 1\.\.65535 \(do not attach with --port 0\)",
+    ):
+        common.normalize_attach_url("", 0)
     with pytest.raises(
         server.ServerError,
         match=r"invalid --attach port 70000: expected 1\.\.65535 \(do not attach with --port 0\)",
@@ -914,11 +946,11 @@ def test_attach_records_and_detaches_external_browser(
 
     monkeypatch.setattr(
         server,
-        "endpoint_alive",
+        "probe_http_version",
         lambda port, bind="127.0.0.1", **_kw: (
-            {"Browser": "Chrome/131", "webSocketDebuggerUrl": endpoint}
+            ("ok", {"Browser": "Chrome/131", "webSocketDebuggerUrl": endpoint})
             if port == 9555 and bind == "127.0.0.1"
-            else None
+            else ("unreachable", None)
         ),
     )
     stopped: list[int] = []

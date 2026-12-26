@@ -18,6 +18,7 @@ from typing import Any
 
 from .. import (
     __version__,
+    attach,
     browser,
     cdp,
     contexts,
@@ -133,16 +134,31 @@ def _instance_summary(inst_name: str, directory: Path) -> dict[str, Any]:
     rss_kb = server.process_group_rss_kb(current.pid) if current.pid > 0 else None
     rss_mb = round(rss_kb / 1024.0, 1) if rss_kb is not None else None
     tab_count: int | None = None
-    with contextlib.suppress(server.ServerError):
-        targets = server.list_targets(current.port, bind=current.bind, timeout=1.0)
-        tab_count = sum(1 for item in targets if item.get("type") == "page")
+    if current.ws_only:
+        if current.endpoint.startswith("wss://") or attach.load_auth_token(
+            directory, current.endpoint
+        ):
+            with (
+                contextlib.suppress(cdp.CDPError, server.ServerError, OSError),
+                attach.connect_browser_ws(
+                    current.endpoint,
+                    instance_dir=directory,
+                    timeout=1.5,
+                ) as ws_client,
+            ):
+                ws_targets = attach.list_targets_ws(ws_client, timeout=1.5)
+                tab_count = sum(1 for item in ws_targets if item.get("type") == "page")
+    else:
+        with contextlib.suppress(server.ServerError):
+            target_items = server.list_targets(current.port, bind=current.bind, timeout=1.0)
+            tab_count = sum(1 for item in target_items if item.get("type") == "page")
     uptime_s = max(0.0, time.time() - current.started_at) if current.started_at else None
     return {
         "name": inst_name,
         "state": "running",
         "running": True,
         "pid": current.pid,
-        "url": current.endpoint_url,
+        "url": attach.redact_url(current.endpoint_url),
         "mode": mode,
         "rss_mb": rss_mb,
         "tabs": tab_count,
@@ -799,14 +815,17 @@ def cmd_status(args: argparse.Namespace) -> int:
                             "running": False,
                             "state": "unreachable",
                             "attached": True,
-                            "attach_url": current.attach_url,
+                            "attach_url": attach.redact_url(current.attach_url)
+                            if current.attach_url
+                            else None,
                             "state_path": str(state_path),
                         }
                     )
                 )
             else:
                 print(
-                    f"attached endpoint unreachable ({current.attach_url}); "
+                    f"attached endpoint unreachable "
+                    f"({attach.redact_url(current.attach_url or '')}); "
                     "start the external browser or re-run `chrome-cdp start --attach`"
                 )
             return 1
@@ -836,8 +855,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                     "pid": current.pid,
                     "port": current.port,
                     "bind": current.bind,
-                    "url": current.endpoint_url,
-                    "ws_url": ws_url,
+                    "url": attach.redact_url(current.endpoint_url),
+                    "ws_url": attach.redact_url(ws_url),
                     "browser": info.get("Browser", ""),
                     "headless": current.headless,
                     "gpu": current.gpu,
@@ -849,7 +868,9 @@ def cmd_status(args: argparse.Namespace) -> int:
                     "supervisor_pid": current.supervisor_pid,
                     "restart_count": current.restart_count,
                     "attached": current.attached,
-                    "attach_url": current.attach_url,
+                    "attach_url": attach.redact_url(current.attach_url)
+                    if current.attach_url
+                    else None,
                 }
             )
         )
@@ -860,12 +881,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         ("status", f"running ({mode})"),
         ("instance", current.name),
         ("pid", str(current.pid) if not current.attached else "-"),
-        ("url", current.endpoint_url),
-        ("ws_url", ws_url),
+        ("url", attach.redact_url(current.endpoint_url)),
+        ("ws_url", attach.redact_url(ws_url)),
         ("browser", info.get("Browser", "unknown")),
     ]
     if current.attached:
-        rows.append(("attach", current.attach_url or current.endpoint_url))
+        rows.append(("attach", attach.redact_url(current.attach_url or current.endpoint_url)))
     else:
         rows.append(("profile", current.user_data_dir))
         rows.append(("log", current.log_path))
@@ -1025,7 +1046,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     live, info = common.is_live(current)
     if settings.attach_url is not None:
         attach_host, attach_port = common.attach_endpoint(settings.attach_url)
-        port_ok = server.endpoint_alive(attach_port, bind=attach_host) is not None
+        port_ok = attach.check_endpoint_reachable(settings.attach_url)
         port_bind, port_number = attach_host, attach_port
     else:
         port_bind, port_number = settings.bind, settings.port
@@ -1060,6 +1081,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "pending-login.json",
         "session-cookies.json",
         "handoff.json",
+        "devtools-auth.json",
     ]
     if is_windows and directory.exists():
         file_names.extend(["chrome.log.1", "supervisor.log.1", "cache"])
@@ -1135,7 +1157,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "server": {
             "running": live,
             "pid": current.pid if live and current else None,
-            "url": current.endpoint_url if live and current else None,
+            "url": attach.redact_url(current.endpoint_url) if live and current else None,
             "browser": info.get("Browser") if live and info else None,
         },
         "port": {
@@ -1144,7 +1166,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "port": port_number,
         },
         "attach": (
-            {"url": settings.attach_url, "ok": port_ok} if settings.attach_url is not None else None
+            {"url": attach.redact_url(settings.attach_url), "ok": port_ok}
+            if settings.attach_url is not None
+            else None
         ),
         "state_dir": {
             "path": str(directory),
@@ -1189,11 +1213,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"chrome       FAIL ({chrome_error})")
     if live and current:
         pid_label = "-" if current.attached else str(current.pid)
-        print(f"server       running (pid {pid_label}, {current.endpoint_url})")
+        shown_ep = attach.redact_url(current.endpoint_url)
+        print(f"server       running (pid {pid_label}, {shown_ep})")
     else:
         print("server       stopped")
     if settings.attach_url is not None:
-        print(f"attach       {'ok' if port_ok else 'FAIL'} ({settings.attach_url})")
+        shown_att = attach.redact_url(settings.attach_url)
+        print(f"attach       {'ok' if port_ok else 'FAIL'} ({shown_att})")
     print(f"port         {'ok' if port_ok else 'IN USE'} ({port_bind}:{port_number})")
     if is_windows and dir_mode:
         if not acl:

@@ -97,6 +97,7 @@ By default, `chrome-cdp` uses a dedicated profile and listens on `127.0.0.1:9222
 | --- | --- |
 | Start Chrome before opening a page | `chrome-cdp start` |
 | Keep a separate profile for work | `chrome-cdp start work --port 0`, then add `--name work` to page commands. |
+| [Connect to a running browser](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#attach-to-an-existing-chrome) | `chrome-cdp start --attach 9222`. Run `chrome-cdp stop` to disconnect and leave Chrome open. |
 | Open a tab with separate cookies and storage | `chrome-cdp open https://example.com --isolated --snap` |
 | Close all isolated tabs in this instance | `chrome-cdp tabs prune --isolated` |
 | Discard a temporary session when a sequence finishes | `chrome-cdp run steps.json --isolated` |

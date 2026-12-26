@@ -19,7 +19,10 @@ def build_mcp_argv(args: argparse.Namespace, endpoint_url: str) -> tuple[str, li
     if extra_mcp and extra_mcp[0] == "--":
         extra_mcp = extra_mcp[1:]
 
-    flags = ["--browserUrl", endpoint_url]
+    endpoint_flag = (
+        "--wsEndpoint" if endpoint_url.startswith(("ws://", "wss://")) else "--browserUrl"
+    )
+    flags = [endpoint_flag, endpoint_url]
     if not getattr(args, "usage_statistics", False):
         flags.append("--no-usage-statistics")
     if not getattr(args, "performance_crux", False):
