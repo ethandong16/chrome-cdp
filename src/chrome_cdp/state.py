@@ -131,6 +131,7 @@ def tighten_permissions(directory: Path) -> None:
         "pending-login.json",
         "session-cookies.json",
         "handoff.json",
+        "devtools-auth.json",
     ):
         path = directory / name
         if not path.exists():
@@ -224,6 +225,7 @@ class State:
     max_memory_mb: int | None = None
     attached: bool = False
     attach_url: str | None = None
+    ws_only: bool = False
 
     @property
     def probe_host(self) -> str:
@@ -231,6 +233,8 @@ class State:
 
     @property
     def endpoint_url(self) -> str:
+        if self.attached and self.ws_only and self.endpoint:
+            return self.endpoint
         return server.format_http_url(self.probe_host, self.port)
 
     @classmethod
@@ -269,6 +273,8 @@ class State:
                 or supervisor_pid <= 1
             )
         ):
+            return None
+        if "ws_only" in raw and not isinstance(raw["ws_only"], bool):
             return None
         allowed = {item.name for item in fields(cls)}
         filtered = {key: value for key, value in raw.items() if key in allowed}

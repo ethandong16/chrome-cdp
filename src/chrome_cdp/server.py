@@ -557,19 +557,45 @@ def _local_http_read(url: str, *, method: str = "GET", timeout: float = 2.0) -> 
         return bytes(response.read())
 
 
+def probe_http_version(
+    port: int,
+    bind: str = "127.0.0.1",
+    timeout: float = 0.5,
+) -> tuple[str, dict[str, str] | None]:
+    """Classify a CDP HTTP ``/json/version`` endpoint.
+
+    Returns:
+      - ``("ok", info)`` when ``/json/version`` responds with valid JSON.
+      - ``("not_found", None)`` when a server answers HTTP 404 (such as Chrome 144+
+        ``chrome://inspect/#remote-debugging``).
+      - ``("unreachable", None)`` on connection failure or any other error.
+    """
+    url = f"{format_http_url(probe_host(bind), port)}/json/version"
+    try:
+        raw = _local_http_read(url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return "not_found", None
+        return "unreachable", None
+    except (urllib.error.URLError, OSError):
+        return "unreachable", None
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return "unreachable", None
+    if isinstance(data, dict):
+        return "ok", data
+    return "unreachable", None
+
+
 def endpoint_alive(
     port: int,
     bind: str = "127.0.0.1",
     timeout: float = 0.5,
 ) -> dict[str, str] | None:
     """Return ``/json/version`` for a live CDP endpoint, else ``None``."""
-    url = f"{format_http_url(probe_host(bind), port)}/json/version"
-    try:
-        raw = _local_http_read(url, timeout=timeout)
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-        return data if isinstance(data, dict) else None
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
+    kind, info = probe_http_version(port, bind=bind, timeout=timeout)
+    return info if kind == "ok" else None
 
 
 def list_targets(
