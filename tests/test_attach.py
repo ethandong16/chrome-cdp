@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from chrome_cdp import attach
+from chrome_cdp import attach, targets
 from chrome_cdp.cli import common
 
 
@@ -40,3 +40,18 @@ def test_auth_token_never_saved_for_remote_query_or_wss_and_urls_redact(
     err = capsys.readouterr().err
     assert "not a loopback address" in err
     assert "topsecret" not in err and "user:secret" not in err
+
+
+def test_pick_default_target_prefers_web_pages_over_extension_targets() -> None:
+    items = [
+        {"id": "1", "type": "page", "url": "chrome-extension://abc/bg.html", "title": "Ext"},
+        {"id": "2", "type": "page", "url": "chrome://settings/", "title": "Settings"},
+        {"id": "3", "type": "page", "url": "https://example.com/", "title": "Example"},
+    ]
+    assert targets.pick_default_target(items)["id"] == "3"
+
+    no_web = [
+        {"id": "1", "type": "page", "url": "chrome-extension://abc/bg.html", "title": "Ext"},
+        {"id": "2", "type": "page", "url": "about:blank", "title": ""},
+    ]
+    assert targets.pick_default_target(no_web)["id"] == "2"

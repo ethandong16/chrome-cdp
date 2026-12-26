@@ -9,9 +9,10 @@ kept in Python memory only and are never written to disk.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from . import cdp, server, targets
+from . import attach, cdp, server, targets
 
 # Storage.setCookies accepts CookieParam fields. ``session`` and ``size`` are
 # read-only outputs of Storage.getCookies and must not be sent back.
@@ -54,8 +55,17 @@ def connect_browser(
     bind: str = "127.0.0.1",
     *,
     timeout: float = 5.0,
+    instance_dir: Path | None = None,
 ) -> cdp.CDPClient:
     """Connect to the browser-level CDP endpoint."""
+    ws_state = attach.load_ws_only_state(instance_dir)
+    if ws_state is not None:
+        return attach.connect_browser_ws(
+            ws_state.endpoint,
+            instance_dir=instance_dir,
+            timeout=timeout,
+            allow_prompt=True,
+        )
     return cdp.CDPClient.connect(browser_ws_url(port, bind, timeout=timeout), timeout=timeout)
 
 

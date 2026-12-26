@@ -14,7 +14,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import auth, cdp, contexts, diagnostics, input_events, mock, server, snapshot, state, targets
+from . import (
+    attach,
+    auth,
+    cdp,
+    contexts,
+    diagnostics,
+    input_events,
+    mock,
+    server,
+    snapshot,
+    state,
+    targets,
+)
 
 _DIALOG_EVENTS = frozenset({"Page.javascriptDialogOpening"})
 _NETWORK_IDLE_WINDOW = 0.5
@@ -76,16 +88,50 @@ def wait_for_target_ready(
     *,
     bind: str = "127.0.0.1",
     timeout: float = 15.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> dict[str, Any]:
     """Wait until a newly created tab finishes its initial non-blank navigation."""
     raw_ws = str(target.get("webSocketDebuggerUrl") or "")
-    if not raw_ws:
+    target_id = str(target.get("id") or "")
+    ws_only = browser_client is not None or attach.load_ws_only_state(instance_dir) is not None
+    if not raw_ws and not (ws_only and target_id):
         return target
-    ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
     deadline = time.monotonic() + max(0.2, timeout)
     updated = dict(target)
     try:
-        with cdp.CDPClient.connect(ws_url, timeout=min(timeout, 5.0)) as client:
+        if ws_only and target_id:
+            if browser_client is not None:
+                session_cm: contextlib.AbstractContextManager[cdp.CDPClient] = (
+                    browser_client.attach_target(
+                        target_id,
+                        owns_browser=False,
+                        timeout=min(timeout, 5.0),
+                    )
+                )
+            else:
+                ws_state = attach.load_ws_only_state(instance_dir)
+                if ws_state is None:
+                    return updated
+                root = attach.connect_browser_ws(
+                    ws_state.endpoint,
+                    instance_dir=instance_dir,
+                    timeout=min(timeout, 5.0),
+                    allow_prompt=True,
+                )
+                try:
+                    session_cm = root.attach_target(
+                        target_id,
+                        owns_browser=True,
+                        timeout=min(timeout, 5.0),
+                    )
+                except BaseException:
+                    root.close()
+                    raise
+        else:
+            ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+            session_cm = cdp.CDPClient.connect(ws_url, timeout=min(timeout, 5.0))
+        with session_cm as client:
             client.send("Runtime.enable")
             while time.monotonic() < deadline:
                 res = client.send(
@@ -108,7 +154,7 @@ def wait_for_target_ready(
                     updated["title"] = str(val.get("title") or "")
                     break
                 time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
-    except (cdp.CDPError, OSError) as exc:
+    except (cdp.CDPError, server.ServerError, OSError) as exc:
         _debug(f"wait_for_target_ready skipped: {exc}")
     return updated
 
@@ -396,45 +442,86 @@ class BrowserPage:
         new_tab: bool = False,
         isolated: bool = False,
         timeout: float = 15.0,
+        browser_client: cdp.CDPClient | None = None,
     ) -> BrowserPage:
         """Connect to a page target over WebSocket."""
         if isolated and target_spec:
             raise BrowserError("--isolated cannot be combined with --target")
-        created_context_id: str | None = None
-        if isolated:
-            target = contexts.create_isolated_target(
-                port,
-                "about:blank",
-                bind=bind,
-                timeout=min(timeout, 5.0),
-            )
-            created_context_id = str(target.get("browserContextId") or "") or None
-        elif new_tab:
-            target = server.new_target(port, "about:blank", bind=bind, timeout=timeout)
-        else:
-            target = targets.resolve_target(
-                port,
-                bind=bind,
-                target_spec=target_spec,
+        ws_state = attach.load_ws_only_state(instance_dir)
+        use_browser_ws = browser_client is not None or ws_state is not None
+        owned_root: cdp.CDPClient | None = None
+        active_browser = browser_client
+        if use_browser_ws and active_browser is None and ws_state is not None:
+            owned_root = attach.connect_browser_ws(
+                ws_state.endpoint,
                 instance_dir=instance_dir,
-                create_if_empty=True,
+                timeout=timeout,
+                allow_prompt=True,
             )
-        target_id = str(target.get("id", ""))
-        raw_ws = str(target.get("webSocketDebuggerUrl", ""))
-        if not raw_ws:
-            if created_context_id:
-                with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
-                    contexts.dispose_browser_context(port, created_context_id, bind=bind)
-            raise BrowserError(
-                f"target {target_id[:8] or '?'} has no webSocketDebuggerUrl "
-                "(another DevTools client may hold exclusive access)"
-            )
-        ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
-        prev_active = (
-            state.get_active_target(instance_dir) if isolated and instance_dir is not None else None
-        )
+            active_browser = owned_root
+
+        created_context_id: str | None = None
+        ws_kwargs: dict[str, Any] = {}
+        if use_browser_ws:
+            ws_kwargs["instance_dir"] = instance_dir
+            ws_kwargs["browser_client"] = active_browser
         try:
-            client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+            if isolated:
+                target = contexts.create_isolated_target(
+                    port,
+                    "about:blank",
+                    bind=bind,
+                    timeout=min(timeout, 5.0),
+                    **ws_kwargs,
+                )
+                created_context_id = str(target.get("browserContextId") or "") or None
+            elif new_tab:
+                target = (
+                    targets.create_target(
+                        port,
+                        "about:blank",
+                        bind=bind,
+                        timeout=timeout,
+                        **ws_kwargs,
+                    )
+                    if use_browser_ws
+                    else server.new_target(port, "about:blank", bind=bind, timeout=timeout)
+                )
+            else:
+                resolve_kwargs: dict[str, Any] = {
+                    "bind": bind,
+                    "target_spec": target_spec,
+                    "instance_dir": instance_dir,
+                    "create_if_empty": True,
+                }
+                if active_browser is not None:
+                    resolve_kwargs["browser_client"] = active_browser
+                target = targets.resolve_target(port, **resolve_kwargs)
+            target_id = str(target.get("id", ""))
+            prev_active = (
+                state.get_active_target(instance_dir)
+                if isolated and instance_dir is not None
+                else None
+            )
+            if use_browser_ws and active_browser is not None:
+                if not target_id:
+                    raise BrowserError("browser returned a target without an id")
+                client = active_browser.attach_target(
+                    target_id,
+                    owns_browser=owned_root is not None,
+                    timeout=timeout,
+                )
+                owned_root = None
+            else:
+                raw_ws = str(target.get("webSocketDebuggerUrl", ""))
+                if not raw_ws:
+                    raise BrowserError(
+                        f"target {target_id[:8] or '?'} has no webSocketDebuggerUrl "
+                        "(another DevTools client may hold exclusive access)"
+                    )
+                ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+                client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+
             page = cls(
                 client,
                 target_id,
@@ -453,7 +540,14 @@ class BrowserPage:
         except BaseException:
             if created_context_id:
                 with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
-                    contexts.dispose_browser_context(port, created_context_id, bind=bind)
+                    contexts.dispose_browser_context(
+                        port,
+                        created_context_id,
+                        bind=bind,
+                        **ws_kwargs,
+                    )
+            if owned_root is not None:
+                owned_root.close()
             raise
         if instance_dir is not None and target_id:
             state.set_active_target(instance_dir, target_id)
@@ -469,8 +563,16 @@ class BrowserPage:
             snapshot.clear_cached_snapshot(self.instance_dir, self.target_id)
             if state.get_active_target(self.instance_dir) == self.target_id:
                 state.set_active_target(self.instance_dir, self._previous_active_target)
+        dispose_kwargs: dict[str, Any] = {}
+        if attach.load_ws_only_state(self.instance_dir) is not None:
+            dispose_kwargs["instance_dir"] = self.instance_dir
         with contextlib.suppress(contexts.ContextError, cdp.CDPError, OSError):
-            contexts.dispose_browser_context(self.port, ctx_id, bind=self.bind)
+            contexts.dispose_browser_context(
+                self.port,
+                ctx_id,
+                bind=self.bind,
+                **dispose_kwargs,
+            )
         self.browser_context_id = None
 
     @classmethod
@@ -482,6 +584,7 @@ class BrowserPage:
         *,
         instance_dir: Path | None = None,
         timeout: float = 15.0,
+        browser_client: cdp.CDPClient | None = None,
     ) -> Iterator[BrowserPage]:
         """Connect to a temporary tab in a disposable isolated ``BrowserContext``.
 
@@ -489,15 +592,33 @@ class BrowserPage:
         snapshot cache files for the temporary target on exit, and disposes the
         ``BrowserContext`` in ``finally``.
         """
-        with contexts.ephemeral_target(port, bind=bind, timeout=min(timeout, 5.0)) as target:
+        ws_only = browser_client is not None or attach.load_ws_only_state(instance_dir) is not None
+        eph_kwargs: dict[str, Any] = {}
+        if ws_only:
+            eph_kwargs["instance_dir"] = instance_dir
+            eph_kwargs["browser_client"] = browser_client
+        with contexts.ephemeral_target(
+            port,
+            bind=bind,
+            timeout=min(timeout, 5.0),
+            **eph_kwargs,
+        ) as target:
             target_id = str(target.get("id", ""))
             raw_ws = str(target.get("webSocketDebuggerUrl", ""))
-            if not raw_ws:
-                raise BrowserError(
-                    f"isolated target {target_id[:8] or '?'} has no webSocketDebuggerUrl"
+            shared_browser = target.get("_browser_client")
+            if ws_only and isinstance(shared_browser, cdp.CDPClient):
+                client = shared_browser.attach_target(
+                    target_id,
+                    owns_browser=False,
+                    timeout=timeout,
                 )
-            ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
-            client = cdp.CDPClient.connect(ws_url, timeout=timeout)
+            else:
+                if not raw_ws:
+                    raise BrowserError(
+                        f"isolated target {target_id[:8] or '?'} has no webSocketDebuggerUrl"
+                    )
+                ws_url = targets.rewrite_ws_url(raw_ws, bind, port)
+                client = cdp.CDPClient.connect(ws_url, timeout=timeout)
             context_id = str(target.get("browserContextId") or "") or None
             page = cls(
                 client,

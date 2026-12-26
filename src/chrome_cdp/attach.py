@@ -10,12 +10,15 @@ Supports three external Chrome DevTools Protocol endpoints:
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import socket
 import sys
 import urllib.parse
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from . import cdp, server, state
 
@@ -413,3 +416,112 @@ def load_ws_only_state(instance_dir: Path | None) -> state.State | None:
     if current is not None and current.attached and current.ws_only and current.endpoint:
         return current
     return None
+
+
+@contextlib.contextmanager
+def borrow_browser_client(
+    port: int,
+    bind: str = "127.0.0.1",
+    *,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
+    timeout: float = 15.0,
+) -> Iterator[cdp.CDPClient]:
+    """Yield an active browser-level ``CDPClient``, borrowing ``browser_client`` if supplied."""
+    if browser_client is not None:
+        yield browser_client
+        return
+    ws_state = load_ws_only_state(instance_dir)
+    if ws_state is not None:
+        client = connect_browser_ws(
+            ws_state.endpoint,
+            instance_dir=instance_dir,
+            timeout=timeout,
+            allow_prompt=True,
+        )
+        try:
+            yield client
+        finally:
+            client.close()
+        return
+    info = server.endpoint_alive(port, bind=bind, timeout=min(timeout, 2.0))
+    if not info or not info.get("webSocketDebuggerUrl"):
+        endpoint = server.format_http_url(server.probe_host(bind), port)
+        raise server.ServerError(f"no live CDP endpoint at {endpoint}")
+    raw_ws = str(info["webSocketDebuggerUrl"])
+    parsed = urllib.parse.urlparse(raw_ws)
+    host = server.probe_host(bind)
+    netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    rewritten = urllib.parse.urlunparse(
+        (parsed.scheme or "ws", netloc, parsed.path, parsed.params, parsed.query, "")
+    )
+    client = cdp.CDPClient.connect(rewritten, timeout=timeout)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def list_targets_ws(client: cdp.CDPClient, *, timeout: float = 5.0) -> list[dict[str, Any]]:
+    """List CDP targets via ``Target.getTargets`` in ``/json/list``-compatible format."""
+    raw = client.send("Target.getTargets", timeout=timeout)
+    infos = raw.get("targetInfos")
+    if not isinstance(infos, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for info in infos:
+        if not isinstance(info, dict):
+            continue
+        tid = str(info.get("targetId") or "")
+        if not tid:
+            continue
+        entry: dict[str, Any] = {
+            "id": tid,
+            "type": str(info.get("type") or ""),
+            "title": str(info.get("title") or ""),
+            "url": str(info.get("url") or ""),
+        }
+        if info.get("browserContextId"):
+            entry["browserContextId"] = str(info["browserContextId"])
+        if info.get("openerId"):
+            entry["openerId"] = str(info["openerId"])
+        items.append(entry)
+    return items
+
+
+def new_target_ws(
+    client: cdp.CDPClient,
+    target_url: str = "about:blank",
+    *,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Create a page target via ``Target.createTarget`` over a browser WebSocket."""
+    res = client.send("Target.createTarget", {"url": target_url}, timeout=timeout)
+    tid = str(res.get("targetId") or "")
+    if not tid:
+        raise server.ServerError("Target.createTarget returned no targetId")
+    return {
+        "id": tid,
+        "type": "page",
+        "title": "",
+        "url": target_url,
+    }
+
+
+def close_target_ws(client: cdp.CDPClient, target_id: str, *, timeout: float = 5.0) -> bool:
+    """Close ``target_id`` via ``Target.closeTarget``."""
+    try:
+        res = client.send("Target.closeTarget", {"targetId": target_id}, timeout=timeout)
+    except cdp.CDPError:
+        return False
+    success = res.get("success")
+    return bool(success) if isinstance(success, bool) else True
+
+
+def activate_target_ws(client: cdp.CDPClient, target_id: str, *, timeout: float = 5.0) -> bool:
+    """Bring ``target_id`` to the front via ``Target.activateTarget``."""
+    try:
+        client.send("Target.activateTarget", {"targetId": target_id}, timeout=timeout)
+    except cdp.CDPError:
+        return False
+    return True

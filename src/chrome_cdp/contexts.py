@@ -12,9 +12,10 @@ import os
 import sys
 import urllib.parse
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
-from . import cdp, server, session, targets
+from . import attach, cdp, server, session, targets
 
 
 class ContextError(server.ServerError):
@@ -39,30 +40,54 @@ def _build_target_descriptor(
     context_id: str,
     *,
     bind: str = "127.0.0.1",
+    ws_only: bool = False,
 ) -> dict[str, Any]:
     descriptor: dict[str, Any] = {}
-    try:
-        for item in server.list_targets(port, bind=bind, timeout=2.0):
-            if str(item.get("id", "")) == target_id:
-                descriptor = dict(item)
-                break
-    except server.ServerError as exc:
-        _debug(f"list_targets lookup after createTarget fell back to direct WS URL: {exc}")
+    if not ws_only:
+        try:
+            for item in server.list_targets(port, bind=bind, timeout=2.0):
+                if str(item.get("id", "")) == target_id:
+                    descriptor = dict(item)
+                    break
+        except server.ServerError as exc:
+            _debug(f"list_targets lookup after createTarget fell back to direct WS URL: {exc}")
 
     descriptor["id"] = target_id
     descriptor.setdefault("type", "page")
     if not descriptor.get("url"):
         descriptor["url"] = target_url
     descriptor.setdefault("title", "")
-    raw_ws = str(descriptor.get("webSocketDebuggerUrl") or "")
-    descriptor["webSocketDebuggerUrl"] = (
-        targets.rewrite_ws_url(raw_ws, bind, port)
-        if raw_ws
-        else _page_ws_url(port, target_id, bind=bind)
-    )
+    if not ws_only:
+        raw_ws = str(descriptor.get("webSocketDebuggerUrl") or "")
+        descriptor["webSocketDebuggerUrl"] = (
+            targets.rewrite_ws_url(raw_ws, bind, port)
+            if raw_ws
+            else _page_ws_url(port, target_id, bind=bind)
+        )
     descriptor["browserContextId"] = context_id
     descriptor["isolated"] = True
     return descriptor
+
+
+@contextlib.contextmanager
+def _open_or_borrow_browser(
+    port: int,
+    bind: str,
+    *,
+    timeout: float,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
+) -> Iterator[cdp.CDPClient]:
+    if browser_client is not None:
+        yield browser_client
+        return
+    with session.connect_browser(
+        port,
+        bind,
+        timeout=timeout,
+        instance_dir=instance_dir,
+    ) as client:
+        yield client
 
 
 def list_browser_contexts(
@@ -108,6 +133,8 @@ def annotate_targets(
     bind: str = "127.0.0.1",
     *,
     timeout: float = 3.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> list[dict[str, Any]]:
     """Annotate targets belonging to isolated ``BrowserContext`` instances.
 
@@ -120,7 +147,13 @@ def annotate_targets(
 
     copies = [dict(item) for item in items]
     try:
-        with session.connect_browser(port, bind, timeout=timeout) as client:
+        with _open_or_borrow_browser(
+            port,
+            bind,
+            timeout=timeout,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
             isolated_ids, _ = list_browser_contexts(client, timeout=timeout)
             if not isolated_ids:
                 return copies
@@ -155,10 +188,19 @@ def create_isolated_target(
     bind: str = "127.0.0.1",
     *,
     timeout: float = 5.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> dict[str, Any]:
     """Create a persistent-until-closed isolated ``BrowserContext`` and one page tab."""
+    ws_only = browser_client is not None or attach.load_ws_only_state(instance_dir) is not None
     try:
-        with session.connect_browser(port, bind, timeout=timeout) as client:
+        with _open_or_borrow_browser(
+            port,
+            bind,
+            timeout=timeout,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
             created_ctx = client.send(
                 "Target.createBrowserContext",
                 {"disposeOnDetach": False},
@@ -189,7 +231,14 @@ def create_isolated_target(
     except (cdp.CDPError, session.SessionCookieError, OSError, TimeoutError) as exc:
         raise ContextError(f"failed to create isolated tab: {exc}") from exc
 
-    return _build_target_descriptor(port, target_id, target_url, context_id, bind=bind)
+    return _build_target_descriptor(
+        port,
+        target_id,
+        target_url,
+        context_id,
+        bind=bind,
+        ws_only=ws_only,
+    )
 
 
 def dispose_browser_context(
@@ -198,12 +247,20 @@ def dispose_browser_context(
     bind: str = "127.0.0.1",
     *,
     timeout: float = 5.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> None:
     """Explicitly dispose an isolated ``BrowserContext`` and all its targets."""
     if not browser_context_id:
         return
     try:
-        with session.connect_browser(port, bind, timeout=timeout) as client:
+        with _open_or_borrow_browser(
+            port,
+            bind,
+            timeout=timeout,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
             client.send(
                 "Target.disposeBrowserContext",
                 {"browserContextId": browser_context_id},
@@ -252,10 +309,18 @@ def empty_isolated_contexts(
     candidate_ids: set[str] | None = None,
     closed_target_ids: set[str] | None = None,
     timeout: float = 3.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> list[str]:
     """Return isolated ``BrowserContext`` IDs that have no remaining open page tabs."""
     try:
-        with session.connect_browser(port, bind, timeout=timeout) as client:
+        with _open_or_borrow_browser(
+            port,
+            bind,
+            timeout=timeout,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
             return _select_empty_contexts(
                 client,
                 candidate_ids=candidate_ids,
@@ -274,6 +339,8 @@ def dispose_empty_contexts(
     candidate_ids: set[str] | None = None,
     closed_target_ids: set[str] | None = None,
     timeout: float = 5.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> list[str]:
     """Dispose every isolated ``BrowserContext`` with no remaining open page tabs.
 
@@ -282,7 +349,13 @@ def dispose_empty_contexts(
     browser's default profile context.
     """
     try:
-        with session.connect_browser(port, bind, timeout=timeout) as client:
+        with _open_or_borrow_browser(
+            port,
+            bind,
+            timeout=timeout,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
             to_dispose = _select_empty_contexts(
                 client,
                 candidate_ids=candidate_ids,
@@ -312,21 +385,33 @@ def ephemeral_target(
     bind: str = "127.0.0.1",
     *,
     timeout: float = 5.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield a fresh page target inside a disposable isolated ``BrowserContext``.
 
     Creates the context with ``disposeOnDetach=True`` so Chrome cleans it up even
     on an abrupt disconnect, and explicitly disposes the context in ``finally``.
     """
-    try:
-        browser_client = session.connect_browser(port, bind, timeout=timeout)
-    except (cdp.CDPError, session.SessionCookieError, OSError, TimeoutError) as exc:
-        raise ContextError(f"cannot connect to browser for isolated context: {exc}") from exc
+    ws_only = browser_client is not None or attach.load_ws_only_state(instance_dir) is not None
+    owns_client = browser_client is None
+    if browser_client is not None:
+        active_client = browser_client
+    else:
+        try:
+            active_client = session.connect_browser(
+                port,
+                bind,
+                timeout=timeout,
+                instance_dir=instance_dir,
+            )
+        except (cdp.CDPError, session.SessionCookieError, OSError, TimeoutError) as exc:
+            raise ContextError(f"cannot connect to browser for isolated context: {exc}") from exc
 
     context_id: str | None = None
     try:
         try:
-            created_ctx = browser_client.send(
+            created_ctx = active_client.send(
                 "Target.createBrowserContext",
                 {"disposeOnDetach": True},
                 timeout=timeout,
@@ -334,7 +419,7 @@ def ephemeral_target(
             context_id = str(created_ctx.get("browserContextId") or "")
             if not context_id:
                 raise ContextError("Target.createBrowserContext returned no browserContextId")
-            created_target = browser_client.send(
+            created_target = active_client.send(
                 "Target.createTarget",
                 {"url": "about:blank", "browserContextId": context_id},
                 timeout=timeout,
@@ -347,14 +432,23 @@ def ephemeral_target(
         except (cdp.CDPError, OSError, TimeoutError) as exc:
             raise ContextError(f"failed to create isolated context: {exc}") from exc
 
-        target = _build_target_descriptor(port, target_id, "about:blank", context_id, bind=bind)
+        target = _build_target_descriptor(
+            port,
+            target_id,
+            "about:blank",
+            context_id,
+            bind=bind,
+            ws_only=ws_only,
+        )
+        target["_browser_client"] = active_client
         yield target
     finally:
         if context_id:
             with contextlib.suppress(cdp.CDPError, OSError, TimeoutError):
-                browser_client.send(
+                active_client.send(
                     "Target.disposeBrowserContext",
                     {"browserContextId": context_id},
                     timeout=min(timeout, 3.0),
                 )
-        browser_client.close()
+        if owns_client:
+            active_client.close()

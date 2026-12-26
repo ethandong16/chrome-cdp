@@ -8,7 +8,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from . import server, state
+from . import attach, cdp, server, state
 
 _BLANK_URLS = frozenset({"about:blank", "chrome://newtab/", "chrome://newtab", "edge://newtab/"})
 _EXPLICIT_SCHEMES = (
@@ -74,14 +74,43 @@ def rewrite_ws_url(ws_url: str, bind: str, port: int) -> str:
     return urllib.parse.urlunparse((scheme, netloc, parsed.path, parsed.params, parsed.query, ""))
 
 
+def _default_target_priority(item: dict[str, Any]) -> int:
+    """Rank unpinned tabs so real web pages beat extension or WebUI pages."""
+    url = str(item.get("url") or "").strip().lower()
+    if url.startswith(("https://", "http://")):
+        return 0
+    if not url or url in _BLANK_URLS or url.startswith(("chrome://newtab", "edge://newtab")):
+        return 1
+    if url.startswith(("chrome-extension://", "devtools://", "edge://", "chrome://")):
+        return 3
+    return 2
+
+
+def pick_default_target(targets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Select the highest-priority open tab when no active target is pinned yet."""
+    best_idx = min(range(len(targets)), key=lambda idx: _default_target_priority(targets[idx]))
+    return targets[best_idx]
+
+
 def page_targets(
     port: int,
     bind: str = "127.0.0.1",
     *,
     include_all: bool = False,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
 ) -> list[dict[str, Any]]:
     """Return CDP page targets (or all targets when ``include_all=True``)."""
-    raw = server.list_targets(port, bind=bind)
+    if browser_client is not None or attach.load_ws_only_state(instance_dir) is not None:
+        with attach.borrow_browser_client(
+            port,
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        ) as client:
+            raw = attach.list_targets_ws(client)
+    else:
+        raw = server.list_targets(port, bind=bind)
     if include_all:
         return raw
     pages: list[dict[str, Any]] = []
@@ -92,6 +121,74 @@ def page_targets(
             continue
         pages.append(item)
     return pages
+
+
+def create_target(
+    port: int,
+    target_url: str = "about:blank",
+    bind: str = "127.0.0.1",
+    *,
+    timeout: float = 5.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
+) -> dict[str, Any]:
+    """Open a new tab via HTTP ``/json/new`` or ``Target.createTarget`` in WS-only mode."""
+    if browser_client is not None or attach.load_ws_only_state(instance_dir) is not None:
+        with attach.borrow_browser_client(
+            port,
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+            timeout=timeout,
+        ) as client:
+            return attach.new_target_ws(client, target_url, timeout=timeout)
+    if timeout != 5.0:
+        return server.new_target(port, target_url, bind=bind, timeout=timeout)
+    return server.new_target(port, target_url, bind=bind)
+
+
+def close_target(
+    port: int,
+    target_id: str,
+    bind: str = "127.0.0.1",
+    *,
+    timeout: float = 2.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
+) -> bool:
+    """Close a tab via HTTP ``/json/close`` or ``Target.closeTarget`` in WS-only mode."""
+    if browser_client is not None or attach.load_ws_only_state(instance_dir) is not None:
+        with attach.borrow_browser_client(
+            port,
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+            timeout=timeout,
+        ) as client:
+            return attach.close_target_ws(client, target_id, timeout=timeout)
+    return server.close_target(port, target_id, bind=bind)
+
+
+def activate_target(
+    port: int,
+    target_id: str,
+    bind: str = "127.0.0.1",
+    *,
+    timeout: float = 2.0,
+    instance_dir: Path | None = None,
+    browser_client: cdp.CDPClient | None = None,
+) -> bool:
+    """Focus a tab via HTTP ``/json/activate`` or ``Target.activateTarget`` in WS-only mode."""
+    if browser_client is not None or attach.load_ws_only_state(instance_dir) is not None:
+        with attach.borrow_browser_client(
+            port,
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+            timeout=timeout,
+        ) as client:
+            return attach.activate_target_ws(client, target_id, timeout=timeout)
+    return server.activate_target(port, target_id, bind=bind)
 
 
 def match_target(targets: list[dict[str, Any]], spec: str) -> dict[str, Any]:
@@ -151,9 +248,20 @@ def resolve_target(
     target_spec: str | None = None,
     instance_dir: Path | None = None,
     create_if_empty: bool = True,
+    browser_client: cdp.CDPClient | None = None,
 ) -> dict[str, Any]:
     """Choose the target tab for an operation."""
-    targets = page_targets(port, bind=bind)
+    ws_only = browser_client is not None or attach.load_ws_only_state(instance_dir) is not None
+    targets = (
+        page_targets(
+            port,
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        )
+        if ws_only
+        else page_targets(port, bind=bind)
+    )
     if target_spec:
         return match_target(targets, target_spec)
 
@@ -165,11 +273,21 @@ def resolve_target(
                     return item
 
     if targets:
-        return targets[0]
+        return pick_default_target(targets)
 
     if not create_if_empty:
         raise TargetError("browser has no open page tabs")
-    created = server.new_target(port, "about:blank", bind=bind)
+    created = (
+        create_target(
+            port,
+            "about:blank",
+            bind=bind,
+            instance_dir=instance_dir,
+            browser_client=browser_client,
+        )
+        if ws_only
+        else server.new_target(port, "about:blank", bind=bind)
+    )
     if instance_dir is not None and created.get("id"):
         state.set_active_target(instance_dir, str(created["id"]))
     return created

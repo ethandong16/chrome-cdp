@@ -7,7 +7,7 @@ import json
 import sys
 from typing import Any
 
-from .. import browser, contexts, server, snapshot, state, targets
+from .. import attach, browser, cdp, contexts, server, snapshot, state, targets
 from . import common
 
 
@@ -20,15 +20,27 @@ def cmd_tabs(args: argparse.Namespace) -> int:
         return 1
 
     active_id = state.get_active_target(directory)
+    ws_only = current.attached and current.ws_only
+    ws_kw: dict[str, Any] = {"instance_dir": directory} if ws_only else {}
 
+    shared = None
     try:
+        if ws_only:
+            shared = attach.connect_browser_ws(
+                current.endpoint, instance_dir=directory, allow_prompt=True
+            )
+            ws_kw["browser_client"] = shared
         if action in ("ls", "list"):
             items = contexts.annotate_targets(
                 targets.page_targets(
-                    current.port, bind=current.bind, include_all=bool(getattr(args, "all", False))
+                    current.port,
+                    bind=current.bind,
+                    include_all=bool(getattr(args, "all", False)),
+                    **ws_kw,
                 ),
                 current.port,
                 bind=current.bind,
+                **ws_kw,
             )
             if getattr(args, "json", False):
                 print(json.dumps(items, indent=2))
@@ -50,16 +62,28 @@ def cmd_tabs(args: argparse.Namespace) -> int:
         if action == "new":
             url = targets.normalize_url(getattr(args, "url", None) or "about:blank")
             isolated = bool(getattr(args, "isolated", False))
-            created = (
-                contexts.create_isolated_target(current.port, url, bind=current.bind)
-                if isolated
-                else server.new_target(current.port, url, bind=current.bind)
-            )
-            if url != "about:blank" and created.get("webSocketDebuggerUrl"):
+            if isolated:
+                created = contexts.create_isolated_target(
+                    current.port,
+                    url,
+                    bind=current.bind,
+                    **ws_kw,
+                )
+            elif ws_only:
+                created = targets.create_target(
+                    current.port,
+                    url,
+                    bind=current.bind,
+                    **ws_kw,
+                )
+            else:
+                created = server.new_target(current.port, url, bind=current.bind)
+            if url != "about:blank" and (ws_only or created.get("webSocketDebuggerUrl")):
                 created = browser.wait_for_target_ready(
                     current.port,
                     created,
                     bind=current.bind,
+                    **ws_kw,
                 )
             tid = str(created.get("id", ""))
             if tid:
@@ -72,19 +96,23 @@ def cmd_tabs(args: argparse.Namespace) -> int:
             return 0
 
         if action == "focus":
-            items = targets.page_targets(current.port, bind=current.bind)
+            items = targets.page_targets(current.port, bind=current.bind, **ws_kw)
             chosen = targets.match_target(items, str(args.target))
             tid = str(chosen.get("id", ""))
-            server.activate_target(current.port, tid, bind=current.bind)
+            if ws_only:
+                targets.activate_target(current.port, tid, bind=current.bind, **ws_kw)
+            else:
+                server.activate_target(current.port, tid, bind=current.bind)
             state.set_active_target(directory, tid)
             print(f"focused {tid[:8]}  {chosen.get('url', '')}")
             return 0
 
         if action == "close":
             items = contexts.annotate_targets(
-                targets.page_targets(current.port, bind=current.bind),
+                targets.page_targets(current.port, bind=current.bind, **ws_kw),
                 current.port,
                 bind=current.bind,
+                **ws_kw,
             )
             seen: set[str] = set()
             closed_ids: set[str] = set()
@@ -95,7 +123,12 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                 if tid in seen:
                     continue
                 seen.add(tid)
-                if server.close_target(current.port, tid, bind=current.bind):
+                closed_ok = (
+                    targets.close_target(current.port, tid, bind=current.bind, **ws_kw)
+                    if ws_only
+                    else server.close_target(current.port, tid, bind=current.bind)
+                )
+                if closed_ok:
                     closed_ids.add(tid)
                     snapshot.clear_cached_snapshot(directory, tid)
                     if tid == active_id:
@@ -111,6 +144,7 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                     bind=current.bind,
                     candidate_ids=affected_contexts,
                     closed_target_ids=closed_ids,
+                    **ws_kw,
                 )
                 if disposed:
                     print(f"disposed {len(disposed)} isolated context(s)")
@@ -120,9 +154,10 @@ def cmd_tabs(args: argparse.Namespace) -> int:
 
         if action == "prune":
             items = contexts.annotate_targets(
-                targets.page_targets(current.port, bind=current.bind),
+                targets.page_targets(current.port, bind=current.bind, **ws_kw),
                 current.port,
                 bind=current.bind,
+                **ws_kw,
             )
             isolated_only = bool(getattr(args, "isolated", False))
             prune_kwargs: dict[str, Any] = {
@@ -149,6 +184,7 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                         current.port,
                         bind=current.bind,
                         closed_target_ids=victim_ids,
+                        **ws_kw,
                     )
                 elif affected_dry:
                     would_dispose = contexts.empty_isolated_contexts(
@@ -156,6 +192,7 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                         bind=current.bind,
                         candidate_ids=affected_dry,
                         closed_target_ids=victim_ids,
+                        **ws_kw,
                     )
                 if not victims and not would_dispose:
                     print("nothing to prune")
@@ -174,7 +211,12 @@ def cmd_tabs(args: argparse.Namespace) -> int:
             for item in victims:
                 tid = str(item.get("id", ""))
                 iso_tag = "[isolated] " if item.get("isolated") else ""
-                if not server.close_target(current.port, tid, bind=current.bind):
+                closed_ok = (
+                    targets.close_target(current.port, tid, bind=current.bind, **ws_kw)
+                    if ws_only
+                    else server.close_target(current.port, tid, bind=current.bind)
+                )
+                if not closed_ok:
                     print(
                         f"error: failed to close {tid[:8]}  {iso_tag}{item.get('url', '')}",
                         file=sys.stderr,
@@ -197,6 +239,7 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                     bind=current.bind,
                     candidate_ids=None,
                     closed_target_ids=closed_ids,
+                    **ws_kw,
                 )
             elif affected_contexts:
                 disposed_contexts = contexts.dispose_empty_contexts(
@@ -204,6 +247,7 @@ def cmd_tabs(args: argparse.Namespace) -> int:
                     bind=current.bind,
                     candidate_ids=affected_contexts,
                     closed_target_ids=closed_ids,
+                    **ws_kw,
                 )
             if not victims and not disposed_contexts:
                 print("nothing to prune")
@@ -211,9 +255,12 @@ def cmd_tabs(args: argparse.Namespace) -> int:
             if disposed_contexts:
                 print(f"disposed {len(disposed_contexts)} isolated context(s)")
             return 1 if failures else 0
-    except (server.ServerError, targets.TargetError) as exc:
+    except (server.ServerError, targets.TargetError, cdp.CDPError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if shared is not None:
+            shared.close()
 
     print(f"error: unknown tabs action {action!r}", file=sys.stderr)
     return 1

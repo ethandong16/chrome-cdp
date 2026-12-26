@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from . import cdp, input_events, server, snapshot, state, targets
+from . import attach, cdp, input_events, server, snapshot, state, targets
 from .cdp import CDPClient
 
 VIEWER_HOST = "127.0.0.1"
@@ -292,6 +292,7 @@ class ViewerSession:
                 client.close()
 
     def _resolve_ws_url(self) -> tuple[str, str, str, str]:
+        ws_state = attach.load_ws_only_state(self.instance_dir)
         target = targets.resolve_target(
             self.port,
             bind=self.bind,
@@ -302,6 +303,13 @@ class ViewerSession:
         target_id = str(target.get("id") or "")
         if not target_id:
             raise ViewerError("browser returned a page target without an id")
+        if ws_state is not None:
+            return (
+                target_id,
+                ws_state.endpoint,
+                str(target.get("url") or ""),
+                str(target.get("title") or ""),
+            )
         raw_ws = str(target.get("webSocketDebuggerUrl") or "")
         if not raw_ws:
             raise ViewerError(
@@ -316,11 +324,26 @@ class ViewerSession:
             str(target.get("title") or ""),
         )
 
+    def _open_page_client(self, ws_url: str, target_id: str) -> CDPClient:
+        if attach.load_ws_only_state(self.instance_dir) is not None:
+            root = attach.connect_browser_ws(
+                ws_url,
+                instance_dir=self.instance_dir,
+                timeout=5.0,
+                allow_prompt=True,
+            )
+            try:
+                return root.attach_target(target_id, owns_browser=True, timeout=5.0)
+            except BaseException:
+                root.close()
+                raise
+        return CDPClient.connect(ws_url, timeout=5.0)
+
     def _connect_locked(self) -> CDPClient:
         if self._client is not None:
             return self._client
         target_id, ws_url, target_url, target_title = self._resolve_ws_url()
-        client = CDPClient.connect(ws_url, timeout=5.0)
+        client = self._open_page_client(ws_url, target_id)
         try:
             with contextlib.suppress(cdp.CDPCommandError):
                 client.send("Page.enable", timeout=5.0)
@@ -428,7 +451,8 @@ class ViewerSession:
         try:
             with self._lock:
                 ws_url = self._ws_url
-            if not ws_url:
+                target_id = self._target_id
+            if not ws_url or not target_id:
                 target_id, ws_url, target_url, target_title = self._resolve_ws_url()
                 with self._lock:
                     if not self._target_id:
@@ -439,7 +463,7 @@ class ViewerSession:
                         self._target_url = target_url
                     if not self._target_title:
                         self._target_title = target_title
-            stream_client = CDPClient.connect(ws_url, timeout=5.0)
+            stream_client = self._open_page_client(ws_url, target_id)
             with contextlib.suppress(cdp.CDPCommandError):
                 stream_client.send("Page.enable", timeout=5.0)
             stream_client.send(
