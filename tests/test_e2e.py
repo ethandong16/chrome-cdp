@@ -332,6 +332,35 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert still["pid"] == st2["pid"]
         run_cli("rm", "external")
 
+        step("1c browser WebSocket, replaced references, and partial occlusion")
+        external = ("--name", "external")
+        run_cli("start", "external", "--attach", st2["ws_url"])
+        run_cli("open", local_site, *external)
+        nodes = json.loads(run_cli("snap", "--json", *external).stdout)["nodes"]
+        button = next(n["ref"] for n in nodes if n["name"] == "Save Profile" and n["ref"])
+        # Retain the detached DOM node so this also works before Chrome collects it.
+        run_cli(
+            "eval",
+            """(() => {
+              window.oldButton = document.querySelector('button[type=submit]');
+              const fresh = oldButton.cloneNode(true);
+              fresh.style.cssText = 'position:fixed;top:100px;left:100px;width:160px;height:40px';
+              oldButton.replaceWith(fresh);
+              const cover = document.createElement('div');
+              cover.style.cssText = 'position:fixed;top:100px;left:160px;width:40px;height:40px';
+              document.body.append(cover);
+            })()""",
+            *external,
+        )
+        assert "Hello old-value" in run_cli("click", button, *external).stdout
+        for ext, signature in (("webp", b"RIFF"), ("jpg", b"\xff\xd8")):
+            crop = tmp_path / f"button.{ext}"
+            run_cli("shot", str(crop), "--ref", button, "--quality", "85", *external)
+            assert crop.read_bytes().startswith(signature)
+        run_cli("stop", "external")
+        run_cli("rm", "external")
+        assert json.loads(run_cli("status", "--json").stdout)["pid"] == st2["pid"]
+
         step("2 snap baseline")
         # 2. Open + full snap, then interactive snap must NOT corrupt full diff baseline.
         r_open = run_cli("open", local_site, "--snap", "--stats")
