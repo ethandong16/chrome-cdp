@@ -6,6 +6,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ### Added
 - Use `--attach` with Chrome’s remote debugging server, a profile directory containing `DevToolsActivePort`, or a browser WebSocket URL (`ws://` or `wss://`). Native and slim MCP sessions reuse the approved browser connection. When Chrome issues a local approval token, the CLI caches it for the same loopback port until you run `stop`.
+- Capture a single element with `shot --ref e4` or the `ref` option in `browser_shot` and `run` screenshot steps. The output filename determines the format unless you specify one. JPEG and WebP quality must be an integer from 0 through 100.
 
 ### Changed
 - When a page replaces a control without changing its URL, actions reuse the reference if exactly one control has the same role and accessible name. If several controls match, the error lists their references.

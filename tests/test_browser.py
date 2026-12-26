@@ -3219,3 +3219,101 @@ def test_stale_ref_self_heals_on_same_url_without_clobbering_baseline_and_blocks
     live_url["value"] = "https://spa.test/danger-zone"
     with pytest.raises(browser.BrowserError, match="ref 'e1' is stale"):
         page.click("e1", diff=False)
+
+
+def test_shot_format_inference_ref_cropping_and_validation(tmp_path: Path) -> None:
+    from chrome_cdp import mcp_native, pipeline, snapshot, state
+
+    assert browser.infer_shot_format(None, Path("hero.webp")) == "webp"
+    assert browser.infer_shot_format(None, Path("hero.JPG")) == "jpeg"
+    assert browser.infer_shot_format(None, Path("hero.png")) == "png"
+    assert browser.infer_shot_format("webp", Path("hero.png")) == "webp"
+
+    snap = snapshot.Snapshot(
+        url="https://app.test/",
+        title="App",
+        nodes=[
+            snapshot.SnapshotNode(
+                ref="e1",
+                role="button",
+                name="Card",
+                interactive=True,
+                backend_node_id=55,
+            )
+        ],
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T_SHOT", snap)
+
+    captured_params: list[dict[str, Any]] = []
+
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": params.get("backendNodeId")}}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "obj-55"}}
+        if method == "Runtime.callFunctionOn":
+            return {
+                "result": {
+                    "value": {"x": 12.0, "y": 24.0, "width": 160.0, "height": 80.0, "scale": 1}
+                }
+            }
+        if method == "Page.captureScreenshot":
+            captured_params.append(dict(params))
+            return {"data": "UklGRg=="}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T_SHOT", instance_dir=tmp_path)
+
+    with pytest.raises(browser.BrowserError, match="cannot combine --ref with --selector"):
+        page.shot(ref="e1", selector="#card")
+    with pytest.raises(browser.BrowserError, match="--full-page cannot be combined"):
+        page.shot(full_page=True, ref="e1")
+    with pytest.raises(browser.BrowserError, match="between 0 and 100"):
+        page.shot(fmt="webp", quality=120)
+
+    out_webp = tmp_path / "card.webp"
+    sres = page.shot(out_webp, ref="e1", quality=75)
+    assert sres.fmt == "webp"
+    assert captured_params[-1] == {
+        "format": "webp",
+        "quality": 75,
+        "clip": {"x": 12.0, "y": 24.0, "width": 160.0, "height": 80.0, "scale": 1.0},
+        "captureBeyondViewport": True,
+    }
+
+    report = pipeline.run_pipeline(
+        page,
+        [{"shot": {"path": str(tmp_path / "pipe.jpg"), "ref": "e1", "quality": 80}}],
+    )
+    assert report["ok"] is True
+    assert captured_params[-1]["format"] == "jpeg"
+    assert captured_params[-1]["quality"] == 80
+    for invalid in (True, 2.5, "85", -1, 101):
+        invalid_report = pipeline.run_pipeline(page, [{"shot": {"quality": invalid}}])
+        assert invalid_report["ok"] is False
+
+    srv = mcp_native.NativeMCPServer(
+        lambda: (
+            state.State(
+                pid=12345,
+                port=9222,
+                bind="127.0.0.1",
+                endpoint="ws://127.0.0.1:9222/devtools/browser/test",
+                user_data_dir=str(tmp_path),
+                log_path=str(tmp_path / "chrome.log"),
+                chrome="/usr/bin/google-chrome",
+            ),
+            tmp_path,
+        ),
+        slim=False,
+    )
+    bad = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "browser_shot", "arguments": {"ref": "e1", "selector": "#x"}},
+        }
+    )
+    assert bad is not None and bad["error"]["code"] == -32602

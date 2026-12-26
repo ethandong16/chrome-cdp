@@ -77,6 +77,27 @@ def _format_upload_label(abs_files: Sequence[str]) -> str:
     return f"{len(abs_files)} files"
 
 
+def infer_shot_format(fmt: str | None, path: Path | None = None) -> str:
+    """Resolve screenshot format from explicit ``fmt`` or ``path`` extension."""
+    if fmt is not None and fmt.strip():
+        fmt_lower = fmt.strip().lower()
+        if fmt_lower == "jpg":
+            fmt_lower = "jpeg"
+    elif path is not None:
+        ext = path.suffix.lower()
+        if ext in (".jpg", ".jpeg"):
+            fmt_lower = "jpeg"
+        elif ext == ".webp":
+            fmt_lower = "webp"
+        else:
+            fmt_lower = "png"
+    else:
+        fmt_lower = "png"
+    if fmt_lower not in ("png", "jpeg", "webp"):
+        raise BrowserError(f"unsupported screenshot format {fmt!r}: use png, jpeg, or webp")
+    return fmt_lower
+
+
 def _is_stale_node_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return (
@@ -3714,23 +3735,68 @@ class BrowserPage:
         )
         return str(out or "")
 
+    def _clip_for_backend_node(self, backend_id: int) -> dict[str, float]:
+        self.enable("DOM")
+        resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
+        object_id = _as_dict(resolved.get("object")).get("objectId")
+        if not object_id:
+            raise BrowserError(f"element (backendNodeId={backend_id}) is no longer in the DOM")
+        try:
+            call = self.client.send(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": object_id,
+                    "functionDeclaration": (
+                        "function() {"
+                        "  const el = this.nodeType === 3 ? this.parentElement : this;"
+                        "  if (!el || !el.getBoundingClientRect) return null;"
+                        "  el.scrollIntoView({block:'center', inline:'center'});"
+                        "  const r = el.getBoundingClientRect();"
+                        "  return {x: r.left + window.scrollX, y: r.top + window.scrollY,"
+                        "    width: Math.max(1, r.width), height: Math.max(1, r.height),"
+                        "    scale: 1};"
+                        "}"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+        finally:
+            self._release_object(object_id)
+        clip = _as_dict(call.get("result")).get("value")
+        if not isinstance(clip, dict):
+            raise BrowserError("target element has no bounding box")
+        return {
+            "x": float(clip.get("x", 0.0)),
+            "y": float(clip.get("y", 0.0)),
+            "width": float(clip.get("width", 1.0)),
+            "height": float(clip.get("height", 1.0)),
+            "scale": float(clip.get("scale", 1.0)),
+        }
+
     def shot(
         self,
         path: Path | None = None,
         *,
         full_page: bool = False,
-        fmt: str = "png",
+        fmt: str | None = None,
         quality: int | None = None,
         som: bool = False,
         max_marks: int = 120,
         selector: str | None = None,
+        ref: str | None = None,
     ) -> ShotResult:
         """Capture a screenshot, optionally annotated with Set-of-Marks (SoM) overlays."""
-        fmt_lower = fmt.lower()
-        if fmt_lower == "jpg":
-            fmt_lower = "jpeg"
-        if fmt_lower not in ("png", "jpeg", "webp"):
-            raise BrowserError(f"unsupported screenshot format {fmt!r}: use png, jpeg, or webp")
+        if ref and selector:
+            raise BrowserError("shot cannot combine --ref with --selector")
+        if full_page and (ref or selector):
+            raise BrowserError("shot --full-page cannot be combined with --ref or --selector")
+        fmt_lower = infer_shot_format(fmt, path)
+        if quality is not None and (
+            isinstance(quality, bool) or not isinstance(quality, int) or not 0 <= quality <= 100
+        ):
+            raise BrowserError(
+                f"screenshot quality must be an integer between 0 and 100 (got {quality!r})"
+            )
 
         self.enable("Page")
         self.enable("Runtime")
@@ -3759,8 +3825,12 @@ class BrowserPage:
         try:
             params: dict[str, Any] = {"format": fmt_lower}
             if quality is not None and fmt_lower in ("jpeg", "webp"):
-                params["quality"] = max(0, min(100, int(quality)))
-            if selector:
+                params["quality"] = int(quality)
+            if ref:
+                backend_id, _ = self._resolve_backend_node_id(ref=ref)
+                params["clip"] = self._clip_for_backend_node(backend_id)
+                params["captureBeyondViewport"] = True
+            elif selector:
                 clip = self.eval_js(
                     _shadow_query_js(
                         selector,

@@ -272,11 +272,12 @@ Choose a condition that indicates when the page is ready. The default timeout fo
 
 ```bash
 chrome-cdp shot page.png --full-page
-chrome-cdp shot heading.webp --selector h1 --format webp
+chrome-cdp shot card.webp --ref e4 --quality 80
+chrome-cdp shot heading.webp --selector h1
 chrome-cdp shot controls.png --som
 ```
 
-`shot` saves `chrome-cdp-shot.png` in the current directory by default. Specify `--format png`, `jpeg`, `jpg`, or `webp` to choose the encoding. Use `--quality` for JPEG or WebP. `--base64` prints the encoded image and skips the default file. An explicit path can overwrite an existing file.
+`shot` saves `chrome-cdp-shot.png` in the current directory by default. When you provide a path ending in `.png`, `.jpg`, `.jpeg`, or `.webp`, `shot` selects the matching format unless you override it with `--format png`, `jpeg`, `jpg`, or `webp`. Use `--quality` (`0` through `100`) for JPEG or WebP, and `--ref` or `--selector` to capture a single element. `--base64` prints the encoded image and skips the default file. An explicit path can overwrite an existing file.
 
 `snap` shows `[cN]` coordinate hints for canvas, WebGL, complex SVG, and cross-origin frames. To hide them, use `--no-vision-hints`. `shot --som` temporarily numbers controls (`[mN]`) and visual regions (`[cN]`), including controls in open shadow roots and same-origin frames. It removes the overlay after capture. Use `--max-marks` to change the limit of 120. `chrome-cdp click m3` and `chrome-cdp click c1` use saved coordinates, so take a new screenshot if the page moves.
 
@@ -372,7 +373,7 @@ Use `*` and `?` as wildcards or prefix a regular expression with `regex:`. Narro
 | `browser_text` | Extract visible text, optionally as Markdown. |
 | `browser_eval` | Evaluate a JavaScript expression in the page. |
 | `browser_wait` | Wait for a condition. Use `stable` and `stable_ms` to wait for the page to settle. |
-| `browser_shot` | Capture an image. Set `som` to mark controls. |
+| `browser_shot` | Capture an image. Set `ref` or `selector` to capture one element, or `som` to mark controls. Use `quality` from 0 through 100 for JPEG or WebP. |
 | `browser_tabs` | List, open, select, close, or prune tabs. `new` and `prune` accept `isolated`. |
 | `browser_handoff` | Show a message and wait for someone to click Done. In slim mode, use the CLI `handoff` command. |
 | `browser_console` | Read console messages and page errors. |

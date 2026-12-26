@@ -27,7 +27,7 @@ The following results came from the 30-row dashboard on Chrome 158.0.8127.107.
 
 - Cold start (`--port 0`): `177.5 ms`; warm `open`: `92.0 ms`.
 - Four sequential CLI calls compared with one `run` pipeline: `566.8 ms` compared with `366.4 ms`.
-- MCP schema size: `--native` with 12 tools uses `26,400` characters; `--slim` with four tools uses `4,594` characters.
+- MCP schema size: `--native` with 12 tools uses `26,582` characters; `--slim` with four tools uses `4,594` characters.
 
 This synthetic page runs over loopback and has a small, predictable DOM. When most of a page’s accessibility tree changes at once, `chrome-cdp` returns a full snapshot instead of a short diff.
 

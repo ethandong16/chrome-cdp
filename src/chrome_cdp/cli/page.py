@@ -610,10 +610,11 @@ def cmd_text(args: argparse.Namespace) -> int:
 
 def cmd_shot(args: argparse.Namespace) -> int:
     def _do() -> int:
-        fmt = "jpeg" if args.format == "jpg" else args.format
+        explicit_path = Path(args.path).expanduser() if args.path else None
+        fmt = browser.infer_shot_format(getattr(args, "format", None), explicit_path)
         out_path: Path | None
-        if args.path:
-            out_path = Path(args.path).expanduser()
+        if explicit_path is not None:
+            out_path = explicit_path
         elif args.base64:
             out_path = None
         else:
@@ -628,6 +629,7 @@ def cmd_shot(args: argparse.Namespace) -> int:
                 som=bool(args.som),
                 max_marks=int(args.max_marks),
                 selector=args.selector,
+                ref=getattr(args, "ref", None),
             )
 
         if args.json:
@@ -1249,6 +1251,10 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     )
     shot_p.add_argument("--full-page", action="store_true", help="capture the full scrollable page")
     shot_p.add_argument(
+        "--ref",
+        help="capture only the element matching a cached reference such as e1",
+    )
+    shot_p.add_argument(
         "--selector",
         help=(
             "capture only the element matching a CSS selector (supports >>> for open shadow roots)"
@@ -1257,10 +1263,14 @@ def register_page_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     shot_p.add_argument(
         "--format",
         choices=("png", "jpeg", "jpg", "webp"),
-        default="png",
-        help="image format (default: png)",
+        default=None,
+        help="image format (default: inferred from path extension, or png)",
     )
-    shot_p.add_argument("--quality", type=int, help="compression quality for JPEG or WebP")
+    shot_p.add_argument(
+        "--quality",
+        type=int,
+        help="compression quality from 0 to 100 for JPEG or WebP",
+    )
     shot_p.add_argument(
         "--base64",
         action="store_true",

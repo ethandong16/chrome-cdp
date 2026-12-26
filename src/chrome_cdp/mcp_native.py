@@ -503,6 +503,7 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
                         "quality": {"type": "integer"},
                         "som": {"type": "boolean"},
                         "selector": {"type": "string"},
+                        "ref": {"type": "string"},
                     }
                 ),
             ]
@@ -817,6 +818,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
                 "som": {"type": "boolean", "description": "Draw Set-of-Marks overlay"},
                 "max_marks": {"type": "integer", "description": "Max SoM boxes (default 120)"},
                 "full_page": {"type": "boolean"},
+                "ref": {"type": "string", "description": "Crop to cached element ref"},
                 "selector": {"type": "string"},
                 "format": {"type": "string", "enum": ["png", "jpeg", "webp"]},
                 "quality": {"type": "integer", "description": "0-100 for jpeg/webp"},
@@ -1866,15 +1868,17 @@ class NativeMCPServer:
 
         if name == "browser_shot":
             shot_path = Path(str(args["path"])).expanduser() if args.get("path") else None
+            raw_fmt = str(args["format"]) if args.get("format") is not None else None
             with self._connect(args) as page:
                 sres = page.shot(
                     shot_path,
                     full_page=bool(args.get("full_page", False)),
-                    fmt=str(args.get("format", "png")),
+                    fmt=raw_fmt,
                     quality=int(args["quality"]) if args.get("quality") is not None else None,
                     som=bool(args.get("som", False)),
                     max_marks=int(args.get("max_marks", 120)),
                     selector=str(args["selector"]) if args.get("selector") is not None else None,
+                    ref=str(args["ref"]) if args.get("ref") is not None else None,
                 )
             content: list[dict[str, Any]] = [
                 {"type": "image", "data": sres.base64_data, "mimeType": sres.mime_type}
@@ -2105,6 +2109,17 @@ class NativeMCPServer:
                         return "browser_act scroll cannot combine 'text' with ref, selector, or xy"
             else:
                 return f"unknown browser_act action: {action!r}"
+        elif name == "browser_shot":
+            if args.get("ref") is not None and args.get("selector") is not None:
+                return "browser_shot cannot combine 'ref' with 'selector'"
+            if args.get("full_page") is True and (
+                args.get("ref") is not None or args.get("selector") is not None
+            ):
+                return "browser_shot cannot combine 'full_page' with 'ref' or 'selector'"
+            if args.get("quality") is not None:
+                q = args["quality"]
+                if isinstance(q, bool) or not isinstance(q, int) or not (0 <= q <= 100):
+                    return "browser_shot 'quality' must be an integer between 0 and 100"
         elif name == "browser_handoff":
             message = args.get("message")
             if not isinstance(message, str) or not message.strip():

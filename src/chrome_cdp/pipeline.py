@@ -169,7 +169,7 @@ _STEP_KEYS: dict[str, frozenset[str]] = {
     ),
     "eval": frozenset({"expr", "expression", "await"}),
     "text": frozenset({"selector", "markdown"}),
-    "shot": frozenset({"path", "full_page", "format", "quality", "som", "selector"}),
+    "shot": frozenset({"path", "full_page", "format", "quality", "som", "selector", "ref"}),
 }
 
 
@@ -502,13 +502,15 @@ def _exec_action(
         opts = {"path": payload} if isinstance(payload, str) else dict(payload)
         shot_path = Path(opts["path"]).expanduser() if opts.get("path") else None
         raw_q = opts.get("quality")
+        raw_fmt = str(opts["format"]) if opts.get("format") is not None else None
         sres = page.shot(
             shot_path,
             full_page=bool(opts.get("full_page", False)),
-            fmt=str(opts.get("format", "png")),
-            quality=int(raw_q) if raw_q is not None else None,
+            fmt=raw_fmt,
+            quality=raw_q,
             som=bool(opts.get("som", False)),
             selector=opts.get("selector"),
+            ref=str(opts["ref"]) if opts.get("ref") is not None else None,
         )
         summary = f"shot ({len(sres.data)} bytes)" + (f" -> {shot_path}" if shot_path else "")
         out = {
