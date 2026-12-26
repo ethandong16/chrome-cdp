@@ -329,20 +329,24 @@ def test_attach_diagnostics_never_print_url_credentials(
 ) -> None:
     monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
     srv = _InspectMockServer()
-    url = f"ws://alice:private@127.0.0.1:{srv.port}/devtools/browser?key=confidential"
+    # Use credential sentinels that cannot collide with platform path names
+    # such as macOS /private/var in captured diagnostics output.
+    password = "s3cr3t-pass"
+    key = "s3cr3t-key"
+    url = f"ws://alice:{password}@127.0.0.1:{srv.port}/devtools/browser?key={key}"
     try:
         assert cli.main(["start", "--attach", url]) == 0
         for cmd in (["status"], ["ls"], ["doctor", "--attach", url]):
             assert cli.main([*cmd, "--json"]) == 0
             out, err = capsys.readouterr()
-            assert "private" not in out + err and "confidential" not in out + err
+            assert password not in out + err and key not in out + err
             assert "<redacted>" in out
         assert cli.main(["url", "--ws"]) == 0
         assert capsys.readouterr().out.strip() == url
         assert cli.main(["stop"]) == 0
         assert cli.main(["start", "--attach", url.replace("/devtools/browser", "/missing")]) == 1
         err = capsys.readouterr().err
-        assert "private" not in err and "confidential" not in err
+        assert password not in err and key not in err
     finally:
         srv.close()
 
