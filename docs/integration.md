@@ -230,7 +230,7 @@ Use `--attach` to control a browser you already started. Choose an unused instan
 
 When `/json/version` returns HTTP 404, the CLI tries the browser WebSocket at `/devtools/browser` on the same host and port. You can also pass a profile directory or the path to its `DevToolsActivePort` file. The CLI reads only the path you specify.
 
-Separate CLI commands reconnect. If Chrome returns an `x-devtools-auth-token` header, the CLI saves the token in [`devtools-auth.json`](state-files.md) for the same loopback port. Chrome can ask again if the token expires or the browser restarts.
+In `mcp --native` and `mcp --slim`, page and tab tools share the approved WebSocket. Separate CLI commands reconnect. If Chrome returns an `x-devtools-auth-token` header, the CLI saves the token in [`devtools-auth.json`](state-files.md) for the same loopback port. Chrome can ask again if the token expires or the browser restarts.
 
 ### Connect through a dedicated debug port
 

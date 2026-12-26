@@ -5,7 +5,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 ## [Unreleased]
 
 ### Added
-- Use `--attach` with Chrome’s remote debugging server, a profile directory containing `DevToolsActivePort`, or a browser WebSocket URL (`ws://` or `wss://`). When Chrome issues a local approval token, the CLI caches it for the same loopback port until you run `stop`.
+- Use `--attach` with Chrome’s remote debugging server, a profile directory containing `DevToolsActivePort`, or a browser WebSocket URL (`ws://` or `wss://`). Native and slim MCP sessions reuse the approved browser connection. When Chrome issues a local approval token, the CLI caches it for the same loopback port until you run `stop`.
 
 ### Changed
 - If you haven’t selected a tab, the CLI prefers web pages over extensions and browser settings. The DevTools MCP bridge passes browser WebSocket URLs to `--wsEndpoint`.

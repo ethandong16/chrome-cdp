@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import socket
 import struct
@@ -13,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from chrome_cdp import attach, cdp, cli, state, targets
+from chrome_cdp import attach, cdp, cli, mcp_native, state, targets
 from chrome_cdp.cli import common, mcp_cmd
 
 
@@ -297,6 +298,32 @@ def test_chrome_144_inspect_404_fallback_token_cache_cli_and_doctor(
         srv.close()
 
 
+@pytest.mark.parametrize("mode", ["--native", "--slim"])
+def test_mcp_first_attach_shares_the_approval_with_tools(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    srv = _InspectMockServer(auth_token="")
+    try:
+        calls = [
+            {
+                "jsonrpc": "2.0",
+                "id": i,
+                "method": "tools/call",
+                "params": {"name": "browser_snap", "arguments": {}},
+            }
+            for i in (1, 2)
+        ]
+        monkeypatch.setattr(sys, "stdin", io.StringIO("".join(json.dumps(c) + "\n" for c in calls)))
+        assert cli.main(["mcp", mode, "--attach", str(srv.port)]) == 0
+        out, err = capsys.readouterr()
+        assert out.count("Continue") >= 2
+        assert srv.ws_handshakes == 1
+        assert err.count("waiting for Chrome remote-debugging approval") == 1
+    finally:
+        srv.close()
+
+
 def test_attach_diagnostics_never_print_url_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -316,6 +343,60 @@ def test_attach_diagnostics_never_print_url_credentials(
         assert cli.main(["start", "--attach", url.replace("/devtools/browser", "/missing")]) == 1
         err = capsys.readouterr().err
         assert "private" not in err and "confidential" not in err
+    finally:
+        srv.close()
+
+
+def test_mcp_reuses_single_browser_websocket_across_tool_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("CHROME_CDP_HOME", str(home))
+    srv = _InspectMockServer(auth_token="mcp-token-1")
+    try:
+        args = cli.build_parser().parse_args(["start", "--attach", str(srv.port)])
+        settings = common.resolve_settings(args)
+        record, _, _ = common.ensure_attached(settings, warn_mismatch=False)
+        handshakes_after_attach = srv.ws_handshakes
+
+        mcp = mcp_native.NativeMCPServer(lambda: (record, home), slim=False)
+        try:
+            r1 = mcp.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "browser_tabs", "arguments": {"action": "list"}},
+                }
+            )
+            assert r1 is not None and not r1["result"].get("isError")
+
+            r2 = mcp.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "browser_snap", "arguments": {}},
+                }
+            )
+            assert r2 is not None and "Continue" in r2["result"]["content"][0]["text"]
+
+            r3 = mcp.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "browser_eval", "arguments": {"expression": "'ok'"}},
+                }
+            )
+            assert r3 is not None and "ok-from-ws" in r3["result"]["content"][0]["text"]
+
+            # All three MCP tool calls multiplexed over ONE persistent browser WebSocket.
+            assert srv.ws_handshakes == handshakes_after_attach + 1
+            assert len(srv.detached_sessions) == 2
+        finally:
+            mcp.close()
     finally:
         srv.close()
 
@@ -380,3 +461,29 @@ def test_pick_default_target_prefers_web_pages_over_extension_targets() -> None:
         {"id": "2", "type": "page", "url": "about:blank", "title": ""},
     ]
     assert targets.pick_default_target(no_web)["id"] == "2"
+
+
+def test_mcp_serve_closes_cached_ws_client_on_eof(tmp_path: Path) -> None:
+    left, right = socket.socketpair()
+    try:
+        real_client = cdp.CDPClient(cdp.WebSocket(left))
+        rec = state.State(
+            pid=0,
+            port=9222,
+            bind="127.0.0.1",
+            endpoint="ws://127.0.0.1:9222/devtools/browser",
+            user_data_dir="",
+            log_path="",
+            chrome="Chrome/162",
+            attached=True,
+            attach_url="http://127.0.0.1:9222",
+            ws_only=True,
+        )
+        srv = mcp_native.NativeMCPServer(lambda: (rec, tmp_path), slim=True)
+        srv._browser_client = real_client
+        srv._browser_endpoint = rec.endpoint
+        out = io.StringIO()
+        assert srv.serve(stdin=io.StringIO(""), stdout=out) == 0
+        assert real_client.closed is True
+    finally:
+        right.close()

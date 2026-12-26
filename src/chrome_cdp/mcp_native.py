@@ -13,6 +13,7 @@ from typing import Any, TextIO
 
 from . import (
     __version__,
+    attach,
     browser,
     cdp,
     contexts,
@@ -1188,6 +1189,60 @@ class NativeMCPServer:
         self._write_lock = threading.Lock()
         self._cancel_lock = threading.Lock()
         self._cancel_events: dict[Any, threading.Event] = {}
+        self._browser_lock = threading.Lock()
+        self._browser_client: cdp.CDPClient | None = None
+        self._browser_endpoint = ""
+
+    def close(self) -> None:
+        """Close any cached attached browser WebSocket connection."""
+        with self._browser_lock:
+            client = self._browser_client
+            self._browser_client = None
+            self._browser_endpoint = ""
+        if client is not None:
+            with contextlib.suppress(cdp.CDPError, OSError):
+                client.close()
+
+    def keep_browser_connection(self, endpoint: str, client: cdp.CDPClient) -> None:
+        """Adopt the approved WebSocket from the first MCP attachment."""
+        with self._browser_lock:
+            old = self._browser_client
+            self._browser_client = client
+            self._browser_endpoint = endpoint
+        if old is not None:
+            old.close()
+
+    def _get_ws_browser_client(
+        self,
+        st: state.State,
+        directory: Path,
+    ) -> cdp.CDPClient | None:
+        if not (st.attached and st.ws_only and st.endpoint):
+            if self._browser_client is not None:
+                self.close()
+            return None
+        endpoint = st.endpoint
+        with self._browser_lock:
+            if (
+                self._browser_client is not None
+                and not self._browser_client.closed
+                and self._browser_endpoint == endpoint
+            ):
+                return self._browser_client
+            old = self._browser_client
+            self._browser_client = None
+            self._browser_endpoint = ""
+            if old is not None:
+                with contextlib.suppress(cdp.CDPError, OSError):
+                    old.close()
+            fresh = attach.connect_browser_ws(
+                endpoint,
+                instance_dir=directory,
+                allow_prompt=True,
+            )
+            self._browser_client = fresh
+            self._browser_endpoint = endpoint
+            return fresh
 
     def _connect(
         self,
@@ -1197,6 +1252,7 @@ class NativeMCPServer:
         isolated: bool = False,
     ) -> browser.BrowserPage:
         st, directory = self._ensure_browser()
+        shared = self._get_ws_browser_client(st, directory)
         target_spec = str(args["target"]) if args.get("target") is not None else None
         kwargs: dict[str, Any] = {
             "bind": st.bind,
@@ -1204,17 +1260,22 @@ class NativeMCPServer:
             "instance_dir": directory,
             "new_tab": new_tab,
         }
+        if shared is not None:
+            kwargs["browser_client"] = shared
         if isolated:
             kwargs["isolated"] = True
         return browser.BrowserPage.connect(st.port, **kwargs)
 
     def _connect_ephemeral(self) -> contextlib.AbstractContextManager[browser.BrowserPage]:
         st, directory = self._ensure_browser()
-        return browser.BrowserPage.connect_ephemeral(
-            st.port,
-            bind=st.bind,
-            instance_dir=directory,
-        )
+        shared = self._get_ws_browser_client(st, directory)
+        kwargs: dict[str, Any] = {
+            "bind": st.bind,
+            "instance_dir": directory,
+        }
+        if shared is not None:
+            kwargs["browser_client"] = shared
+        return browser.BrowserPage.connect_ephemeral(st.port, **kwargs)
 
     def _handle_act(self, page: browser.BrowserPage, args: dict[str, Any]) -> browser.ActionResult:
         action = str(args.get("action", "")).strip()
@@ -1415,14 +1476,22 @@ class NativeMCPServer:
 
     def _handle_tabs(self, args: dict[str, Any]) -> dict[str, Any]:
         st, directory = self._ensure_browser()
+        shared = self._get_ws_browser_client(st, directory)
+        ws_only = shared is not None or (st.attached and st.ws_only)
+        ws_kw: dict[str, Any] = {}
+        if ws_only:
+            ws_kw["instance_dir"] = directory
+            if shared is not None:
+                ws_kw["browser_client"] = shared
         action = str(args.get("action", "list"))
         active_id = state.get_active_target(directory)
 
         if action == "list":
             items = contexts.annotate_targets(
-                targets.page_targets(st.port, bind=st.bind),
+                targets.page_targets(st.port, bind=st.bind, **ws_kw),
                 st.port,
                 bind=st.bind,
+                **ws_kw,
             )
             if not items:
                 return _text_result("no open tabs", structured={"action": "list", "tabs": []})
@@ -1458,13 +1527,19 @@ class NativeMCPServer:
         if action == "new":
             url = targets.normalize_url(str(args.get("url", "about:blank")))
             isolated = bool(args.get("isolated", False))
-            created = (
-                contexts.create_isolated_target(st.port, url, bind=st.bind)
-                if isolated
-                else server.new_target(st.port, url, bind=st.bind)
-            )
-            if url != "about:blank" and created.get("webSocketDebuggerUrl"):
-                created = browser.wait_for_target_ready(st.port, created, bind=st.bind)
+            if isolated:
+                created = contexts.create_isolated_target(st.port, url, bind=st.bind, **ws_kw)
+            elif ws_only:
+                created = targets.create_target(st.port, url, bind=st.bind, **ws_kw)
+            else:
+                created = server.new_target(st.port, url, bind=st.bind)
+            if url != "about:blank" and (ws_only or created.get("webSocketDebuggerUrl")):
+                created = browser.wait_for_target_ready(
+                    st.port,
+                    created,
+                    bind=st.bind,
+                    **ws_kw,
+                )
             tid = str(created.get("id", ""))
             raw_url = created.get("url")
             resolved_url = str(raw_url) if raw_url is not None else url
@@ -1484,11 +1559,14 @@ class NativeMCPServer:
             )
 
         if action == "focus":
-            items = targets.page_targets(st.port, bind=st.bind)
+            items = targets.page_targets(st.port, bind=st.bind, **ws_kw)
             chosen = targets.match_target(items, str(args["target"]))
             tid = str(chosen.get("id", ""))
             url = str(chosen.get("url", ""))
-            server.activate_target(st.port, tid, bind=st.bind)
+            if ws_only:
+                targets.activate_target(st.port, tid, bind=st.bind, **ws_kw)
+            else:
+                server.activate_target(st.port, tid, bind=st.bind)
             state.set_active_target(directory, tid)
             return _text_result(
                 f"focused {tid[:8]} {url}",
@@ -1497,14 +1575,19 @@ class NativeMCPServer:
 
         if action == "close":
             items = contexts.annotate_targets(
-                targets.page_targets(st.port, bind=st.bind),
+                targets.page_targets(st.port, bind=st.bind, **ws_kw),
                 st.port,
                 bind=st.bind,
+                **ws_kw,
             )
             chosen = targets.match_target(items, str(args["target"]))
             tid = str(chosen.get("id", ""))
             url = str(chosen.get("url", ""))
-            closed_ok = server.close_target(st.port, tid, bind=st.bind) is not False
+            closed_ok = (
+                targets.close_target(st.port, tid, bind=st.bind, **ws_kw)
+                if ws_only
+                else server.close_target(st.port, tid, bind=st.bind)
+            ) is not False
             disposed_contexts: list[str] = []
             if closed_ok:
                 snapshot.clear_cached_snapshot(directory, tid)
@@ -1517,6 +1600,7 @@ class NativeMCPServer:
                         bind=st.bind,
                         candidate_ids={ctx_id},
                         closed_target_ids={tid},
+                        **ws_kw,
                     )
             structured = {"action": "close", "id": tid, "url": url}
             suffix = ""
@@ -1530,9 +1614,10 @@ class NativeMCPServer:
 
         if action == "prune":
             items = contexts.annotate_targets(
-                targets.page_targets(st.port, bind=st.bind),
+                targets.page_targets(st.port, bind=st.bind, **ws_kw),
                 st.port,
                 bind=st.bind,
+                **ws_kw,
             )
             isolated_only = bool(args.get("isolated", False))
             prune_kwargs: dict[str, Any] = {
@@ -1549,7 +1634,12 @@ class NativeMCPServer:
             affected_contexts: set[str] = set()
             for item in victims:
                 tid = str(item.get("id", ""))
-                if server.close_target(st.port, tid, bind=st.bind) is False:
+                closed_item = (
+                    targets.close_target(st.port, tid, bind=st.bind, **ws_kw)
+                    if ws_only
+                    else server.close_target(st.port, tid, bind=st.bind)
+                )
+                if closed_item is False:
                     continue
                 closed_ids.add(tid)
                 snapshot.clear_cached_snapshot(directory, tid)
@@ -1565,6 +1655,7 @@ class NativeMCPServer:
                     bind=st.bind,
                     candidate_ids=None,
                     closed_target_ids=closed_ids,
+                    **ws_kw,
                 )
             elif affected_contexts:
                 disposed_contexts = contexts.dispose_empty_contexts(
@@ -1572,6 +1663,7 @@ class NativeMCPServer:
                     bind=st.bind,
                     candidate_ids=affected_contexts,
                     closed_target_ids=closed_ids,
+                    **ws_kw,
                 )
             structured = {"action": "prune", "closed": len(closed_ids)}
             msg = f"pruned {len(closed_ids)} tab(s)"
@@ -2084,6 +2176,8 @@ class NativeMCPServer:
             TypeError,
             ValueError,
         ) as exc:
+            if isinstance(exc, (cdp.CDPConnectionClosed, OSError)):
+                self.close()
             result = _text_result(str(exc), is_error=True)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
@@ -2361,4 +2455,5 @@ class NativeMCPServer:
         finally:
             for worker in workers:
                 worker.join()
+            self.close()
         return 0

@@ -7,11 +7,12 @@ import os
 import shlex
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from .. import attach, profile_auth, server, session, state
+from .. import attach, cdp, profile_auth, server, session, state
 
 DEFAULT_PORT = 9222
 DEFAULT_BIND = "127.0.0.1"
@@ -526,6 +527,7 @@ def ensure_attached(
     settings: RunSettings,
     *,
     warn_mismatch: bool = True,
+    keep_connection: Callable[[str, cdp.CDPClient], None] | None = None,
 ) -> tuple[state.State, dict[str, str], bool]:
     """Attach to an already running external Chrome instead of launching one."""
     attach_url = settings.attach_url or ""
@@ -571,6 +573,9 @@ def ensure_attached(
                 token = client.response_headers.get(attach.AUTH_HEADER, "").strip()
                 if token:
                     attach.save_auth_token(directory, record.endpoint, token)
+                if keep_connection is not None:
+                    keep_connection(record.endpoint, client)
+                    client = None
             return record, info, False
         except OSError as exc:
             raise server.ServerError(f"cannot save attachment to {state_path}: {exc}") from exc

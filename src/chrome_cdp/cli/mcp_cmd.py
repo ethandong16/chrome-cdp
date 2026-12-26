@@ -114,7 +114,12 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
         def _ensure() -> tuple[state.State, Path]:
             nonlocal ensured
-            record = _ensure_instance(settings, warn_mismatch=not ensured)
+            if settings.attach_url:
+                record, _, _ = common.ensure_attached(
+                    settings, warn_mismatch=not ensured, keep_connection=srv.keep_browser_connection
+                )
+            else:
+                record = _ensure_instance(settings, warn_mismatch=not ensured)
             ensured = True
             directory, _, _ = common.state_paths(settings.name)
             return record, directory
