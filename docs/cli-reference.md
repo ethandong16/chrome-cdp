@@ -167,7 +167,7 @@ chrome-cdp eval 'document.title'
 
 ### Find a control in a snapshot
 
-`open --snap` and `snap` show a compact accessibility tree. In a line like `[e4] button "Save"`, `e4` is the reference (ref) you pass to `chrome-cdp click e4`. Take another snapshot after navigating or when the page replaces its controls.
+`open --snap` and `snap` show a compact accessibility tree. In a line like `[e4] button "Save"`, `e4` is the reference (ref) you pass to `chrome-cdp click e4`. When a sticky bar covers the center of a control or an inline link wraps across lines, hit testing falls back to an uncovered part of the same control. Take another snapshot after navigating or when the page replaces its controls.
 
 | Command | Result |
 | --- | --- |

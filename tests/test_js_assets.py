@@ -816,6 +816,59 @@ def test_hit_test_includes_ancestor_context_for_bare_tag_occluder() -> None:
 
 
 @requires_node
+def test_hit_test_falls_back_to_exposed_subrect_for_sticky_bar_and_wrapped_link() -> None:
+    script = "\n".join(
+        [
+            JS_HARNESS,
+            "const doc = new FakeDocument();",
+            (
+                "const sticky = doc.createElement('header', {id: 'topbar', "
+                "rect: {left: 0, top: 0, width: 1280, height: 34}});"
+            ),
+            (
+                "const partialBtn = doc.createElement('button', {id: 'partial', "
+                "rect: {left: 20, top: 16, width: 80, height: 32}});"
+            ),
+            (
+                "const other = doc.createElement('span', {id: 'between', "
+                "rect: {left: 200, top: 100, width: 300, height: 40}});"
+            ),
+            (
+                "const wrappedLink = doc.createElement('a', {id: 'wrap', "
+                "rect: {left: 40, top: 100, width: 720, height: 40}});"
+            ),
+            "wrappedLink.getClientRects = () => [",
+            "  {left: 660, top: 100, width: 100, height: 18},",
+            "  {left: 40, top: 122, width: 110, height: 18},",
+            "];",
+            "doc.body.appendChild(sticky);",
+            "doc.body.appendChild(partialBtn);",
+            "doc.body.appendChild(other);",
+            "other.appendChild(wrappedLink);",
+            "setupGlobals(doc, 1280, 800);",
+            "doc.elementFromPoint = (px, py) => {",
+            "  if (py < 34) return sticky;",
+            "  if (px >= 20 && px <= 100 && py >= 34 && py <= 48) return partialBtn;",
+            "  if (px >= 660 && px <= 760 && py >= 100 && py <= 118) return wrappedLink;",
+            "  if (px >= 40 && px <= 150 && py >= 122 && py <= 140) return wrappedLink;",
+            "  return other;",
+            "};",
+            f"eval({json.dumps(_asset('hit_test.js'))});",
+            "const partialRes = validateHitTarget.call(partialBtn);",
+            "const wrapRes = validateHitTarget.call(wrappedLink);",
+            "console.log(JSON.stringify({partialRes, wrapRes}));",
+        ]
+    )
+    res = _run_node(script)
+    assert res["partialRes"]["ok"] is True
+    assert res["partialRes"]["fallback"] is True
+    assert 34 <= res["partialRes"]["y"] <= 48
+    assert res["wrapRes"]["ok"] is True
+    assert res["wrapRes"]["fallback"] is True
+    assert (660 <= res["wrapRes"]["x"] <= 760) or (40 <= res["wrapRes"]["x"] <= 150)
+
+
+@requires_node
 def test_page_hooks_tracks_inflight_fetch_and_xhr_without_duplicate_xhr_logs() -> None:
     script = "\n".join(
         [

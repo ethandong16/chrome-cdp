@@ -1536,16 +1536,21 @@ class BrowserPage:
             self._release_object(object_id)
         raise BrowserError("element has zero size or is not visible on the page")
 
-    def _validate_hit_target(self, backend_id: int, *, allow_label: bool = False) -> None:
-        """Reject targets that are outside the viewport or covered by another element."""
+    def _validate_hit_target(
+        self,
+        backend_id: int,
+        *,
+        allow_label: bool = False,
+    ) -> tuple[float, float] | None:
+        """Reject targets outside the viewport or occluded; return an exposed hit point."""
         try:
             resolved = self.client.send("DOM.resolveNode", {"backendNodeId": backend_id})
         except cdp.CDPError as exc:
             _debug(f"DOM.resolveNode while validating target failed: {exc}")
-            return
+            return None
         object_id = _as_dict(resolved.get("object")).get("objectId")
         if not object_id:
-            return
+            return None
         try:
             call = self.client.send(
                 "Runtime.callFunctionOn",
@@ -1559,13 +1564,19 @@ class BrowserPage:
             )
         except cdp.CDPError as exc:
             _debug(f"hit-test validation skipped for node {backend_id}: {exc}")
-            return
+            return None
         finally:
             self._release_object(object_id)
 
         outcome = _as_dict(call.get("result")).get("value")
-        if not isinstance(outcome, dict) or outcome.get("ok") is not False:
-            return
+        if not isinstance(outcome, dict):
+            return None
+        if outcome.get("ok") is not False:
+            hx = outcome.get("x")
+            hy = outcome.get("y")
+            if isinstance(hx, (int, float)) and isinstance(hy, (int, float)):
+                return float(hx), float(hy)
+            return None
         kind = str(outcome.get("kind") or "")
         if kind == "off-viewport":
             viewport = _as_dict(outcome.get("viewport"))
@@ -1585,6 +1596,7 @@ class BrowserPage:
             )
         if kind == "zero-size":
             raise BrowserError("target has zero size or is not visible on the page")
+        return None
 
     def _resolve_backend_node_id(
         self,
@@ -2164,7 +2176,9 @@ class BrowserPage:
             )
 
         if backend_id is not None:
-            self._validate_hit_target(backend_id, allow_label=button == "left")
+            hit_pt = self._validate_hit_target(backend_id, allow_label=button == "left")
+            if hit_pt is not None:
+                cx, cy = hit_pt
 
         chooser_event: dict[str, Any] | None = None
 
@@ -2660,7 +2674,9 @@ class BrowserPage:
                 text=text,
             )
             if backend_id is not None:
-                self._validate_hit_target(backend_id)
+                hit_pt = self._validate_hit_target(backend_id)
+                if hit_pt is not None:
+                    cx, cy = hit_pt
             self.client.send(
                 "Input.dispatchMouseEvent",
                 {"type": "mouseMoved", "x": cx, "y": cy, "button": "none", "buttons": 0},
@@ -2932,7 +2948,9 @@ class BrowserPage:
             xy=to_xy,
         )
         if backend_id is not None:
-            self._validate_hit_target(backend_id)
+            hit_pt = self._validate_hit_target(backend_id)
+            if hit_pt is not None:
+                sx, sy = hit_pt
 
         if touch:
             self._dispatch_touch_swipe(
