@@ -132,6 +132,18 @@ chrome-cdp snap
 
 After the person clicks Done, check the snapshot to confirm that the site accepted the sign-in. In native MCP mode, use `browser_handoff`. In slim mode, use the CLI.
 
+## Compare browser tools
+
+| Tool | Runtime and interfaces | Connect to a running browser | Page and session controls |
+| --- | --- | --- | --- |
+| `chrome-cdp` | Python 3.10 or later, standard library only. CLI and stdio MCP | `--attach` with a port, HTTP endpoint, profile directory, or browser WebSocket URL | Accessibility snapshots and action diffs, named instances, isolated tabs, sign-in handoff, and crash recovery |
+| [Chrome DevTools MCP and CLI](https://github.com/ChromeDevTools/chrome-devtools-mcp) | Node.js. Stdio MCP and the `chrome-devtools` CLI | `--autoConnect`, `--browserUrl`, or `--wsEndpoint` | Accessibility snapshots, DevTools inspection, performance traces, and isolated profiles |
+| [aeroxy/chrome-devtools-cli](https://github.com/aeroxy/chrome-devtools-cli) | Rust binary. CLI and local daemon | Automatic discovery with `DevToolsActivePort`, a debug port, or a WebSocket URL | Accessibility snapshots, Markdown extraction, and a daemon for each browser |
+| [Bladebro](https://github.com/dondai44423/bladebro) | Rust binary. CLI and stdio MCP | `rb on` with an attached browser or a copy of a profile | DOM snapshots, action deltas, and manual pause and resume |
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Node.js. MCP server | `--cdp-endpoint` | Accessibility snapshots and persistent or isolated browser contexts |
+
+To compare the two built-in `chrome-cdp` MCP modes, run [`benchmarks/compare.py`](https://github.com/ethandong16/chrome-cdp/blob/master/benchmarks/compare.py). The four tools in `--slim` use 4,594 characters of schema. The 12 tools in `--native` use 26,582.
+
 ## Troubleshooting
 
 | Symptom | What to do |
