@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "Verify and build only; do not create a GitHub Release or publish to PyPI"
+        description: "Verify and build only. Skip GitHub Releases, PyPI, and the MCP Registry."
         required: false
         default: false
         type: boolean
@@ -27,6 +27,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      manifest: ${{ steps.registry.outputs.manifest }}
     permissions:
       contents: read
     steps:
@@ -116,6 +118,23 @@ jobs:
 
           print(f"Verified {len(expected)} bundled assets in {wheels[0]} and {sdists[0]}")
           PY
+      - name: Check the MCP Registry manifest against the built wheel
+        id: registry
+        # Manual PyPI releases can target older tags without a manifest.
+        if: github.event_name == 'push' || hashFiles('server.json') != ''
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          manifest=$(jq -ce --arg version "${TAG#v}" '
+            select(.version == $version and .packages[0].version == $version
+              and .packages[0].identifier == "chrome-cdp" and .packages[0].registryType == "pypi")
+          ' server.json) || { echo "::error::Check the package and versions in server.json"; exit 1; }
+          name=$(jq -er '.name' server.json)
+          unzip -p dist/*.whl '*/METADATA' | grep -Fx "<!-- mcp-name: $name -->" || {
+            echo "::error::Check the MCP ownership marker in README.md"
+            exit 1
+          }
+          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
       - name: Generate and verify SHA256SUMS
         run: |
           cd dist
@@ -179,3 +198,28 @@ jobs:
       - name: Remove checksum file before PyPI publish
         run: rm -f dist/SHA256SUMS
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
+
+  mcp-registry:
+    needs: [verify, pypi]
+    if: github.repository == 'ethandong16/chrome-cdp' && needs.verify.outputs.manifest != '' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download and verify mcp-publisher
+        run: |
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.45/$archive"
+          echo "bc5788bfe84a5766eaed844a17116c12dc4ea1e90d840fa2fa723f7561d05a83  $archive" | sha256sum -c -
+          tar xzf "$archive" mcp-publisher
+      - name: Publish the verified manifest to the MCP Registry
+        env:
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+        run: |
+          printf '%s\n' "$MANIFEST" > server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ethandong16/chrome-cdp",
+  "title": "chrome-cdp",
+  "description": "Control local Chrome with accessibility snapshots, page actions, and screenshots.",
+  "repository": {
+    "url": "https://github.com/ethandong16/chrome-cdp",
+    "source": "github"
+  },
+  "version": "0.11.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "chrome-cdp",
+      "version": "0.11.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "--native" }
+      ]
+    }
+  ]
+}

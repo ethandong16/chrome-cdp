@@ -103,6 +103,8 @@ const puppeteer = require("puppeteer-core");
 
 ## MCP clients
 
+In clients that support the [official MCP Registry](https://registry.modelcontextprotocol.io/), search for `io.github.ethandong16/chrome-cdp`. Check that the package is `chrome-cdp` on PyPI and the arguments are `mcp --native`. The client runs the server locally with `uvx`. Install Chrome or another supported browser on the same computer. If the entry isn’t available, use the manual setup below.
+
 `chrome-cdp mcp` exchanges JSON-RPC messages over standard input and output in three modes:
 
 - `--native` runs the built-in Python server with 12 tools.

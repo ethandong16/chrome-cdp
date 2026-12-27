@@ -1,5 +1,7 @@
 # chrome-cdp
 
+<!-- mcp-name: io.github.ethandong16/chrome-cdp -->
+
 [![CI](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml/badge.svg)](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ethandong16/chrome-cdp/badge)](https://scorecard.dev/viewer/?uri=github.com/ethandong16/chrome-cdp)
 [![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
@@ -51,6 +53,8 @@ To try a single command without installing the CLI permanently, run `uvx chrome-
 On Windows, run `chrome-cdp doctor` to check the browser version and [state folder permissions](https://github.com/ethandong16/chrome-cdp/blob/master/SECURITY.md#check-windows-permissions). The CLI searches `PATH` first, then checks system and per-user installations in browser preference order. To select a specific browser, pass its full path to `start --chrome`. Put paths that contain spaces in double quotes. To start Chrome at sign-in, [set up Task Scheduler](https://github.com/ethandong16/chrome-cdp/blob/master/docs/integration.md#windows).
 
 ## Connect an AI agent
+
+The [MCP Registry manifest](https://github.com/ethandong16/chrome-cdp/blob/master/server.json) uses the name `io.github.ethandong16/chrome-cdp` and starts the native server over standard input and output.
 
 Choose a mode for your MCP client. Both built-in servers start Chrome the first time a tool needs it.
 
@@ -166,6 +170,8 @@ git clone https://github.com/ethandong16/chrome-cdp.git
 cd chrome-cdp
 uv tool install --editable .
 ```
+
+To check the publisher of a [PyPI release](https://pypi.org/project/chrome-cdp/#files), open the file details. Under **Provenance**, check that PyPI verified the `release.yml` workflow in `ethandong16/chrome-cdp`.
 
 To verify a [GitHub release](https://github.com/ethandong16/chrome-cdp/releases), download the wheel, the `.tar.gz` source archive, and `SHA256SUMS` to the same directory. In that directory, run `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Check that both files pass.
 

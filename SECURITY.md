@@ -54,6 +54,8 @@ If other accounts have access, open the folder’s **Properties**, select **Secu
 ## Check the supply chain
 
 - Review [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/ethandong16/chrome-cdp) for automated checks of repository practices. The workflow publishes results on pushes to `master`, on branch protection changes, and weekly.
+- Check the provenance of each [PyPI distribution](https://pypi.org/project/chrome-cdp/#files). The trusted publisher uses GitHub Actions in `ethandong16/chrome-cdp`, workflow `release.yml`, and environment `pypi`.
+- The MCP Registry entry uses the name `io.github.ethandong16/chrome-cdp`. Review the [manifest](server.json) and browser access described above before you grant an agent access.
 
 ## Reporting a vulnerability
 

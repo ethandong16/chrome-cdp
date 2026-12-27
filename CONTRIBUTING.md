@@ -80,7 +80,7 @@ uv run python benchmarks/real_sites.py --instance bench-pub --rounds 3 --json
 
 ## Release a version
 
-1. Update the version consistently in `pyproject.toml`, `__version__` in `src/chrome_cdp/__init__.py`, `uv.lock`, and the release heading in `CHANGELOG.md`.
+1. Update the version in `pyproject.toml`, `__version__` in `src/chrome_cdp/__init__.py`, `uv.lock`, both `version` fields in `server.json`, and the release heading in `CHANGELOG.md`.
 2. Commit the version bump, then create and push an annotated tag:
 
    ```bash
@@ -95,20 +95,26 @@ To test an existing tag without publishing, run `gh workflow run release.yml -f 
 
 ### Publish to PyPI
 
-PyPI publishing runs only when the repository variable `PYPI_PUBLISH` is set to `true`. Leave it unset until you configure Trusted Publishing on PyPI:
+PyPI publishing runs only when the repository variable `PYPI_PUBLISH` is set to `true`. The workflow uses GitHub OpenID Connect (OIDC) and includes a provenance attestation for each distribution. To check the configuration:
 
-1. On PyPI, open Publishing under Account settings and add a pending publisher for project `chrome-cdp` with owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, and environment `pypi`.
+1. Open [Publishing in the PyPI project settings](https://pypi.org/manage/project/chrome-cdp/settings/publishing/). Check that the trusted publisher specifies owner `ethandong16`, repository `chrome-cdp`, workflow `release.yml`, and environment `pypi`.
 2. Set the repository variable:
 
    ```bash
    gh variable set PYPI_PUBLISH --body true
    ```
 
-3. To publish an existing tag to PyPI without changing the GitHub Release, run:
+3. To publish an existing tag to PyPI and the MCP Registry without changing the GitHub Release, run:
 
    ```bash
    gh workflow run release.yml -f tag="v$version"
    ```
+
+### Publish to the MCP Registry
+
+Keep the `mcp-name` comment in `README.md`. The [MCP Registry](https://modelcontextprotocol.io/registry/package-types) checks this marker in the PyPI description. Before publishing, the release workflow checks the manifest versions and the marker in the wheel. To check the manifest separately, run `mcp-publisher validate server.json`.
+
+After PyPI accepts the distributions, the registry job uses GitHub OIDC to publish `io.github.ethandong16/chrome-cdp`. Dry runs and releases with PyPI publishing disabled skip this job. If only the registry job fails, rerun failed jobs in GitHub Actions to avoid uploading the distributions again. The publisher accepts an identical active entry on retry.
 
 ### Pinned GitHub Actions
 
