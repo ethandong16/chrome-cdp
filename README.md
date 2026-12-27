@@ -1,6 +1,7 @@
 # chrome-cdp
 
 [![CI](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml/badge.svg)](https://github.com/ethandong16/chrome-cdp/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ethandong16/chrome-cdp/badge)](https://scorecard.dev/viewer/?uri=github.com/ethandong16/chrome-cdp)
 [![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![Python versions](https://img.shields.io/pypi/pyversions/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)

@@ -51,6 +51,10 @@ If other accounts have access, open the folder’s **Properties**, select **Secu
 - Verify downloaded release artifacts against the published `SHA256SUMS` file before installing (`sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS).
 - Treat the viewer URL and its token as credentials. Keep viewer ports on loopback, use an SSH tunnel for remote viewing, and never expose the viewer on an untrusted network.
 
+## Check the supply chain
+
+- Review [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/ethandong16/chrome-cdp) for automated checks of repository practices. The workflow publishes results on pushes to `master`, on branch protection changes, and weekly.
+
 ## Reporting a vulnerability
 
 Don’t open a public issue for a security vulnerability. Report it privately through GitHub Security Advisories or send email to `yimingdong16@gmail.com`.
