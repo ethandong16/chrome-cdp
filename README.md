@@ -12,7 +12,7 @@ Use `chrome-cdp` to control a local Chrome browser from the command line or an A
 
 The command-line interface (CLI) and both built-in Model Context Protocol (MCP) servers use the Python standard library to communicate with Chrome over the Chrome DevTools Protocol (CDP).
 
-![A terminal session that opens a dashboard, changes a form field, and checks for failed requests](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
+![Chrome and the terminal side by side. The CLI finds the Name field and Save button, changes Guest to Alice, and reports that the profile was saved.](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/demo.gif)
 
 ## Quick start
 
