@@ -779,8 +779,9 @@ def _win_process_cmdline(process_id: int) -> str | None:
         if command:
             return command
     script = (
+        r'$env:PSModulePath = "$PSHOME\Modules"; '
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {int(process_id)}'; "
+        rf"$p = CimCmdlets\Get-CimInstance Win32_Process -Filter 'ProcessId = {int(process_id)}'; "
         "if ($p -and $p.CommandLine) { [Console]::Out.Write($p.CommandLine) }"
     )
     try:
@@ -791,7 +792,7 @@ def _win_process_cmdline(process_id: int) -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=15.0,
+            timeout=30.0,
             check=False,
             creationflags=_win_no_window_flags(),
         )
@@ -841,7 +842,8 @@ def _win_process_tree_rss_kb(root_pid: int) -> int | None:
         if rss is not None:
             return rss
     script = (
-        "Get-CimInstance Win32_Process | ForEach-Object { "
+        r'$env:PSModulePath = "$PSHOME\Modules"; '
+        r"CimCmdlets\Get-CimInstance Win32_Process | ForEach-Object { "
         '"$($_.ProcessId) $($_.ParentProcessId) $([int64]$_.WorkingSetSize)" }'
     )
     try:
@@ -852,7 +854,7 @@ def _win_process_tree_rss_kb(root_pid: int) -> int | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=15.0,
+            timeout=30.0,
             check=False,
             creationflags=_win_no_window_flags(),
         )

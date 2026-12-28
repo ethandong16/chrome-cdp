@@ -6,6 +6,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ### Fixed
 - After you click **Done**, the temporary viewer for `chrome-cdp handoff` and `browser_handoff` keeps the completion message visible and stops polling the server. A viewer started with `chrome-cdp view` stays live for later handoffs.
+- On Windows, PowerShell probes in `doctor` and fallback process queries load only built-in PowerShell modules, preventing timeouts when third-party modules are installed.
 
 ## [0.12.0] - 2026-12-28
 

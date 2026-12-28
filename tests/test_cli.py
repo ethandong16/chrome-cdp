@@ -1481,10 +1481,14 @@ def test_doctor_windows_acls_and_version_metadata(
     def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         assert "--version" not in argv
         assert all(key.upper() != "PSMODULEPATH" for key in kw["env"])
+        assert kw["timeout"] >= 30.0
+        assert r'$env:PSModulePath = "$PSHOME\Modules"' in argv[-1]
         if "Get-Acl" in argv[-1]:
+            assert r"Microsoft.PowerShell.Security\Get-Acl" in argv[-1]
             assert kw["env"]["CHROME_CDP_ACL_DIR"] == str(home)
             assert json.loads(kw["env"]["CHROME_CDP_ACL_NAMES"]) == [".", "state.json"]
             return subprocess.CompletedProcess(args=argv, returncode=0, stdout=acl_output)
+        assert r"Microsoft.PowerShell.Management\Get-Item" in argv[-1]
         assert kw["env"]["CHROME_CDP_PROBE_BIN"] == r"C:\Chrome\chrome.exe"
         assert "-LiteralPath" in argv[-1]
         return subprocess.CompletedProcess(

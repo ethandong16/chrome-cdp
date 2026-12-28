@@ -926,6 +926,9 @@ def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch
     ) as run:
         assert server._process_cmdline(42) == 'chrome.exe "--user-data-dir=C:\\tmp\\prof"'
         assert "PSMODULEPATH" not in run.call_args.kwargs["env"]
+        assert r'$env:PSModulePath = "$PSHOME\Modules"' in run.call_args.args[0][-1]
+        assert r"CimCmdlets\Get-CimInstance" in run.call_args.args[0][-1]
+        assert run.call_args.kwargs["timeout"] >= 30.0
 
     # Process tree: root 100 -> children 101, 102 -> grandchild 103; unrelated 200.
     tree_stdout = (
@@ -943,6 +946,9 @@ def test_windows_process_cmdline_and_tree_rss_kb(monkeypatch: pytest.MonkeyPatch
     ) as run:
         assert server.process_group_rss_kb(100) == 4096
         assert "PSMODULEPATH" not in run.call_args.kwargs["env"]
+        assert r'$env:PSModulePath = "$PSHOME\Modules"' in run.call_args.args[0][-1]
+        assert r"CimCmdlets\Get-CimInstance" in run.call_args.args[0][-1]
+        assert run.call_args.kwargs["timeout"] >= 30.0
     assert os.environ["PSMODULEPATH"] == modules
 
 

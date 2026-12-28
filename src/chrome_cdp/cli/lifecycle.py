@@ -933,11 +933,16 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+_WIN_POWERSHELL_TIMEOUT = 30.0
+
+
 def _win_file_version(chrome_path: str) -> str | None:
     """Read the browser's name and version without launching a Windows GUI process."""
     script = (
+        r'$env:PSModulePath = "$PSHOME\Modules"; '
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-        "$v = (Get-Item -LiteralPath $env:CHROME_CDP_PROBE_BIN).VersionInfo; "
+        r"$v = (Microsoft.PowerShell.Management\Get-Item "
+        "-LiteralPath $env:CHROME_CDP_PROBE_BIN).VersionInfo; "
         "if ($v.ProductVersion) { [Console]::Out.Write("
         "($v.ProductName + ' ' + $v.ProductVersion).Trim()) }"
     )
@@ -949,7 +954,7 @@ def _win_file_version(chrome_path: str) -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5.0,
+            timeout=_WIN_POWERSHELL_TIMEOUT,
             check=False,
             creationflags=server._win_no_window_flags(),
         )
@@ -983,12 +988,15 @@ def probe_chrome_version(chrome_path: str) -> str | None:
 
 def _windows_acl_checks(directory: Path, names: list[str]) -> dict[str, bool]:
     """Check explicit and inherited grants by SID in one PowerShell process."""
-    script = """
+    script = r"""
     $ErrorActionPreference = 'Stop'
+    $env:PSModulePath = "$PSHOME\Modules"
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4')
-    foreach ($name in (ConvertFrom-Json $env:CHROME_CDP_ACL_NAMES)) {
-        $acl = Get-Acl -LiteralPath (Join-Path $env:CHROME_CDP_ACL_DIR $name)
+    $names = Microsoft.PowerShell.Utility\ConvertFrom-Json $env:CHROME_CDP_ACL_NAMES
+    foreach ($name in $names) {
+        $path = Microsoft.PowerShell.Management\Join-Path $env:CHROME_CDP_ACL_DIR $name
+        $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path
         $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
         $private = $acl.Sddl -notmatch 'NO_ACCESS_CONTROL'
         foreach ($rule in $rules) {
@@ -1008,7 +1016,7 @@ def _windows_acl_checks(directory: Path, names: list[str]) -> dict[str, bool]:
             capture_output=True,
             encoding="ascii",
             errors="replace",
-            timeout=10.0,
+            timeout=_WIN_POWERSHELL_TIMEOUT,
             check=False,
             creationflags=server._win_no_window_flags(),
         )
