@@ -141,7 +141,9 @@ chrome-cdp handoff "Sign in, then click Done." --open
 chrome-cdp snap
 ```
 
-After the person clicks Done, check the snapshot to confirm that the site accepted the sign-in. In native MCP mode, use `browser_handoff`. In slim mode, use the CLI.
+When you click **Done** in the temporary viewer, it stops updating and tells you that you can close the window. A viewer you started with `chrome-cdp view` stays live for the next handoff.
+
+Check the snapshot to confirm that the site accepted the sign-in. In native MCP mode, use `browser_handoff`. In slim mode, use the CLI.
 
 In this recording, a second browser acts as the reviewer. It changes the role to Designer in the viewer and clicks Done. The CLI then saves the profile. The recording redirects the private viewer URL to a temporary file.
 

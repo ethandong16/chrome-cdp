@@ -4,6 +4,9 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+- After you click **Done**, the temporary viewer for `chrome-cdp handoff` and `browser_handoff` keeps the completion message visible and stops polling the server. A viewer started with `chrome-cdp view` stays live for later handoffs.
+
 ## [0.12.0] - 2026-12-28
 
 ### Added

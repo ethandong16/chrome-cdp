@@ -123,6 +123,8 @@ The `chrome-cdp://guide/core` resource and the `chrome_cdp_workflow` prompt retu
 
 When a task needs human input, call `browser_handoff` in native mode with a `message`. You can specify a tab with `target` and a `timeout` in seconds (150 by default). The server prints the temporary viewer URL to standard error, opens it in a detached browser window when a display is available, and sends a desktop notification without the token URL. The server also emits MCP progress notifications and stops waiting immediately if the client cancels the request. In slim mode, run `chrome-cdp handoff` against the same instance.
 
+After you click **Done**, the temporary viewer stops updating and keeps the completion message visible. To keep watching the tab across handoffs, run `chrome-cdp view` for the same instance.
+
 If `browser_open` or `browser_snap` reports `! login-detected`, an isolated sign-in is pending. Run `chrome-cdp login --save` to review it, adding `--name NAME` if you signed in on a named instance.
 
 Background services and GUI MCP clients (such as Linux `systemd --user` services like OpenCode and macOS `launchd` apps like Claude Desktop or Cursor) often run with a minimal `PATH` that omits `~/.local/bin` and `/opt/homebrew/bin`. Use `--install` or `--print-config` to register `chrome-cdp` with its absolute path and an explicit mode flag.
