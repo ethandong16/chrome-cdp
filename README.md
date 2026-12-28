@@ -56,7 +56,7 @@ On Windows, run `chrome-cdp doctor` to check the browser version and [state fold
 
 The [MCP Registry manifest](https://github.com/ethandong16/chrome-cdp/blob/master/server.json) uses the name `io.github.ethandong16/chrome-cdp` and starts the native server over standard input and output.
 
-Choose a mode for your MCP client. Both built-in servers start Chrome the first time a tool needs it.
+Choose a mode for your MCP client. Both built-in servers start Chrome the first time a tool needs it. They include tool annotations so clients can identify read-only tools and flag actions that may discard or overwrite data.
 
 | Command | Use it to |
 | --- | --- |

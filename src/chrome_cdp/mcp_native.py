@@ -513,9 +513,24 @@ _RUN_STEP_SCHEMA: dict[str, Any] = {
     "minProperties": 1,
 }
 
+# Classify the full set of supported arguments, including optional JS and file writes.
+_READ_ONLY_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+_DESTRUCTIVE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
+
 _ALL_TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_open",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Navigate to a URL (or open a new tab). Optionally return a compressed AX snapshot."
         ),
@@ -558,6 +573,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_snap",
+        "annotations": _READ_ONLY_ANNOTATIONS,
         "description": (
             "Capture a compressed accessibility tree snapshot with clickable [eN] refs, "
             "or an incremental diff vs the previous snapshot of the same scope."
@@ -588,6 +604,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_act",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Interact using real CDP mouse/keyboard/touch input and return an incremental AX diff. "
             "Targets [eN] AX refs, [mN]/[cN] Set-of-Marks refs, CSS selectors, or [x,y]. "
@@ -743,6 +760,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_text",
+        "annotations": _READ_ONLY_ANNOTATIONS,
         "description": (
             "Extract clean visible text or lightweight structured Markdown from the page."
         ),
@@ -758,6 +776,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_eval",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": "Evaluate a JavaScript expression in the page and return JSON result.",
         "inputSchema": {
             "type": "object",
@@ -775,6 +794,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_wait",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Wait for visible text, a CSS selector, URL regex, JS predicate, network idle, or ms."
         ),
@@ -807,6 +827,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_shot",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Capture a screenshot. Pass som=true to draw temporary Set-of-Marks boxes "
             "(covers <canvas>, WebGL, cross-origin iframes, and open Shadow DOM) "
@@ -830,6 +851,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_tabs",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": "List, open, focus, close, or prune browser tabs.",
         "inputSchema": {
             "type": "object",
@@ -858,6 +880,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_run",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Run browser steps in order in one call. "
             'Add "save": "key" to a step to collect its output.'
@@ -895,6 +918,12 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_handoff",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
         "description": (
             "Ask a person to intervene in the live page (login, CAPTCHA, payment or other "
             "confirmation). Opens a loopback viewer showing the page and the message with a "
@@ -922,6 +951,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_console",
+        "annotations": _READ_ONLY_ANNOTATIONS,
         "description": (
             "Read browser diagnostics: console messages, page errors, and failed resource logs. "
             "Returns the most recent entries as compact JSON."
@@ -944,6 +974,7 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_net",
+        "annotations": _DESTRUCTIVE_ANNOTATIONS,
         "description": (
             "Read browser diagnostics: resource timings and fetch/XHR request history. "
             "Returns the most recent entries as compact JSON."

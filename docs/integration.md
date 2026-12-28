@@ -115,6 +115,10 @@ Specify a mode flag for predictable startup. If you run `chrome-cdp mcp` directl
 
 Both built-in servers reuse the configured instance. Pass `--port`, `--bind`, or `--profile` to customize startup. Use `--supervise`, `--auto-restart`, or `--max-memory` to run a background supervisor. With `--attach`, the external browser must already be running.
 
+In both built-in modes, `tools/list` includes four boolean annotations per tool. All tools set `openWorldHint` to `true` because pages can come from any site. Only `browser_snap`, `browser_text`, and `browser_console` set `readOnlyHint` and `idempotentHint` to `true`. The remaining tools set `destructiveHint` to `true` except for `browser_handoff`, which asks a person to take over.
+
+Each annotation covers all supported arguments. For example, `browser_open` can discard unsaved edits, `browser_wait` can run JavaScript, and `browser_shot` and `browser_net` can overwrite files.
+
 The `chrome-cdp://guide/core` resource and the `chrome_cdp_workflow` prompt return the same text as `chrome-cdp guide`. See [MCP server](cli-reference.md#mcp-server) for tool parameters and structured output.
 
 When a task needs human input, call `browser_handoff` in native mode with a `message`. You can specify a tab with `target` and a `timeout` in seconds (150 by default). The server prints the temporary viewer URL to standard error, opens it in a detached browser window when a display is available, and sends a desktop notification without the token URL. The server also emits MCP progress notifications and stops waiting immediately if the client cancels the request. In slim mode, run `chrome-cdp handoff` against the same instance.

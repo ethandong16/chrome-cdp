@@ -238,6 +238,35 @@ def test_tool_definitions_native_vs_slim_and_backend_fallback(
     )
 
 
+@pytest.mark.parametrize("slim", [False, True])
+def test_tools_list_annotations(tmp_path: Path, slim: bool) -> None:
+    srv = _make_server(tmp_path, slim=slim)
+    reply = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert reply is not None
+    tools = {tool["name"]: tool for tool in reply["result"]["tools"]}
+    read_only = {"browser_snap", "browser_text", "browser_console"}
+    destructive = {
+        "browser_open",
+        "browser_act",
+        "browser_eval",
+        "browser_wait",
+        "browser_shot",
+        "browser_tabs",
+        "browser_run",
+        "browser_net",
+    }
+    if slim:
+        assert set(tools) == {"browser_open", "browser_snap", "browser_act", "browser_run"}
+    else:
+        assert set(tools) == read_only | destructive | {"browser_handoff"}
+    for name, tool in tools.items():
+        hints = tool["annotations"]
+        assert hints["readOnlyHint"] is (name in read_only), name
+        assert hints["destructiveHint"] is (name in destructive), name
+        assert hints["idempotentHint"] is (name in read_only), name
+        assert hints["openWorldHint"] is True, name
+
+
 def test_protocol_handshake_and_errors(tmp_path: Path) -> None:
     srv = _make_server(tmp_path)
     init = srv.handle_message(

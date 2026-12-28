@@ -5,6 +5,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 ## [Unreleased]
 
 ### Added
+- Include read-only, destructive, idempotent, and open-world hints for each tool in native and slim MCP `tools/list` responses.
 - Run OpenSSF Scorecard on the default branch and publish the results to GitHub code scanning and the Scorecard API.
 - Publish the native MCP server to the official MCP Registry after a successful PyPI release through Trusted Publishing.
 - Use `--attach` with Chrome’s remote debugging server, a profile directory containing `DevToolsActivePort`, or a browser WebSocket URL (`ws://` or `wss://`). Native and slim MCP sessions reuse the approved browser connection. When Chrome issues a local approval token, the CLI caches it for the same loopback port until you run `stop`.
