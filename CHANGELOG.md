@@ -4,6 +4,8 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
 ### Added
 - Include read-only, destructive, idempotent, and open-world hints for each tool in native and slim MCP `tools/list` responses.
 - Run OpenSSF Scorecard on the default branch and publish the results to GitHub code scanning and the Scorecard API.
