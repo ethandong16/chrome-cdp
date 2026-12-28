@@ -147,7 +147,7 @@ After the person clicks Done, check the snapshot to confirm that the site accept
 | [Bladebro](https://github.com/dondai44423/bladebro) | Rust binary. CLI and stdio MCP | `rb on` with an attached browser or a copy of a profile | DOM snapshots, action deltas, and manual pause and resume |
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Node.js. MCP server | `--cdp-endpoint` | Accessibility snapshots and persistent or isolated browser contexts |
 
-To compare the two built-in `chrome-cdp` MCP modes, run [`benchmarks/compare.py`](https://github.com/ethandong16/chrome-cdp/blob/master/benchmarks/compare.py). The four tools in `--slim` use 4,594 characters of schema. The 12 tools in `--native` use 26,582.
+To compare the two built-in `chrome-cdp` MCP modes, run [`benchmarks/compare.py`](https://github.com/ethandong16/chrome-cdp/blob/master/benchmarks/compare.py). The JSON tool definitions, including annotations, use 4,891 characters for the four tools in `--slim` and 27,782 for the 12 tools in `--native`.
 
 ## Troubleshooting
 
