@@ -36,6 +36,7 @@ def _run_node(script: str) -> Any:
         [NODE, "-e", script],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -366,9 +367,24 @@ def test_js_assets_pass_node_check(name: str) -> None:
         [NODE, "--check", str(ASSETS / name)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+@requires_node
+def test_run_node_explicitly_decodes_utf8_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = subprocess.run
+    seen_encodings: list[str | None] = []
+
+    def checked_run(*args: Any, **kwargs: Any) -> Any:
+        seen_encodings.append(kwargs.get("encoding"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", checked_run)
+    assert _run_node(r"console.log(JSON.stringify('done \u2014 ok'))") == "done \u2014 ok"
+    assert seen_encodings == ["utf-8"]
 
 
 @requires_node
