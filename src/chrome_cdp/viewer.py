@@ -113,6 +113,14 @@ def handoff_path(directory: Path) -> Path:
     return directory / HANDOFF_FILE
 
 
+@contextlib.contextmanager
+def _handoff_lock(directory: Path) -> Iterator[None]:
+    with state.locked(directory) as acquired:
+        if not acquired:
+            raise ViewerError("timed out waiting for the chrome-cdp instance lock")
+        yield
+
+
 def save_handoff(directory: Path, handoff: Handoff) -> None:
     """Atomically write private handoff state (``0600`` on POSIX)."""
     state.ensure_state_dir(directory)
@@ -147,12 +155,18 @@ def create_handoff(directory: Path, *, message: str, target_id: str = "") -> Han
         target_id=target_id,
         created_at=time.time(),
     )
-    save_handoff(directory, handoff)
+    with _handoff_lock(directory):
+        save_handoff(directory, handoff)
     return handoff
 
 
 def complete_handoff(directory: Path, handoff_id: str) -> bool:
     """Mark the matching pending handoff done; return whether it changed."""
+    with _handoff_lock(directory):
+        return _complete_handoff_locked(directory, handoff_id)
+
+
+def _complete_handoff_locked(directory: Path, handoff_id: str) -> bool:
     current = load_handoff(directory)
     if current is None or current.id != handoff_id or current.status != "pending":
         return False
@@ -172,13 +186,12 @@ def complete_handoff(directory: Path, handoff_id: str) -> bool:
 
 def clear_handoff(directory: Path, handoff_id: str | None = None) -> None:
     """Remove the handoff file when it matches ``handoff_id`` (or always if omitted)."""
-    current = load_handoff(directory)
-    if current is None:
-        return
-    if handoff_id is not None and current.id != handoff_id:
-        return
-    with contextlib.suppress(FileNotFoundError):
-        handoff_path(directory).unlink()
+    with _handoff_lock(directory):
+        current = load_handoff(directory)
+        if current is None or (handoff_id is not None and current.id != handoff_id):
+            return
+        with contextlib.suppress(FileNotFoundError):
+            handoff_path(directory).unlink()
 
 
 def wait_for_handoff(
@@ -1103,10 +1116,13 @@ class _ViewerHandler(http.server.BaseHTTPRequestHandler):
                 handoff_id = payload.get("id")
                 if not isinstance(handoff_id, str) or not handoff_id:
                     raise ViewerError("handoff id is required", status=400)
-                if complete_handoff(self._server().directory, handoff_id):
+                directory = self._server().directory
+                # run_handoff must acquire this same lock to clear the file before shutdown.
+                with _handoff_lock(directory):
+                    if not _complete_handoff_locked(directory, handoff_id):
+                        raise ViewerError("no pending handoff with that id", status=404)
                     self._send_json(200, {"ok": True})
-                else:
-                    self._send_error_json(404, "no pending handoff with that id")
+                    self.wfile.flush()
                 return
             self._send_error_json(404, "not found")
         except ViewerError as exc:
@@ -1343,11 +1359,13 @@ def run_handoff(
             target_id=target_id,
         )
     finally:
-        clear_handoff(directory, handoff.id)
-        if viewer is not None:
-            viewer.close()
-        else:
-            session.close()
+        try:
+            clear_handoff(directory, handoff.id)
+        finally:
+            if viewer is not None:
+                viewer.close()
+            else:
+                session.close()
 
 
 __all__ = [

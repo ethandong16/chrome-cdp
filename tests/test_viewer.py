@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -309,15 +310,22 @@ def test_viewer_http_auth_routes_and_handoff_done(
             headers={"Content-Type": "application/json"},
         )
         assert status == 404
-        done = json.dumps({"id": handoff.id}).encode("utf-8")
-        status, _headers, _body = _http(
-            srv.port,
-            "POST",
-            f"/api/handoff/done?{token_query}",
-            body=done,
-            headers={"Content-Type": "application/json"},
-        )
-        assert status == 200
+        barrier = threading.Barrier(2, timeout=5)
+
+        def post_done() -> int:
+            barrier.wait()
+            status, _, _ = _http(
+                srv.port,
+                "POST",
+                f"/api/handoff/done?{token_query}",
+                body=json.dumps({"id": handoff.id}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            return status
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(post_done) for _ in range(2)]
+            assert sorted(request.result() for request in requests) == [200, 404]
         done_handoff = viewer.load_handoff(tmp_path)
         assert done_handoff is not None and done_handoff.status == "done"
 
@@ -401,14 +409,27 @@ def test_run_handoff_done_timeout_and_supersede(
     assert port is not None
     pending = viewer.load_handoff(tmp_path)
     assert pending is not None and pending.status == "pending"
-    status, _headers, _body = _http(
-        port,
-        "POST",
-        f"/api/handoff/done?token={token}",
-        body=json.dumps({"id": pending.id}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    assert status == 200
+    # Hold the response past a full waiter poll and server shutdown cycle.
+    send_json = viewer._ViewerHandler._send_json
+    returned_early = threading.Event()
+
+    def delayed_send(handler: viewer._ViewerHandler, status: int, payload: dict[str, Any]) -> None:
+        thread.join(timeout=0.5)
+        if not thread.is_alive():
+            returned_early.set()
+        send_json(handler, status, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(viewer._ViewerHandler, "_send_json", delayed_send)
+        status, _, body = _http(
+            port,
+            "POST",
+            f"/api/handoff/done?token={token}",
+            body=json.dumps({"id": pending.id}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+    assert not returned_early.is_set(), "run_handoff returned before sending the Done response"
+    assert status == 200 and json.loads(body) == {"ok": True}
     thread.join(timeout=5.0)
     assert not thread.is_alive()
     outcome = outcome_box[0]
