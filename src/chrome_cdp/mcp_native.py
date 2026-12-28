@@ -859,10 +859,8 @@ _ALL_TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_run",
         "description": (
-            "Run a sequential list of browser steps in one call to save LLM round-trips. "
-            "Steps: open, snap, click, download, upload, form, fill_form, hover, drag, fill, "
-            "press, select, scroll, wait, expect, eval, text, shot. Attach save:'key' to "
-            "collect outputs."
+            "Run browser steps in order in one call. "
+            'Add "save": "key" to a step to collect its output.'
         ),
         "inputSchema": {
             "type": "object",
