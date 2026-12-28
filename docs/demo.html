@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Profile</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #12223c; font: 600 22px/1.4 "Adwaita Sans", system-ui, sans-serif }
+  main { height: 600px; background: #fff }
+  svg { display: block; width: 100% }
+  form { padding: 0 44px }
+  header { display: flex; align-items: center; justify-content: space-between; height: 94px }
+  h1 { font-size: 36px; letter-spacing: -1.2px; margin: 0 }
+  output { color: #047554; font-size: 21px }
+  output:not(:empty) { padding: 5px 15px; border-radius: 20px; background: #dcf8ed }
+  output.error:not(:empty) { background: #ffebe8; color: #c33436 }
+  input, button { border: 2px solid #cbd5e4; border-radius: 12px; font: inherit; width: 100%; height: 62px }
+  input { display: block; margin: 8px 0 20px; padding: 0 18px; font-weight: 450; color: inherit }
+  input:focus { outline: 4px solid #d7e7ff; border-color: #2365f4 }
+  button { margin-top: 9px; background: #215cde; border-color: #1d54d1; color: white; cursor: pointer }
+  button:focus { outline: 4px solid #c2d9ff; outline-offset: 2px }
+</style>
+<main>
+  <svg viewBox="0 0 576 136" aria-hidden="true">
+    <path fill="#c6e5ff" d="M0 0H576V136H0z"/>
+    <circle fill="#fff9db" cx="428" cy="58" r="36"/>
+    <path fill="#8abefa" d="M0 75L74 40 122 62 143 54 294 122 367 92 412 100 508 56 576 82V136H0z"/>
+    <path fill="#5995ee" d="M0 60L132 91 193 74 369 136H0M305 136L476 78 515 88 576 63V136z"/>
+    <path fill="#2461d8" d="M0 91L247 136H0M362 136L576 85V136z"/>
+    <path fill="#133e99" d="M0 106L134 136H0M439 136L576 110V136z"/>
+    <path stroke="#2461d8" stroke-width="3" stroke-dasharray="6 6" fill="none" d="M78 102Q211 -1 221 50C230 92 140 74 195 37Q228 14 288 52"/>
+    <path fill="#1749ae" d="M254 46L344 19 291 87 282 63z"/>
+    <path fill="#fff" d="M254 46L344 19 282 63zM291 69L344 19 319 89z"/>
+    <path fill="#80b4ff" d="M291 69L291 87 303 78z"/>
+  </svg>
+  <form>
+    <header><h1>Edit profile</h1><output></output></header>
+    <label>Name<input name="person" value="Guest"></label>
+    <label>Role<input name="job" value="Developer"></label>
+    <button>Save</button>
+  </form>
+</main>
+<script>
+  const form = document.querySelector('form');
+  const statusLine = document.querySelector('output');
+  if (location.hash === '#network') form.person.value = 'Alice';
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const ok = location.hash !== '#network' || (await fetch('/save', {method: 'POST'})).ok;
+    statusLine.classList.toggle('error', !ok);
+    statusLine.textContent = ok ? 'Profile saved' : 'Save failed';
+  };
+</script>
+</html>

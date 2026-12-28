@@ -51,15 +51,17 @@ Remove-Item Env:CHROME_CDP_E2E
 
 For Windows changes, include the Windows, shell, Python, and browser versions in your pull request. Run both mypy checks and the live suite on Windows. For changes to `login`, `view --open`, or `handoff --open`, also test in a signed-in desktop session with a separate test profile. Remove personal paths and tokens from any diagnostic output you share.
 
-### Regenerate the demo
+### Regenerate the README demos
 
-To record the README demo again, make sure `chrome-cdp`, `vhs` 0.11 or later, `ttyd`, `ffmpeg`, `ffprobe`, and `fuser` are on `PATH`, and that TCP port 18765 is free.
+On Linux, run `uv sync` and install Chrome, Bash, VHS 2.0.1, `ttyd`, FFmpeg, and the JetBrainsMono Nerd Font. Make sure `python3`, `vhs`, `ttyd`, `ffmpeg`, and `ffprobe` are on `PATH`.
 
 ```bash
 bash scripts/render-demo.sh
 ```
 
-The script records `docs/demo.tape` to `docs/demo.gif` and `docs/demo.mp4` against local fixtures, then stops the temporary instances. It uses an isolated `.demo-state` directory and port 18765, so it never touches a personal browser profile.
+The script serves `docs/demo.html` on loopback, records the CLI with `docs/demo.tape`, and pairs each terminal frame with the latest Chrome capture. Each recording uses temporary profiles and dynamically assigned ports. A second Chrome instance operates the viewer during the handoff.
+
+Review `docs/demo.gif`, `docs/demo.mp4`, `docs/network.gif`, and `docs/handoff.gif` before publishing. Check that the terminal text fits, the page updates match the commands, and the private viewer URL stays out of the recording.
 
 ### Run the Playwright smoke test and benchmarks
 
