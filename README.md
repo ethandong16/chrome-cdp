@@ -94,6 +94,12 @@ filled [e1] textbox "Name"
 
 To find a control on a long page, run `chrome-cdp snap --find "Save Profile"`. To see only interactive controls, run `chrome-cdp snap -i`. Filtered snapshots refresh references and preserve the last full snapshot for comparison. If most of the page changes, the command returns a full snapshot.
 
+### Investigate a failed request
+
+If a form fails to save, run `chrome-cdp net --failed --type fetch` to see which fetch request failed. In this example, the local demo server rejects the form’s `POST /save` request with HTTP 501.
+
+![The form shows Save failed. The terminal identifies the failed POST request and its HTTP status.](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/network.gif)
+
 ## Choose where to keep your session
 
 By default, `chrome-cdp` uses a dedicated profile and listens on `127.0.0.1:9222`. The CLI, MCP clients, Playwright, and Puppeteer can share the same browser. **Keep the port on loopback.** Anyone who can reach the CDP port can control the browser and read its cookies.
