@@ -143,6 +143,10 @@ chrome-cdp snap
 
 After the person clicks Done, check the snapshot to confirm that the site accepted the sign-in. In native MCP mode, use `browser_handoff`. In slim mode, use the CLI.
 
+In this recording, a second browser acts as the reviewer. It changes the role to Designer in the viewer and clicks Done. The CLI then saves the profile. The recording redirects the private viewer URL to a temporary file.
+
+![The terminal waits while the reviewer changes the role in the viewer. After Done, the terminal shows the updated role and the save confirmation.](https://raw.githubusercontent.com/ethandong16/chrome-cdp/master/docs/handoff.gif)
+
 ## Compare browser tools
 
 | Tool | Runtime and interfaces | Connect to a running browser | Page and session controls |
