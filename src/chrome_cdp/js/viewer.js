@@ -18,6 +18,8 @@
   let handoffId = null;
   let lastHandoffId = null;
   let handoffCompleted = false;
+  let stateTimer = null;
+  let streamFallbackTimer = null;
 
   let streamActive = false;
   let fallbackActive = false;
@@ -57,7 +59,9 @@
   function enqueueInput(payload) {
     inputChain = inputChain
       .then(function () {
-        return post('/api/input', payload);
+        if (stateTimer !== null) {
+          return post('/api/input', payload);
+        }
       })
       .then(function () {
         if (fallbackActive) {
@@ -76,16 +80,31 @@
     }
     streamActive = false;
     frameEl.src = api('/api/stream') + '&t=' + Date.now();
+    clearTimeout(streamFallbackTimer);
+    streamFallbackTimer = setTimeout(function () {
+      if (!streamActive) {
+        startFallbackPolling();
+      }
+    }, 3000);
   }
 
   function startFallbackPolling() {
-    if (fallbackActive) {
+    if (stateTimer === null || fallbackActive || (handoffCompleted && wasDisconnected)) {
       return;
     }
     fallbackActive = true;
     streamActive = false;
     refreshFrame();
     fallbackTimer = setInterval(refreshFrame, 150);
+  }
+
+  function stopPolling() {
+    clearInterval(stateTimer);
+    clearInterval(fallbackTimer);
+    clearTimeout(streamFallbackTimer);
+    stateTimer = null;
+    fallbackTimer = null;
+    fallbackActive = false;
   }
 
   frameEl.addEventListener('load', function () {
@@ -95,11 +114,7 @@
     }
   });
 
-  frameEl.addEventListener('error', function () {
-    if (!fallbackActive) {
-      startFallbackPolling();
-    }
-  });
+  frameEl.addEventListener('error', startFallbackPolling);
 
   async function refreshState() {
     try {
@@ -111,29 +126,23 @@
         throw new Error('HTTP ' + res.status);
       }
       const state = await res.json();
+      if (stateTimer === null) {
+        return;
+      }
       if (state.viewport && state.viewport.width && state.viewport.height) {
         viewport = state.viewport;
       }
       urlEl.textContent = state.url || '';
       titleEl.textContent = state.title || '';
-      if (state.connected) {
-        if (handoffCompleted) {
-          statusEl.textContent = 'done \u2014 you can close this window';
-          statusEl.className = 'status live';
-        } else {
-          statusEl.textContent = 'live';
-          statusEl.className = 'status live';
-        }
-        if (wasDisconnected) {
-          wasDisconnected = false;
-          startStream();
-        }
-      } else {
-        wasDisconnected = true;
-        statusEl.textContent = 'disconnected' + (state.error ? ': ' + state.error : '');
-        statusEl.className = 'status error';
+      if (state.connected && wasDisconnected) {
+        startStream();
       }
+      wasDisconnected = !state.connected;
       const handoff = state.handoff && state.handoff.status === 'pending' ? state.handoff : null;
+      // A state request started before Done can still report the completed ID.
+      if (handoffCompleted && (!handoff || handoff.id === lastHandoffId)) {
+        return;
+      }
       if (handoff) {
         handoffPanel.hidden = false;
         handoffMessage.textContent = handoff.message;
@@ -146,16 +155,26 @@
       } else {
         handoffPanel.hidden = true;
         handoffId = null;
-        lastHandoffId = null;
+      }
+      if (state.connected) {
+        statusEl.textContent = 'live';
+        statusEl.className = 'status live';
+      } else {
+        statusEl.textContent = 'disconnected' + (state.error ? ': ' + state.error : '');
+        statusEl.className = 'status error';
       }
     } catch (err) {
+      if (handoffCompleted) {
+        stopPolling();
+        return;
+      }
       statusEl.textContent = 'viewer error: ' + err.message;
       statusEl.className = 'status error';
     }
   }
 
   async function refreshFrame() {
-    if (frameBusy) {
+    if (stateTimer === null || frameBusy || (handoffCompleted && wasDisconnected)) {
       return;
     }
     frameBusy = true;
@@ -179,7 +198,10 @@
       frameEl.src = nextUrl;
       emptyEl.hidden = true;
     } catch (err) {
-      // Keep showing the last frame; the status line reports connection errors.
+      // After Done, wait for the next state check before requesting more frames.
+      if (handoffCompleted) {
+        wasDisconnected = true;
+      }
     } finally {
       frameBusy = false;
     }
@@ -429,23 +451,29 @@
     if (!handoffId) {
       return;
     }
+    const id = handoffId;
     handoffDone.disabled = true;
-    post('/api/handoff/done', { id: handoffId })
+    post('/api/handoff/done', { id })
       .then(function (res) {
-        if (res.ok) {
-          handoffCompleted = true;
+        if (!res.ok) {
+          handoffDone.disabled = false;
+          return refreshState();
         }
-        return refreshState();
+        if (id === lastHandoffId) {
+          handoffCompleted = true;
+          handoffPanel.hidden = true;
+          handoffId = null;
+          statusEl.textContent = 'done \u2014 you can close this window';
+          statusEl.className = 'status live';
+          if (handoffPanel.dataset.temporary === 'true') {
+            stopPolling();
+          }
+        }
       })
       .catch(function () { handoffDone.disabled = false; });
   });
 
+  stateTimer = setInterval(refreshState, 1500);
   refreshState();
   startStream();
-  setTimeout(function () {
-    if (!streamActive && !fallbackActive) {
-      startFallbackPolling();
-    }
-  }, 3000);
-  setInterval(refreshState, 1500);
 })();

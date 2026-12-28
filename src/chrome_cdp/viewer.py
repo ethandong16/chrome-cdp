@@ -886,7 +886,7 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   <span id="status" class="status">connecting...</span>
   <span class="meta"><strong id="title"></strong> <span id="url"></span></span>
 </header>
-<section id="handoff" hidden>
+<section id="handoff" data-temporary="__TEMPORARY__" hidden>
   <p id="handoff-message"></p>
   <button id="handoff-done" type="button">Done</button>
 </section>
@@ -906,9 +906,10 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 """
 
 
-def _viewer_html(token: str) -> str:
+def _viewer_html(token: str, *, temporary: bool) -> str:
     quoted = urllib.parse.quote(token, safe="")
-    return _VIEWER_HTML.replace("__TOKEN__", html.escape(quoted, quote=True))
+    page = _VIEWER_HTML.replace("__TEMPORARY__", json.dumps(temporary))
+    return page.replace("__TOKEN__", html.escape(quoted, quote=True))
 
 
 class _ViewerHTTPServer(http.server.ThreadingHTTPServer):
@@ -930,11 +931,13 @@ class _ViewerHTTPServer(http.server.ThreadingHTTPServer):
         session: ViewerSession,
         token: str,
         directory: Path,
+        temporary: bool,
     ) -> None:
         super().__init__(server_address, request_handler)
         self.session = session
         self.token = token
         self.directory = directory
+        self.page = _viewer_html(token, temporary=temporary).encode("utf-8")
 
 
 class _ViewerHandler(http.server.BaseHTTPRequestHandler):
@@ -1030,8 +1033,7 @@ class _ViewerHandler(http.server.BaseHTTPRequestHandler):
             return
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/", "/index.html"):
-            body = _viewer_html(self._server().token).encode("utf-8")
-            self._send_bytes(200, body, "text/html; charset=utf-8")
+            self._send_bytes(200, self._server().page, "text/html; charset=utf-8")
             return
         if path == "/viewer.js":
             body = snapshot.load_js("viewer.js").encode("utf-8")
@@ -1139,6 +1141,7 @@ class ViewerServer:
         *,
         port: int = 0,
         token: str | None = None,
+        temporary: bool = False,
     ) -> None:
         if not (0 <= port <= 65535):
             raise ViewerError(f"viewer port out of range (0..65535): {port}", status=400)
@@ -1151,6 +1154,7 @@ class ViewerServer:
             session=session,
             token=self.token,
             directory=directory,
+            temporary=temporary,
         )
         self.port = int(self._httpd.server_address[1])
         quoted_token = urllib.parse.quote(self.token, safe="")
@@ -1291,7 +1295,7 @@ def run_handoff(
     session = ViewerSession(port, bind, instance_dir=directory, target_spec=target_id)
     viewer: ViewerServer | None = None
     try:
-        viewer = ViewerServer(session, directory, port=0)
+        viewer = ViewerServer(session, directory, temporary=True)
         viewer.start()
         if bring_to_front:
             session.bring_to_front()

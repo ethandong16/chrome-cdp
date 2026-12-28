@@ -372,6 +372,91 @@ def test_js_assets_pass_node_check(name: str) -> None:
 
 
 @requires_node
+@pytest.mark.parametrize("mode", ["temporary", "shutdown", "persistent"])
+def test_viewer_done_stops_polling_only_on_shutdown(mode: str) -> None:
+    script = (
+        f"const mode = {json.dumps(mode)};\n"
+        + r"""
+const elements = {};
+const window = { location: { search: '?token=test' }, addEventListener() {} };
+const document = {
+  addEventListener() {},
+  getElementById(id) {
+    return elements[id] = {
+      dataset: { temporary: String(mode === 'temporary') },
+      addEventListener(name, fn) { this[name] = fn; },
+    };
+  },
+};
+const timers = new Map();
+function setInterval(fn, ms) { timers.set(ms, fn); return ms; }
+function clearInterval(id) { timers.delete(id); }
+const setTimeout = setInterval, clearTimeout = clearInterval;
+let pending = { id: 'first', status: 'pending', message: 'Sign in' };
+let closed = false;
+const calls = [];
+async function fetch(path) {
+  const route = path.split('?')[0];
+  calls.push(route);
+  if (closed) throw new TypeError('Failed to fetch');
+  if (route === '/api/state') {
+    return { ok: true, json: async () => ({ connected: true, handoff: pending }) };
+  }
+  return { ok: route === '/api/handoff/done' };
+}
+"""
+        + _asset("viewer.js")
+        + r"""
+(async function () {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  const button = elements['handoff-done'];
+  const status = () => [elements.status.textContent, elements.status.className,
+                        elements.handoff.hidden, button.disabled];
+  const fallback = timers.get(3000);
+  if (mode !== 'persistent') elements.frame.error();
+  button.click();
+  await tick();
+  const immediate = status();
+  if (mode === 'persistent') {
+    await timers.get(1500)();  // A stale response still contains the completed ID.
+    const stale = status();
+    elements.frame.error();
+    pending = { id: 'second', status: 'pending', message: 'Confirm' };
+    await timers.get(1500)();
+    console.log(JSON.stringify({ immediate, stale, next: status(), polling: timers.has(150) }));
+  } else {
+    closed = true;
+    if (mode === 'shutdown') {
+      await timers.get(150)();
+      await timers.get(150)();
+      await timers.get(1500)();
+    }
+    elements.frame.error();
+    fallback();
+    await tick();
+    console.log(JSON.stringify({ immediate, final: status(), timers: timers.size, calls }));
+  }
+})();
+"""
+    )
+    result = _run_node(script)
+    done = ["done \u2014 you can close this window", "status live", True, True]
+    assert result["immediate"] == done
+    if mode == "persistent":
+        assert result["stale"] == done
+        assert result["next"] == ["live", "status live", False, False]
+        assert result["polling"]
+    else:
+        assert result["final"] == done
+        assert result["timers"] == 0
+        expected = ["/api/state", "/api/frame", "/api/handoff/done"]
+        if mode == "shutdown":
+            expected.extend(["/api/frame", "/api/state"])
+        assert result["calls"] == expected
+
+
+@requires_node
 def test_vision_detect_webgl_and_svg_heuristics() -> None:
     script = "\n".join(
         [

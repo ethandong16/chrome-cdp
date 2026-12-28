@@ -252,6 +252,7 @@ def test_viewer_http_auth_routes_and_handoff_done(
         assert status == 403
         status, _headers, body = _http(srv.port, "GET", f"/?{token_query}")
         assert status == 200
+        assert b'data-temporary="false"' in body
         assert b"/viewer.js?token=test-token" in body
         status, _headers, body = _http(srv.port, "GET", f"/viewer.js?{token_query}")
         assert status == 200
@@ -407,6 +408,8 @@ def test_run_handoff_done_timeout_and_supersede(
     token = urllib.parse.parse_qs(parsed.query)["token"][0]
     port = parsed.port
     assert port is not None
+    status, _, page = _http(port, "GET", f"/?token={token}")
+    assert status == 200 and b'data-temporary="true"' in page
     pending = viewer.load_handoff(tmp_path)
     assert pending is not None and pending.status == "pending"
     # Hold the response past a full waiter poll and server shutdown cycle.
