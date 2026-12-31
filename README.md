@@ -7,6 +7,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![Python versions](https://img.shields.io/pypi/pyversions/chrome-cdp)](https://pypi.org/project/chrome-cdp/)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/ethandong16/chrome-cdp/blob/master/LICENSE)
+[![Listed in ToolIndex](https://toolindex.org/badges/chrome-cdp-e27db267.svg)](https://toolindex.org/tools/chrome-cdp-e27db267/)
 
 Use `chrome-cdp` to control a local Chrome browser from the command line or an AI agent. Open a page, choose a control from an accessibility snapshot, and see what changes when you use it. Chrome stays open between commands, so you can continue in the same tab.
 
