@@ -8,6 +8,7 @@ import importlib.resources
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -476,7 +477,7 @@ def build_snapshot_from_ax_tree(
     max_text: int = 120,
     include_urls: bool = False,
     vision_regions: list[VisionRegion] | None = None,
-    clickable_backend_ids: set[int] | None = None,
+    clickable_backend_ids: set[int] | Callable[[], set[int]] | None = None,
     previous: Snapshot | None = None,
 ) -> Snapshot:
     """Compress a raw CDP ``Accessibility.getFullAXTree`` node list into a ``Snapshot``.
@@ -529,7 +530,14 @@ def build_snapshot_from_ax_tree(
                 return candidate
 
     effective_all_refs = all_refs and not interactive_only
-    clickable_set = clickable_backend_ids or set()
+
+    # A scoped tree may contain only native controls. Defer the whole-page style
+    # read until a node could actually be promoted to clickable.
+    def _has_pointer(backend_id: int) -> bool:
+        nonlocal clickable_backend_ids
+        if callable(clickable_backend_ids):
+            clickable_backend_ids = clickable_backend_ids()
+        return clickable_backend_ids is not None and backend_id in clickable_backend_ids
 
     def _count_options(root_ids: list[str]) -> int:
         stack = list(root_ids)
@@ -649,8 +657,8 @@ def build_snapshot_from_ax_tree(
             is_pointer_clickable = (
                 not inside_interactive
                 and backend_id is not None
-                and backend_id in clickable_set
                 and len(name) <= 80
+                and _has_pointer(backend_id)
                 and not _is_icon_glyph_only(name)
             )
             if is_pointer_clickable:
@@ -690,9 +698,9 @@ def build_snapshot_from_ax_tree(
             and not is_interactive
             and not inside_interactive
             and backend_id is not None
-            and backend_id in clickable_set
             and clickable_label
             and len(clickable_label) <= 80
+            and _has_pointer(backend_id)
             and not _has_interactive_descendant(children)
         ):
             result_nodes.append(

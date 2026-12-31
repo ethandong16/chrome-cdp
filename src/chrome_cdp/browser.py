@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1401,6 +1401,7 @@ class BrowserPage:
 
         document = self._document_generation
         url, title = self.page_info()
+        pointer_ids: set[int] | Callable[[], set[int]]
         if selector:
             backend_id = self._query_backend_node_id(selector)
             raw_nodes = self._query_ax_subtree(backend_id)
@@ -1413,7 +1414,7 @@ class BrowserPage:
                     {"backendNodeId": backend_id, "fetchRelatives": True},
                 )
                 raw_nodes = ax_res.get("nodes") or []
-            pointer_ids = self._collect_pointer_backend_ids()
+            pointer_ids = self._collect_pointer_backend_ids
         else:
             raw_nodes, pointer_ids = self._collect_full_snapshot_data(max_depth)
 

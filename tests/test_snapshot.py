@@ -166,6 +166,33 @@ def test_find_snapshot_matches_with_context_and_reports_misses() -> None:
         snapshot.find_snapshot(snap, "[")
 
 
+def test_scoped_pointer_styles_are_loaded_only_for_possible_clickable_nodes() -> None:
+    calls = 0
+
+    def styles() -> set[int]:
+        nonlocal calls
+        calls += 1
+        return {2, 3}
+
+    nodes: list[dict[str, Any]] = [
+        {"nodeId": "1", "role": {"value": "button"}, "childIds": ["2", "3"]},
+        *[
+            {
+                "nodeId": str(i),
+                "backendDOMNodeId": i,
+                "role": {"value": "StaticText"},
+                "name": {"value": f"Item {i}"},
+            }
+            for i in (2, 3)
+        ],
+    ]
+    snapshot.build_snapshot_from_ax_tree(nodes, clickable_backend_ids=styles)
+    assert calls == 0
+    snap = snapshot.build_snapshot_from_ax_tree(nodes[1:], clickable_backend_ids=styles)
+    assert calls == 1
+    assert [node.role for node in snap.nodes] == ["clickable", "clickable"]
+
+
 def test_find_renders_each_node_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = snapshot.Snapshot(
         url="https://demo.local",

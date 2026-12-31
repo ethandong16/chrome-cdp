@@ -3137,6 +3137,7 @@ def test_snap_selector_falls_back_to_full_tree(nodes: list[dict[str, Any]] | Non
     _, text = page.snap(selector="#save", vision_hints=False)
     assert "Save" in text
     assert ("Accessibility.queryAXTree", {"backendNodeId": 42}) in client.calls
+    assert not any(method == "DOMSnapshot.captureSnapshot" for method, _ in client.calls)
 
 
 def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
