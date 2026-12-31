@@ -957,6 +957,13 @@ def alive(process_id: int) -> bool:
         return True
     state_code = _process_state(process_id)
     if state_code is None:
+        # The process may have exited or been reaped between os.kill and ps.
+        try:
+            os.kill(process_id, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
         return True
     return state_code != "Z"
 
@@ -1160,6 +1167,14 @@ def _group_alive(process_id: int) -> bool:
     return alive(process_id) or _other_group_members_alive(process_id)
 
 
+def _reap_child(process_id: int) -> None:
+    """Reap ``process_id`` if it is a direct exited child of the current process."""
+    if sys.platform == "win32" or process_id <= 1:
+        return
+    with contextlib.suppress(ChildProcessError, OSError):
+        os.waitpid(process_id, os.WNOHANG)
+
+
 def kill_group(process_id: int, sig: int) -> None:
     """Signal the whole process group (POSIX) or process tree (Windows)."""
     if process_id <= 1:
@@ -1224,6 +1239,7 @@ def stop(
             wait_windows_tree(process_id, timeout, children=children)
         return
 
+    _reap_child(process_id)
     if not _group_alive(process_id):
         return
     kill_group(process_id, signal.SIGTERM)
@@ -1235,3 +1251,4 @@ def stop(
         kill_deadline = time.monotonic() + min(2.0, max(0.05, timeout))
         while time.monotonic() < kill_deadline and _group_alive(process_id):
             time.sleep(0.05)
+    _reap_child(process_id)

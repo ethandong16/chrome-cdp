@@ -1008,3 +1008,33 @@ def test_windows_stop_taskkill_and_launch_creationflags(
     assert server.launch(["chrome.exe"], log_path) == 4321
     assert "start_new_session" not in popen_kwargs_seen[-1]
     assert "creationflags" in popen_kwargs_seen[-1]
+
+
+def test_alive_rechecks_when_process_state_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX os.kill(pid, 0) behavior")
+    calls = {"n": 0}
+
+    def fake_kill(_pid: int, _sig: int) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", fake_kill)
+    monkeypatch.setattr(server, "_process_state", lambda _pid: None)
+    assert server.alive(4242) is False
+    assert calls["n"] == 2
+
+
+def test_stop_reaps_direct_zombie_child(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX zombie reaping")
+    log_path = tmp_path / "zombie.log"
+    pid = server.launch([sys.executable, "-c", "pass"], log_path)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and server.alive(pid):
+        time.sleep(0.02)
+    assert not server.alive(pid)
+    server.stop(pid)
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
