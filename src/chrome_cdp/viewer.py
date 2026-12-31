@@ -479,45 +479,54 @@ class ViewerSession:
             stream_client = self._open_page_client(ws_url, target_id)
             with contextlib.suppress(cdp.CDPCommandError):
                 stream_client.send("Page.enable", timeout=5.0)
+            received_frame = False
+
+            def _on_frame(event: dict[str, Any]) -> None:
+                nonlocal received_frame
+                params = event.get("params")
+                if stream_client is None or not isinstance(params, dict):
+                    return
+                session_id = params.get("sessionId")
+                if session_id is not None:
+                    with contextlib.suppress(cdp.CDPError, OSError):
+                        stream_client.send_nowait(
+                            "Page.screencastFrameAck",
+                            {"sessionId": session_id},
+                            discard_response=True,
+                        )
+                data = params.get("data")
+                if isinstance(data, str) and data:
+                    with contextlib.suppress(ValueError, binascii.Error):
+                        self._publish_frame(base64.b64decode(data, validate=True))
+                        received_frame = True
+
+            # Frames can arrive while a command is waiting for its reply.
+            stream_client.on("Page.screencastFrame", _on_frame)
             stream_client.send(
                 "Page.startScreencast",
                 {"format": "jpeg", "quality": _FRAME_QUALITY, "everyNthFrame": 1},
                 timeout=5.0,
             )
-            # Seed one initial frame so idle pages render without waiting for a repaint.
-            with contextlib.suppress(cdp.CDPError, OSError, ValueError, binascii.Error):
-                raw = stream_client.send(
-                    "Page.captureScreenshot",
-                    {"format": "jpeg", "quality": _FRAME_QUALITY, "fromSurface": True},
-                    timeout=5.0,
-                )
-                seed_data = raw.get("data")
-                if isinstance(seed_data, str) and seed_data:
-                    self._publish_frame(base64.b64decode(seed_data, validate=True))
+            # Seed an idle page only if a live frame hasn't arrived yet.
+            if not received_frame:
+                with contextlib.suppress(cdp.CDPError, OSError, ValueError, binascii.Error):
+                    raw = stream_client.send(
+                        "Page.captureScreenshot",
+                        {"format": "jpeg", "quality": _FRAME_QUALITY, "fromSurface": True},
+                        timeout=5.0,
+                    )
+                    seed_data = raw.get("data")
+                    if not received_frame and isinstance(seed_data, str) and seed_data:
+                        self._publish_frame(base64.b64decode(seed_data, validate=True))
 
+            # This dedicated connection has already delivered the frames to the callback.
+            stream_client.drain_events()
             while not self._stream_stop.is_set():
                 with self._frame_cond:
                     if self._stream_subscribers <= 0 or self._closed:
                         break
-                events = stream_client.poll_events(timeout=0.15)
-                for event in events:
-                    if event.get("method") != "Page.screencastFrame":
-                        continue
-                    params = event.get("params")
-                    if not isinstance(params, dict):
-                        continue
-                    session_id = params.get("sessionId")
-                    if session_id is not None:
-                        with contextlib.suppress(cdp.CDPError, OSError):
-                            stream_client.send_nowait(
-                                "Page.screencastFrameAck",
-                                {"sessionId": session_id},
-                                discard_response=True,
-                            )
-                    data = params.get("data")
-                    if isinstance(data, str) and data:
-                        with contextlib.suppress(ValueError, binascii.Error):
-                            self._publish_frame(base64.b64decode(data, validate=True))
+                stream_client.poll_events(timeout=0.15)
+                stream_client.drain_events()
         except (
             cdp.CDPError,
             OSError,
@@ -534,6 +543,7 @@ class ViewerSession:
                     stream_client.send("Page.stopScreencast", timeout=1.0)
                 with contextlib.suppress(cdp.CDPError, OSError):
                     stream_client.close()
+                stream_client = None
             with self._frame_cond:
                 self._stream_thread = None
                 self._frame_cond.notify_all()

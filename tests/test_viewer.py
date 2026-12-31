@@ -812,18 +812,45 @@ def test_viewer_session_drag_mouse_events_and_validation(
         session.close()
 
 
+@pytest.mark.parametrize("emit_during", ["Page.startScreencast", "Page.captureScreenshot", "poll"])
 def test_viewer_mjpeg_stream_auth_frames_and_clean_shutdown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    emit_during: str,
 ) -> None:
-    stream_clients: list[Any] = []
+    stream_clients: list[_FakeStreamClient] = []
 
     class _FakeStreamClient(_FakeCDPClient):
         def __init__(self) -> None:
             super().__init__()
             self.nowait_calls: list[tuple[str, dict[str, Any] | None]] = []
-            self._emitted = False
+            self.buffer: list[dict[str, Any]] = []
+            self.listeners: dict[str, cdp.EventCallback] = {}
+            self.acked_on_dispatch = False
             stream_clients.append(self)
+
+        def on(self, method: str, callback: cdp.EventCallback) -> None:
+            self.listeners[method] = callback
+
+        def _emit(self) -> None:
+            event = {
+                "method": "Page.screencastFrame",
+                "params": {
+                    "data": base64.b64encode(b"\xff\xd8streamframe").decode("ascii"),
+                    "sessionId": 42,
+                },
+            }
+            self.buffer.append(event)
+            if callback := self.listeners.get("Page.screencastFrame"):
+                callback(event)
+            self.acked_on_dispatch = bool(self.nowait_calls)
+
+        def send(
+            self, method: str, params: dict[str, Any] | None = None, **kwargs: Any
+        ) -> dict[str, Any]:
+            if emit_during == method:
+                self._emit()
+            return super().send(method, params, **kwargs)
 
         def send_nowait(
             self,
@@ -834,24 +861,21 @@ def test_viewer_mjpeg_stream_auth_frames_and_clean_shutdown(
             timeout: float = 10.0,
             discard_response: bool = False,
         ) -> int:
-            del session_id, timeout, discard_response
+            del session_id, timeout
+            assert discard_response
             self.nowait_calls.append((method, dict(params) if params is not None else None))
             return 1
 
         def poll_events(self, timeout: float = 0.05) -> list[dict[str, Any]]:
-            if not self._emitted:
-                self._emitted = True
-                return [
-                    {
-                        "method": "Page.screencastFrame",
-                        "params": {
-                            "data": base64.b64encode(b"\xff\xd8streamframe").decode("ascii"),
-                            "sessionId": 42,
-                        },
-                    }
-                ]
+            if emit_during == "poll" and not self.nowait_calls:
+                self._emit()
+                return self.buffer.copy()
             time.sleep(min(timeout, 0.02))
             return []
+
+        def drain_events(self) -> list[dict[str, Any]]:
+            events, self.buffer = self.buffer, []
+            return events
 
     monkeypatch.setattr(viewer, "CDPClient", _FakeStreamClient)
     monkeypatch.setattr(targets, "resolve_target", lambda *_a, **_k: _target())
@@ -882,7 +906,11 @@ def test_viewer_mjpeg_stream_auth_frames_and_clean_shutdown(
 
     assert stream_clients
     assert any(method == "Page.startScreencast" for method, _params in stream_clients[-1].calls)
-    assert ("Page.screencastFrameAck", {"sessionId": 42}) in stream_clients[-1].nowait_calls
+    assert stream_clients[-1].acked_on_dispatch
+    assert stream_clients[-1].nowait_calls == [("Page.screencastFrameAck", {"sessionId": 42})]
+    assert not stream_clients[-1].buffer
+    assert session._latest_frame == b"\xff\xd8streamframe"
+    assert session._frame_seq == (2 if emit_during == "poll" else 1)
     assert any(method == "Page.stopScreencast" for method, _params in stream_clients[-1].calls)
 
 
