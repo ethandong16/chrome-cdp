@@ -409,6 +409,7 @@ Use Task Scheduler to start a headless instance when you sign in. The task runs 
 
 | Symptom | What to do |
 | --- | --- |
+| The page navigated during a snapshot. | Wait for the destination to load, then run `browser_snap` or `chrome-cdp snap` again. Check the page before repeating an action that may have already succeeded. |
 | `browser_net` returns more than one entry for a URL. | Keep each attempt when processing results. Set `failed` to `true` to list failures and `body` to `true` to inspect response bodies. |
 | `browser_run` fails on `console_errors: false`. | Open `console.json` in the artifacts directory. Chrome may deliver a policy error only once. |
 | Startup or client registration behaves unexpectedly. | Run `chrome-cdp doctor` to check browser discovery, the resolved CLI path compared with the default service `PATH`, port availability, [state permissions](state-files.md), and MCP tools. `doctor --json` prints its report even when it exits with status 1. |

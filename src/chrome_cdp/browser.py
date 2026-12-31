@@ -319,8 +319,10 @@ class BrowserPage:
         self._main_doc_status: int | None = None
         self._main_doc_status_url = ""
         self._main_frame_id: str | None = None
+        self._document_generation = 0
         self._hooks_installed = False
         self._fetch_interception_active = False
+        self.client.on("Page.frameNavigated", self._on_frame_navigated)
         self.client.on("Page.javascriptDialogOpening", self._on_dialog)
         self.client.on("Browser.downloadWillBegin", self._on_download_begin)
         self.client.on("Page.downloadWillBegin", self._on_download_begin)
@@ -369,6 +371,15 @@ class BrowserPage:
         self._download_dir = target
         self._download_behavior_dir = str(target)
         return target
+
+    def _on_frame_navigated(self, event: dict[str, Any]) -> None:
+        frame = _as_dict(_as_dict(event.get("params")).get("frame"))
+        if frame and not frame.get("parentId"):
+            self._document_generation += 1
+
+    def _check_document(self, generation: int) -> None:
+        if self._document_generation != generation:
+            raise BrowserError("Page navigated during snapshot capture. Run snap again.")
 
     def _on_dialog(self, event: dict[str, Any]) -> None:
         params = event.get("params")
@@ -898,12 +909,30 @@ class BrowserPage:
         with contextlib.suppress(cdp.CDPError):
             self.client.send("Runtime.releaseObject", {"objectId": object_id})
 
-    def _collect_full_ax_tree(self, *, max_depth: int | None = None) -> list[dict[str, Any]]:
-        """Fetch main-frame AX tree and stitch in non-empty child iframe AX subtrees."""
-        params: dict[str, Any] = {}
-        if max_depth is not None:
-            params["depth"] = max_depth + 6
-        ax_main = self.client.send("Accessibility.getFullAXTree", params)
+    def _collect_full_snapshot_data(
+        self, max_depth: int | None = None
+    ) -> tuple[list[dict[str, Any]], set[int]]:
+        """Overlap the two largest independent reads before resolving frame ownership."""
+        params = {"depth": max_depth + 6} if max_depth is not None else {}
+        ax, styles = self.client.send_with_optional(
+            ("Accessibility.getFullAXTree", params),
+            ("DOMSnapshot.captureSnapshot", {"computedStyles": ["cursor"]}),
+        )
+        if isinstance(styles, cdp.CDPError):
+            _debug(f"DOMSnapshot.captureSnapshot skipped: {styles}")
+            pointer_ids: set[int] = set()
+        else:
+            pointer_ids = self._pointer_backend_ids(styles)
+        return self._stitch_ax_frames(ax, max_depth), pointer_ids
+
+    def _collect_full_ax_tree(self) -> list[dict[str, Any]]:
+        """Fetch the AX tree without collecting pointer styles for locator queries."""
+        return self._stitch_ax_frames(self.client.send("Accessibility.getFullAXTree", {}), None)
+
+    def _stitch_ax_frames(
+        self, ax_main: dict[str, Any], max_depth: int | None
+    ) -> list[dict[str, Any]]:
+        """Stitch non-empty child iframe AX subtrees into the main-frame AX tree."""
         main_nodes = list(ax_main.get("nodes") or [])
         if not main_nodes:
             return main_nodes
@@ -1155,6 +1184,10 @@ class BrowserPage:
         except cdp.CDPError as exc:
             _debug(f"DOMSnapshot.captureSnapshot skipped: {exc}")
             return set()
+        return self._pointer_backend_ids(ds)
+
+    @staticmethod
+    def _pointer_backend_ids(ds: dict[str, Any]) -> set[int]:
         strings = ds.get("strings")
         if not isinstance(strings, list):
             return set()
@@ -1335,6 +1368,7 @@ class BrowserPage:
             else None
         )
 
+        document = self._document_generation
         url, title = self.page_info()
         if selector:
             backend_id = self._query_backend_node_id(selector)
@@ -1347,11 +1381,11 @@ class BrowserPage:
                     {"backendNodeId": backend_id, "fetchRelatives": True},
                 )
                 raw_nodes = ax_res.get("nodes") or []
+            pointer_ids = self._collect_pointer_backend_ids()
         else:
-            raw_nodes = self._collect_full_ax_tree(max_depth=max_depth)
+            raw_nodes, pointer_ids = self._collect_full_snapshot_data(max_depth)
 
         regions = self._detect_vision_regions() if vision_hints else []
-        pointer_ids = self._collect_pointer_backend_ids()
         curr = snapshot.build_snapshot_from_ax_tree(
             raw_nodes,
             url=url,
@@ -1365,6 +1399,7 @@ class BrowserPage:
             clickable_backend_ids=pointer_ids,
             previous=latest,
         )
+        self._check_document(document)
         curr.scope = scope
         self._preserve_som_marks(curr, latest)
         self._save_snapshot(curr)
@@ -1436,9 +1471,10 @@ class BrowserPage:
             return ActionResult(summary=summary, notices=notices, data=data)
         try:
             self.enable("Accessibility")
+            document = self._document_generation
             url, title = self.page_info()
-            raw_nodes = self._collect_full_ax_tree()
-            pointer_ids = self._collect_pointer_backend_ids()
+            raw_nodes, pointer_ids = self._collect_full_snapshot_data()
+            self._check_document(document)
             curr = snapshot.build_snapshot_from_ax_tree(
                 raw_nodes,
                 url=url,
@@ -1652,6 +1688,7 @@ class BrowserPage:
         norm_name = " ".join(item.name.split())
         if not cached.url or not item.role or not norm_name:
             raise BrowserError(stale_msg) from cause
+        document = self._document_generation
         try:
             cur_url, cur_title = self.page_info()
         except (BrowserError, cdp.CDPError):
@@ -1660,8 +1697,8 @@ class BrowserPage:
             raise BrowserError(stale_msg) from cause
         try:
             self.enable("Accessibility")
-            raw_nodes = self._collect_full_ax_tree()
-            pointer_ids = self._collect_pointer_backend_ids()
+            raw_nodes, pointer_ids = self._collect_full_snapshot_data()
+            self._check_document(document)
             live_snap = snapshot.build_snapshot_from_ax_tree(
                 raw_nodes,
                 url=cur_url,

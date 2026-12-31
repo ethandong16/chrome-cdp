@@ -39,6 +39,15 @@ class _MockCDP:
         self.last_session_id = session_id
         return cast(dict[str, Any], self._handler(method, payload))
 
+    def send_with_optional(
+        self, required: tuple[str, dict[str, Any]], optional: tuple[str, dict[str, Any]]
+    ) -> tuple[dict[str, Any], dict[str, Any] | cdp.CDPCommandError]:
+        result = self.send(*required)
+        try:
+            return result, self.send(*optional)
+        except cdp.CDPCommandError as exc:
+            return result, exc
+
     def send_or_event(
         self,
         method: str,
@@ -140,6 +149,52 @@ def test_shot_som_cleans_up_overlay_on_error_and_preserves_baseline(tmp_path: Pa
     assert snapshot.load_baseline_snapshot(tmp_path, "T2") is None
     latest = snapshot.load_cached_snapshot(tmp_path, "T2")
     assert latest is not None and latest.find_ref("m1") is not None
+
+
+@pytest.mark.parametrize("navigate_at", ["styles", "vision"])
+def test_full_snapshot_rejects_navigation_during_capture(tmp_path: Path, navigate_at: str) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if (navigate_at == "styles" and method == "DOMSnapshot.captureSnapshot") or (
+            navigate_at == "vision" and params.get("expression") == snapshot.VISION_DETECT_JS
+        ):
+            for listener in client._listeners["Page.frameNavigated"]:
+                listener({"params": {"frame": {"id": "top"}}})
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    with pytest.raises(browser.BrowserError, match="navigated"):
+        page.snap()
+    assert snapshot.load_cached_snapshot(tmp_path, "T1") is None
+
+
+def test_post_action_does_not_cache_page_info_from_a_previous_document(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate" and "location.href" in params.get("expression", ""):
+            for listener in client._listeners["Page.frameNavigated"]:
+                listener({"params": {"frame": {"id": "top"}}})
+            return {"result": {"value": {"url": "https://old.test"}}}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    result = page._after_action("clicked", baseline=None, diff=True)
+    assert "navigated" in result.diff
+    assert snapshot.load_cached_snapshot(tmp_path, "T1") is None
+
+
+def test_full_snapshot_tolerates_optional_style_command_errors() -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "DOMSnapshot.captureSnapshot":
+            raise cdp.CDPCommandError(method, -32601, "unavailable")
+        if method == "Accessibility.getFullAXTree":
+            return {"nodes": [{"nodeId": "1", "role": {"value": "button"}}]}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1")
+    snap, _ = page.snap()
+    assert [node.role for node in snap.nodes] == ["button"]
 
 
 def test_snapshot_reads_only_the_cache_needed_for_diff(
