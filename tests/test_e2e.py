@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, Queue
+from typing import Any
 
 import pytest
 
@@ -821,7 +822,9 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         else:
             os.kill(old_pid, signal.SIGKILL)
         restarted = False
-        for _ in range(40):
+        cur: dict[str, Any] = {}
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
             time.sleep(0.25)
             probe = run_cli("status", "worker1", "--json", check=False)
             if not probe.stdout.strip():
@@ -834,7 +837,21 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             ):
                 restarted = True
                 break
-        assert restarted, "supervisor did not restart killed Chrome"
+        if not restarted:
+            worker_dir = tmp_path / "instances" / "worker1"
+            sup_log = worker_dir / "supervisor.log"
+            chrome_log = worker_dir / "chrome.log"
+            sup_tail = "\n".join(server.tail_lines(sup_log, lines=20)) if sup_log.exists() else ""
+            chrome_tail = (
+                "\n".join(server.tail_lines(chrome_log, lines=20)) if chrome_log.exists() else ""
+            )
+            pytest.fail(
+                "supervisor did not restart killed Chrome within 30s\n"
+                f"last status: {cur}\n"
+                f"supervisor_alive: {server.alive(w_st['supervisor_pid'])}\n"
+                f"supervisor.log:\n{sup_tail}\n"
+                f"chrome.log:\n{chrome_tail}"
+            )
 
         assert cur["port"] == w_st["port"]
         run_cli("rm", "worker1", "--force")
