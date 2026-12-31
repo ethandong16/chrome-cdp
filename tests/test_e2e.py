@@ -402,7 +402,10 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         assert "confirm=true" in r_dlg.stdout
 
         step("4 shadow dom")
-        # 4. Shadow DOM pierce click.
+        # 4. A scoped snapshot includes controls in a shadow root and excludes its siblings.
+        shadow_snap = run_cli("snap", "--selector", "#shadow-host")
+        assert "Shadow Button" in shadow_snap.stdout and "Save Profile" not in shadow_snap.stdout
+        assert "Shadow Button" in run_cli("snap", "--selector", "#shadow-host >>> #sbtn").stdout
         r_sh = run_cli("click", "--selector", "#shadow-host >>> #sbtn")
         assert "shadow-clicked" in r_sh.stdout
 
@@ -470,6 +473,7 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
             try:
                 r_oopif = run_cli("open", f"http://127.0.0.1:{oopif_port}", "--snap")
                 assert "Second Page" in r_oopif.stdout
+                assert "Second Page" in run_cli("snap", "--selector", "body").stdout
             finally:
                 oopif_httpd.shutdown()
                 oopif_thread.join(timeout=2.0)

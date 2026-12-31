@@ -3043,6 +3043,102 @@ def test_click_saves_download_and_reports_path(tmp_path: Path) -> None:
         page2.download(xy=(1.0, 1.0), timeout=0.1)
 
 
+def test_snap_selector_queries_only_the_subtree_and_preserves_refs(tmp_path: Path) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            if params["expression"] == "window.length === 0":
+                return {"result": {"value": True}}
+            return {"result": {"objectId": "object"}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 42}}
+        if method == "Accessibility.queryAXTree":
+            assert params == {"backendNodeId": 42}
+            return {
+                "nodes": [
+                    {
+                        "nodeId": "1",
+                        "backendDOMNodeId": 42,
+                        "role": {"value": "generic"},
+                        "name": {"value": "Actions"},
+                        "childIds": ["2"],
+                    },
+                    {
+                        "nodeId": "2",
+                        "ignored": True,
+                        "ignoredReasons": [{"name": "ariaHiddenSubtree"}],
+                        "role": {"value": "button"},
+                        "name": {"value": "Hidden"},
+                    },
+                ]
+            }
+        if method == "DOMSnapshot.captureSnapshot":
+            return {
+                "strings": ["pointer"],
+                "documents": [
+                    {
+                        "nodes": {"backendNodeId": [42]},
+                        "layout": {"nodeIndex": [0], "styles": [[0]]},
+                    }
+                ],
+            }
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    baseline = snapshot.Snapshot(
+        url="",
+        title="",
+        nodes=[snapshot.SnapshotNode("e7", "clickable", "Old name", backend_node_id=42)],
+    )
+    snapshot.save_cached_snapshot(tmp_path, "T1", baseline)
+    scoped, text = page.snap(selector="#host >>> .actions", vision_hints=False)
+    assert "Actions" in text and "Hidden" not in text
+    assert scoped.ref_map()["e7"].name == "Actions"
+    assert snapshot.load_cached_snapshot(tmp_path, "T1") == scoped
+    assert snapshot.load_baseline_snapshot(tmp_path, "T1") == baseline
+    assert not any(method == "Accessibility.getFullAXTree" for method, _ in client.calls)
+
+
+@pytest.mark.parametrize(
+    "nodes",
+    [
+        None,
+        [],
+        [{"nodeId": "1", "backendDOMNodeId": 99}],
+        [{"nodeId": "1", "backendDOMNodeId": 42, "childIds": ["missing"]}],
+        [{"nodeId": "1", "backendDOMNodeId": 42}, {"nodeId": "outside"}],
+    ],
+    ids=["unsupported", "empty", "wrong-root", "truncated", "disconnected"],
+)
+def test_snap_selector_falls_back_to_full_tree(nodes: list[dict[str, Any]] | None) -> None:
+    def handler(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "Runtime.evaluate":
+            if params["expression"] == "window.length === 0":
+                return {"result": {"value": True}}
+            return {"result": {"objectId": "object"}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 42}}
+        if method == "Accessibility.queryAXTree":
+            if nodes is None:
+                raise cdp.CDPCommandError(method, -32601, "Method not found")
+            return {"nodes": nodes}
+        if method == "Accessibility.getFullAXTree":
+            button = {
+                "nodeId": "1",
+                "backendDOMNodeId": 42,
+                "role": {"value": "button"},
+                "name": {"value": "Save"},
+            }
+            return {"nodes": [button]}
+        return {}
+
+    client: Any = _MockCDP(handler)
+    page = browser.BrowserPage(client, "T1")
+    _, text = page.snap(selector="#save", vision_hints=False)
+    assert "Save" in text
+    assert ("Accessibility.queryAXTree", {"backendNodeId": 42}) in client.calls
+
+
 def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
     tmp_path: Path,
 ) -> None:
@@ -3051,6 +3147,8 @@ def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
             expr = str(params.get("expression", ""))
             if "location.href" in expr:
                 return {"result": {"value": {"url": "https://wiki.test/", "title": "Wiki"}}}
+            if expr == "window.length === 0":
+                return {"result": {"value": False}}
             if "querySelectorAll('iframe, frame')" in expr:
                 return {"result": {"value": "LEFT\n\nRIGHT"}}
             return {"result": {"objectId": "obj-container"}}
@@ -3127,6 +3225,7 @@ def test_snap_selector_extracts_subtree_and_stitches_small_same_origin_iframe(
     page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
 
     _, scoped_text = page.snap(selector="#mw-content-text", vision_hints=False)
+    assert not any(method == "Accessibility.queryAXTree" for method, _ in client.calls)
     assert "Inside Article" in scoped_text
     assert "Edit Section" in scoped_text
     assert "Outside Heading" not in scoped_text

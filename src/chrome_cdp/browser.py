@@ -1221,6 +1221,37 @@ class BrowserPage:
                         pointer_ids.add(bids[ni])
         return pointer_ids
 
+    def _query_ax_subtree(self, backend_id: int) -> list[dict[str, Any]]:
+        """Return a complete selector subtree or request the full-tree fallback."""
+        try:
+            # queryAXTree omits child documents, even for frame owners with custom roles.
+            if self.eval_js("window.length === 0", await_promise=False) is not True:
+                return []
+            result = self.client.send("Accessibility.queryAXTree", {"backendNodeId": backend_id})
+        except (BrowserError, cdp.CDPCommandError) as exc:
+            _debug(f"Scoped AX query unavailable: {exc}")
+            return []
+
+        nodes = result.get("nodes")
+        if not isinstance(nodes, list) or not nodes:
+            return []
+        root = _as_dict(nodes[0])
+        if root.get("backendDOMNodeId") != backend_id:
+            return []
+
+        # Chrome returns parents before children. Reject disconnected or truncated results.
+        pending = {str(root.get("nodeId", ""))}
+        for node in nodes:
+            node_id = _as_dict(node).get("nodeId")
+            if not isinstance(node_id, str) or not node_id or node_id not in pending:
+                return []
+            pending.remove(node_id)
+            pending.update(str(cid) for cid in node.get("childIds") or ())
+            if node.get("ignored"):
+                # Match getFullAXTree so hidden controls cannot affect clickable ancestors.
+                node["role"] = {"type": "role", "value": "none"}
+        return [] if pending else nodes
+
     def _descendant_backend_ids(self, backend_id: int) -> set[int]:
         """Collect ``backendNodeId``s for ``backend_id`` and all its DOM descendants."""
         try:
@@ -1372,8 +1403,9 @@ class BrowserPage:
         url, title = self.page_info()
         if selector:
             backend_id = self._query_backend_node_id(selector)
-            full_nodes = self._collect_full_ax_tree()
-            raw_nodes = self._extract_ax_subtree(full_nodes, backend_id)
+            raw_nodes = self._query_ax_subtree(backend_id)
+            if not raw_nodes:
+                raw_nodes = self._extract_ax_subtree(self._collect_full_ax_tree(), backend_id)
             if not raw_nodes:
                 self.enable("DOM")
                 ax_res = self.client.send(

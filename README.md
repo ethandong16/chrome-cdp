@@ -93,7 +93,7 @@ filled [e1] textbox "Name"
 # diff +0 -0 ~1 (75 vs 499 chars, -85%)
 ```
 
-To find a control on a long page, run `chrome-cdp snap --find "Save Profile"`. To see only interactive controls, run `chrome-cdp snap -i`. Filtered snapshots refresh references and preserve the last full snapshot for comparison. If most of the page changes, the command returns a full snapshot.
+To inspect a single form on a long page, run `chrome-cdp snap --selector 'form'`. To find a control by name, run `chrome-cdp snap --find "Save Profile"`. To see only interactive controls, run `chrome-cdp snap -i`. Filtered snapshots refresh references and preserve the last full snapshot for comparison. If most of the page changes, the command returns a full snapshot.
 
 ### Investigate a failed request
 

@@ -5,7 +5,7 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 ## [Unreleased]
 
 ### Changed
-- Snapshot capture reads the accessibility tree and pointer styles together.
+- Snapshot capture reads the accessibility tree and pointer styles together. For a CSS selector, it requests the selected subtree when Chrome can return it in full. Filtered snapshots still preserve the full diff baseline.
 - Browser commands check for pending dialogs without waiting on an idle connection. Actions still wait for delayed dialogs and downloads.
 
 ### Fixed
