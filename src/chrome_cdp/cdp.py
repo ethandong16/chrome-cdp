@@ -563,12 +563,7 @@ class CDPClient:
         msg_id = self._next_id
         self._next_id += 1
         if discard_response:
-            self._ignored_response_ids.add(msg_id)
-            if len(self._ignored_response_ids) > _MAX_PENDING_RESPONSES * 4:
-                oldest = sorted(self._ignored_response_ids)[
-                    : len(self._ignored_response_ids) - _MAX_PENDING_RESPONSES * 4
-                ]
-                self._ignored_response_ids.difference_update(oldest)
+            self._discard_response(msg_id)
         payload: dict[str, Any] = {"id": msg_id, "method": method}
         if params is not None:
             payload["params"] = params
@@ -576,6 +571,79 @@ class CDPClient:
             payload["sessionId"] = effective_sid
         self._ws.send_text(json.dumps(payload, separators=(",", ":")), timeout=timeout)
         return msg_id
+
+    def _discard_response(self, msg_id: int) -> None:
+        if self._responses.pop(msg_id, None) is not None:
+            return
+        self._ignored_response_ids.add(msg_id)
+        overflow = len(self._ignored_response_ids) - _MAX_PENDING_RESPONSES * 4
+        if overflow > 0:
+            self._ignored_response_ids.difference_update(
+                sorted(self._ignored_response_ids)[:overflow]
+            )
+
+    def _take_response(self, msg_id: int, method: str) -> dict[str, Any]:
+        resp = self._responses.pop(msg_id)
+        err = resp.get("error")
+        if isinstance(err, dict):
+            raise CDPCommandError(
+                method,
+                int(err.get("code", -1)),
+                str(err.get("message", "unknown CDP error")),
+                err.get("data"),
+            )
+        result = resp.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _wait_for_response(self, msg_id: int, method: str, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while msg_id not in self._responses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CDPTimeoutError(f"CDP command {method} timed out after {timeout:.1f}s")
+            self._read_one(remaining)
+
+    def send_with_optional(
+        self,
+        required: tuple[str, dict[str, Any]],
+        optional: tuple[str, dict[str, Any]],
+        *,
+        timeout: float = 30.0,
+    ) -> tuple[dict[str, Any], dict[str, Any] | CDPCommandError | CDPTimeoutError]:
+        """Overlap two independent reads, giving priority to the required result.
+
+        An unsupported or slow optional read can degrade gracefully. Transport
+        failures and errors from event callbacks must still reach the caller.
+        """
+        owner = self._parent or self
+        deadline = time.monotonic() + timeout
+        primary_id = self.send_nowait(*required, timeout=min(timeout, 10.0))
+        pending = {primary_id}
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CDPTimeoutError(f"CDP command {required[0]} timed out")
+            extra_id = self.send_nowait(*optional, timeout=min(remaining, 10.0))
+            pending.add(extra_id)
+            owner._wait_for_response(primary_id, required[0], max(0.0, deadline - time.monotonic()))
+            pending.remove(primary_id)
+            result = owner._take_response(primary_id, required[0])
+            try:
+                owner._wait_for_response(
+                    extra_id, optional[0], max(0.0, deadline - time.monotonic())
+                )
+            except CDPTimeoutError as exc:
+                if owner.closed:
+                    raise
+                return result, exc
+            pending.remove(extra_id)
+            try:
+                return result, owner._take_response(extra_id, optional[0])
+            except CDPCommandError as exc:
+                return result, exc
+        finally:
+            for msg_id in pending:
+                owner._discard_response(msg_id)
 
     def send(
         self,
@@ -595,27 +663,11 @@ class CDPClient:
             session_id=effective_sid,
             timeout=min(timeout, 10.0),
         )
-        deadline = time.monotonic() + timeout
         try:
-            while True:
-                if msg_id in self._responses:
-                    resp = self._responses.pop(msg_id)
-                    if "error" in resp and isinstance(resp["error"], dict):
-                        err = resp["error"]
-                        raise CDPCommandError(
-                            method,
-                            int(err.get("code", -1)),
-                            str(err.get("message", "unknown CDP error")),
-                            err.get("data"),
-                        )
-                    result = resp.get("result")
-                    return result if isinstance(result, dict) else {}
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise CDPTimeoutError(f"CDP command {method} timed out after {timeout:.1f}s")
-                self._read_one(remaining)
+            self._wait_for_response(msg_id, method, timeout)
+            return self._take_response(msg_id, method)
         except CDPTimeoutError:
-            self._responses.pop(msg_id, None)
+            self._discard_response(msg_id)
             raise
 
     def send_or_event(
@@ -658,17 +710,7 @@ class CDPClient:
         try:
             while True:
                 if msg_id in self._responses:
-                    resp = self._responses.pop(msg_id)
-                    if "error" in resp and isinstance(resp["error"], dict):
-                        err = resp["error"]
-                        raise CDPCommandError(
-                            method,
-                            int(err.get("code", -1)),
-                            str(err.get("message", "unknown CDP error")),
-                            err.get("data"),
-                        )
-                    result = resp.get("result")
-                    return (result if isinstance(result, dict) else {}), None
+                    return self._take_response(msg_id, method), None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise CDPTimeoutError(f"CDP command {method} timed out after {timeout:.1f}s")

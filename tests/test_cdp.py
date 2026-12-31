@@ -372,6 +372,79 @@ def test_close_frame_is_echoed_once() -> None:
     assert len(close_frames) == 1
 
 
+def test_batch_routes_reordered_responses_and_dispatches_events() -> None:
+    class _BatchWS(_FakeWS):
+        def recv_text(self, *, timeout: float | None = 30.0) -> str:
+            assert len(self.sent) == 2
+            return super().recv_text(timeout=timeout)
+
+    ws = _BatchWS(
+        [
+            json.dumps({"id": 2, "error": {"code": -1, "message": "unsupported"}}),
+            json.dumps({"method": "Page.loadEventFired", "sessionId": "tab"}),
+            json.dumps({"id": 1, "result": {"nodes": ["root"]}}),
+        ]
+    )
+    root = cdp.CDPClient(cast(cdp.WebSocket, ws))
+    client = cdp.CDPClient(root._ws, parent=root, default_session_id="tab")
+    events: list[dict[str, Any]] = []
+    client.on("Page.loadEventFired", events.append)
+    ax, styles = client.send_with_optional(
+        ("Accessibility.getFullAXTree", {}),
+        ("DOMSnapshot.captureSnapshot", {"computedStyles": ["cursor"]}),
+    )
+    assert [json.loads(msg)["sessionId"] for msg in ws.sent] == ["tab", "tab"]
+    assert ax == {"nodes": ["root"]}
+    assert isinstance(styles, cdp.CDPCommandError) and styles.cdp_message == "unsupported"
+    assert len(events) == 1
+    assert not root._responses and not root._ignored_response_ids
+
+
+def test_batch_timeout_discards_buffered_and_late_replies() -> None:
+    ws = _FakeWS([json.dumps({"id": 2, "result": {}})])
+    client = cdp.CDPClient(cast(cdp.WebSocket, ws))
+    with pytest.raises(cdp.CDPTimeoutError):
+        client.send_with_optional(("First.get", {}), ("Second.get", {}))
+    assert not client._responses
+    client._dispatch_message({"id": 1, "result": {}})
+    assert not client._responses and not client._ignored_response_ids
+
+
+def test_optional_timeout_keeps_primary_result_and_discards_late_response() -> None:
+    ws = _FakeWS([json.dumps({"id": 1, "result": {"ok": True}})])
+    client = cdp.CDPClient(cast(cdp.WebSocket, ws))
+    result, error = client.send_with_optional(("First.get", {}), ("Second.get", {}))
+    assert result == {"ok": True} and isinstance(error, cdp.CDPTimeoutError)
+    client._dispatch_message({"id": 2, "result": {}})
+    assert not client._responses and not client._ignored_response_ids
+
+
+def test_required_error_does_not_wait_for_optional_read() -> None:
+    ws = _FakeWS([json.dumps({"id": 1, "error": {"code": -1, "message": "missing"}})])
+    client = cdp.CDPClient(cast(cdp.WebSocket, ws))
+    with pytest.raises(cdp.CDPCommandError, match="missing"):
+        client.send_with_optional(("First.get", {}), ("Second.get", {}))
+    assert client._ignored_response_ids == {2}
+
+
+def test_listener_errors_do_not_become_optional_read_failures() -> None:
+    ws = _FakeWS(
+        [
+            json.dumps({"id": 1, "result": {}}),
+            json.dumps({"method": "During.read"}),
+        ]
+    )
+    client = cdp.CDPClient(cast(cdp.WebSocket, ws))
+
+    def fail(event: dict[str, Any]) -> None:
+        raise cdp.CDPCommandError("Listener.call", -1, "failed")
+
+    client.on("During.read", fail)
+    with pytest.raises(cdp.CDPCommandError, match=r"Listener\.call"):
+        client.send_with_optional(("First.get", {}), ("Second.get", {}))
+    assert client._ignored_response_ids == {2}
+
+
 def test_send_timeout_prunes_pending_response() -> None:
     client = cdp.CDPClient(cast(cdp.WebSocket, _FakeWS()))
     with pytest.raises(cdp.CDPTimeoutError):
