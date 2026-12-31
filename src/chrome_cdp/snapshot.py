@@ -891,19 +891,13 @@ def find_snapshot(
 ) -> str:
     """Render snapshot lines matching ``pattern`` plus surrounding context lines."""
     compiled = compile_find_pattern(pattern)
-    header = format_snapshot(
+    rendered = format_snapshot(
         snap,
         max_text=max_text,
-        include_header=True,
-        include_vision_hints=False,
-    ).splitlines()[0]
-    body = format_snapshot(
-        snap,
-        max_text=max_text,
-        include_header=False,
         include_vision_hints=include_vision_hints,
         redact=redact,
     ).splitlines()
+    header, body = rendered[0], rendered[1:]
     matches = [index for index, line in enumerate(body) if compiled.search(line)]
     lines = [header]
     if not matches:

@@ -166,6 +166,25 @@ def test_find_snapshot_matches_with_context_and_reports_misses() -> None:
         snapshot.find_snapshot(snap, "[")
 
 
+def test_find_renders_each_node_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    snap = snapshot.Snapshot(
+        url="https://demo.local",
+        title="Demo",
+        nodes=[snapshot.SnapshotNode(ref="e1", role="textbox", name="Field", value="hidden")],
+    )
+    modes: list[str] = []
+    original = snapshot.SnapshotNode.format_line
+
+    def track(node: snapshot.SnapshotNode, **kwargs: Any) -> str:
+        modes.append(kwargs["redact"])
+        return original(node, **kwargs)
+
+    monkeypatch.setattr(snapshot.SnapshotNode, "format_line", track)
+    text = snapshot.find_snapshot(snap, "field", redact="all")
+    assert modes == ["all"]
+    assert "hidden" not in text
+
+
 def test_diff_snapshots_minimal_no_change_and_fallback() -> None:
     s1 = snapshot.Snapshot(
         url="https://demo.local",
