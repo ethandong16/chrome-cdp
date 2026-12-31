@@ -1171,8 +1171,11 @@ def _reap_child(process_id: int) -> None:
     """Reap ``process_id`` if it is a direct exited child of the current process."""
     if sys.platform == "win32" or process_id <= 1:
         return
+    wnohang = getattr(os, "WNOHANG", None)
+    if wnohang is None:
+        return
     with contextlib.suppress(ChildProcessError, OSError):
-        os.waitpid(process_id, os.WNOHANG)
+        os.waitpid(process_id, wnohang)
 
 
 def kill_group(process_id: int, sig: int) -> None:

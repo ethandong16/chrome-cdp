@@ -675,9 +675,9 @@ def test_supervise_loop_uses_short_timeout_for_dead_browser_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(sys, "platform", "darwin")
     settings = _settings(auto_restart=True)
     stop_calls: list[tuple[int, dict[str, Any]]] = []
+    waited: list[int] = []
     launches = 0
 
     def fake_launch(
@@ -699,14 +699,19 @@ def test_supervise_loop_uses_short_timeout_for_dead_browser_cleanup(
     monkeypatch.setattr(common, "launch_and_record", fake_launch)
     monkeypatch.setattr(server, "alive", lambda _pid: False)
     monkeypatch.setattr(server, "stop", lambda pid, **kw: stop_calls.append((pid, kw)))
+    monkeypatch.setattr(server, "wait_windows_tree", lambda pid: waited.append(pid))
     monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
     monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_one)
 
     with pytest.raises(_StopLoop):
         supervisor.supervise_loop(settings)
 
-    assert len(stop_calls) == 1
-    assert stop_calls[0][1]["timeout"] == supervisor._CRASH_CLEANUP_TIMEOUT_S
+    if sys.platform == "win32":
+        assert waited == [11001]
+        assert stop_calls == []
+    else:
+        assert len(stop_calls) == 1
+        assert stop_calls[0][1]["timeout"] == supervisor._CRASH_CLEANUP_TIMEOUT_S
 
 
 def test_supervise_loop_retries_after_cleanup_error(
