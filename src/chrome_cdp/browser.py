@@ -740,6 +740,17 @@ class BrowserPage:
             return None
         return snapshot.load_baseline_snapshot(self.instance_dir, self.target_id)
 
+    def _action_snapshots(
+        self, diff: bool, full_snap: bool = False
+    ) -> tuple[snapshot.Snapshot | None, snapshot.Snapshot | None]:
+        # Ref resolution can load the latest snapshot on demand without reading a baseline.
+        if not diff and not full_snap:
+            return None, None
+        latest = self._load_latest_snapshot()
+        if full_snap and latest is not None:
+            return None, latest
+        return self._load_baseline_snapshot(), latest
+
     def _save_snapshot(self, snap: snapshot.Snapshot) -> None:
         if self.instance_dir is None:
             return
@@ -1319,8 +1330,8 @@ class BrowserPage:
         )
         latest = self._load_latest_snapshot()
         prev_for_diff = (
-            snapshot.load_scoped_snapshot(self.instance_dir, self.target_id, scope)
-            if self.instance_dir is not None
+            snapshot.load_scoped_snapshot(self.instance_dir, self.target_id, scope, latest=latest)
+            if diff and self.instance_dir is not None
             else None
         )
 
@@ -1772,9 +1783,8 @@ class BrowserPage:
         if role is None and text is None:
             raise BrowserError("semantic locator requires role or text")
         self.enable("Accessibility")
-        latest = self._load_latest_snapshot()
         raw_nodes = self._collect_full_ax_tree()
-        transient = snapshot.build_snapshot_from_ax_tree(raw_nodes, previous=latest)
+        transient = snapshot.build_snapshot_from_ax_tree(raw_nodes)
 
         def _norm(value: str) -> str:
             return " ".join(value.split()).casefold()
@@ -2243,8 +2253,7 @@ class BrowserPage:
         self.enable("Page")
         self.enable("DOM")
         self._last_dialog = None
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
         backend_id, label = self._resolve_backend_node_id(cached=latest, ref=ref, selector=selector)
         try:
             self.client.send(
@@ -2297,8 +2306,7 @@ class BrowserPage:
         self._ensure_download_behavior(download_dir)
         self._clear_preexisting_dialog()
         self._last_dialog = None
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
 
         cx, cy, backend_id, label = self._resolve_target_point(
             cached=latest,
@@ -2489,8 +2497,7 @@ class BrowserPage:
     ) -> ActionResult:
         """Move the real mouse pointer over a ref, selector, viewport point, or locator."""
         self.enable("Page")
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
         cx, cy, _backend_id, label = self._resolve_target_point(
             cached=latest,
             ref=ref,
@@ -2681,8 +2688,7 @@ class BrowserPage:
         self.enable("Page")
         self.enable("Runtime")
         self._ensure_download_behavior()
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
         raw = self.eval_js(
             f"({snapshot.FORM_PROBE_JS})('fill', {json.dumps(pairs, ensure_ascii=False)})",
             await_promise=False,
@@ -2805,8 +2811,7 @@ class BrowserPage:
         self.enable("DOM")
         self._ensure_download_behavior()
         self._last_dialog = None
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
 
         has_target = (
             ref is not None
@@ -2922,8 +2927,7 @@ class BrowserPage:
         self._ensure_download_behavior()
         self._clear_preexisting_dialog()
         self._last_dialog = None
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
         dialog_event = self._dispatch_key_chord(key)
         return self._finish_dialog_action(
             f"pressed {key}",
@@ -2957,8 +2961,7 @@ class BrowserPage:
             raise BrowserError("select requires --value, --label, or --index")
         self.enable("DOM")
         self.enable("Runtime")
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff)
         _, _, backend_id, desc = self._resolve_target_point(
             cached=latest,
             ref=ref,
@@ -3086,8 +3089,10 @@ class BrowserPage:
         if to_ref is None and to_selector is None and to_xy is None:
             raise BrowserError("drag requires a destination (to_ref, to_selector, or to_xy)")
         self.enable("Page")
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff, full_snap)
+        if latest is None and ref is not None and to_ref is not None:
+            # Resolve both endpoints against the same ref map, even with --no-diff.
+            latest = self._load_latest_snapshot()
         sx, sy, backend_id, label = self._resolve_target_point(
             cached=latest,
             ref=ref,
@@ -3190,8 +3195,7 @@ class BrowserPage:
     ) -> ActionResult:
         """Scroll the viewport via mouse wheel, touch gesture, or scroll into view."""
         self.enable("Page")
-        baseline = self._load_baseline_snapshot()
-        latest = self._load_latest_snapshot()
+        baseline, latest = self._action_snapshots(diff)
         if until_end and load_more is not None:
             raise BrowserError("scroll --until-end cannot be combined with --load-more")
         if (until_end or load_more is not None) and text is not None:

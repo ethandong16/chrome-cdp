@@ -1170,11 +1170,14 @@ def load_baseline_snapshot(instance_dir: Path, target_id: str) -> Snapshot | Non
     return None
 
 
-def load_scoped_snapshot(instance_dir: Path, target_id: str, scope: str) -> Snapshot | None:
+def load_scoped_snapshot(
+    instance_dir: Path, target_id: str, scope: str, *, latest: Snapshot | None = None
+) -> Snapshot | None:
     """Load the previous snapshot matching ``scope`` for ``snap --diff``."""
     if scope == "full":
         return load_baseline_snapshot(instance_dir, target_id)
-    latest = load_cached_snapshot(instance_dir, target_id)
+    if latest is None:
+        latest = load_cached_snapshot(instance_dir, target_id)
     if latest is not None and latest.scope == scope:
         return latest
     return None

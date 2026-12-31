@@ -142,6 +142,56 @@ def test_shot_som_cleans_up_overlay_on_error_and_preserves_baseline(tmp_path: Pa
     assert latest is not None and latest.find_ref("m1") is not None
 
 
+def test_snapshot_reads_only_the_cache_needed_for_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: Any = _MockCDP(lambda *_: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    reads: list[str] = []
+    read = snapshot._read_snapshot_file
+
+    def track(path: Path) -> snapshot.Snapshot | None:
+        reads.append(path.name)
+        return read(path)
+
+    monkeypatch.setattr(snapshot, "_read_snapshot_file", track)
+    page.snap()
+    assert len(reads) == 1
+    reads.clear()
+    page.snap(interactive=True)
+    assert len(reads) == 1
+    reads.clear()
+    page.snap(interactive=True, diff=True)
+    assert len(reads) == 1
+    reads.clear()
+    page.snap(diff=True)
+    assert len(reads) == 2
+    assert any(".baseline" in filename for filename in reads)
+
+
+def test_actions_skip_cache_reads_unless_resolving_refs_or_taking_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: Any = _MockCDP(lambda *_: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    reads: list[Path] = []
+
+    def track(path: Path) -> None:
+        reads.append(path)
+
+    monkeypatch.setattr(snapshot, "_read_snapshot_file", track)
+    page.click(xy=(2, 3), diff=False)
+    page.fill("hello", xy=(2, 3), append=True, diff=False)
+    page.press("Enter", diff=False)
+    assert reads == []
+    with pytest.raises(browser.BrowserError, match="no cached snapshot"):
+        page.click(ref="e1", diff=False)
+    assert len(reads) == 1
+    reads.clear()
+    assert page.press("Enter", diff=False, full_snap=True).diff
+    assert reads
+
+
 def test_snap_interactive_does_not_inflate_subsequent_action_diff(tmp_path: Path) -> None:
     def _ax_nodes(input_val: str) -> list[dict[str, Any]]:
         return [
