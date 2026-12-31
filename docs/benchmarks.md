@@ -4,15 +4,18 @@ Use these scripts to reproduce payload size and latency measurements on your own
 
 ## Synthetic dashboard (`benchmarks/compare.py`)
 
-This benchmark serves a 30-row operations dashboard over loopback and measures payload sizes and wall-clock latency. Latency includes Python startup and module imports for each CLI call.
+This benchmark serves an operations dashboard over loopback. It uses 30 rows by default. The CLI timings include Python startup and imports. The four commands and the single pipeline both open the page, fill the search field, click Filter, and read the result. The script checks that both workflows return the expected text.
 
 Run the script with Google Chrome, Chromium, Brave, or Microsoft Edge installed:
 
 ```bash
 uv run python benchmarks/compare.py
+uv run python benchmarks/compare.py --rows 1000 --warmup 1 --rounds 5 --json
 ```
 
 By default, `--rounds` runs one measured round. Use `--warmup` to discard initial rounds before computing the median.
+
+The snapshot timings start after the browser connection opens and include rendering the text and updating the reference cache. The script times a full snapshot, a snapshot of the form, and a snapshot of its submit button separately. These measurements use different starting cache states. Compare the same operation across versions.
 
 The following results came from the 30-row dashboard on Chrome 158.0.8127.107.
 

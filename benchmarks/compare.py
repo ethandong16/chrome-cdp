@@ -117,7 +117,9 @@ def run_benchmark(rows: int = 30) -> dict[str, Any]:
                 raw_ax_nodes = len(raw_ax.get("nodes", []))
                 raw_ax_chars = len(json.dumps(raw_ax))
 
+                t0 = time.perf_counter()
                 snap_full, snap_full_text = page.snap()
+                snap_full_ms = (time.perf_counter() - t0) * 1000.0
                 _, snap_inter_text = page.snap(interactive=True)
 
                 q_ref = next(n.ref for n in snap_full.nodes if n.role == "textbox" and n.ref)
@@ -132,7 +134,7 @@ def run_benchmark(rows: int = 30) -> dict[str, Any]:
             run_cli("open", url)
             run_cli("fill", "--selector", "#q", "v2", "--no-diff")
             run_cli("click", "--selector", "button[type=submit]", "--no-diff")
-            run_cli("text", "--selector", "#msg")
+            message, _ = run_cli("text", "--selector", "#msg")
             seq_4_ms = (time.perf_counter() - t0) * 1000.0
 
             steps = json.dumps(
@@ -143,7 +145,24 @@ def run_benchmark(rows: int = 30) -> dict[str, Any]:
                     {"text": {"selector": "#msg", "save": "msg"}},
                 ]
             )
-            _, pipeline_4_ms = run_cli("run", steps)
+            pipeline, pipeline_4_ms = run_cli("run", steps)
+            if "Filtered: v2" not in message or "Filtered: v2" not in pipeline:
+                raise RuntimeError("The dashboard did not show the expected filter result.")
+
+            # Measure scoped capture after both workflows to keep their cache state unchanged.
+            with browser.BrowserPage.connect(
+                status["port"], bind=status["bind"], instance_dir=home
+            ) as page:
+                t0 = time.perf_counter()
+                scoped, _ = page.snap(selector="form")
+                snap_form_ms = (time.perf_counter() - t0) * 1000.0
+                if [node.role for node in scoped.nodes if node.ref] != ["textbox", "button"]:
+                    raise RuntimeError("The scoped snapshot lost the dashboard form controls.")
+                t0 = time.perf_counter()
+                button, _ = page.snap(selector="button[type=submit]")
+                snap_button_ms = (time.perf_counter() - t0) * 1000.0
+                if [node.name for node in button.nodes if node.ref] != ["Filter"]:
+                    raise RuntimeError("The scoped snapshot lost the Filter button.")
 
             native_tools = mcp_native.tool_definitions(slim=False)
             slim_tools = mcp_native.tool_definitions(slim=True)
@@ -156,6 +175,9 @@ def run_benchmark(rows: int = 30) -> dict[str, Any]:
                 "html_chars": len(html),
                 "raw_ax_nodes": raw_ax_nodes,
                 "raw_ax_json_chars": raw_ax_chars,
+                "snap_full_ms": round(snap_full_ms, 1),
+                "snap_form_ms": round(snap_form_ms, 1),
+                "snap_button_ms": round(snap_button_ms, 1),
                 "snap_full_chars": len(snap_full_text),
                 "snap_interactive_chars": len(snap_inter_text),
                 "fill_diff_chars": len(res_fill.diff),
@@ -277,6 +299,9 @@ def main() -> int:
     print()
     print(f"Cold start (--port 0):       {result['cold_start_ms']:.1f} ms")
     print(f"Warm open:                   {result['warm_open_ms']:.1f} ms")
+    print(f"Full snapshot:               {result['snap_full_ms']:.1f} ms")
+    print(f"Form snapshot:               {result['snap_form_ms']:.1f} ms")
+    print(f"Button snapshot:             {result['snap_button_ms']:.1f} ms")
     print(f"4 sequential CLI calls:      {result['seq_4_cli_ms']:.1f} ms")
     print(f"Single `run` JSON pipeline:  {result['single_run_pipeline_ms']:.1f} ms")
     print(
