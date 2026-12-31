@@ -566,6 +566,8 @@ def test_cli_view_and_handoff_success_paths(
     assert "waiting for Done (timeout 2.5s)" in out
     assert "handoff completed" in out
     assert seen["port"] == 9222 and seen["timeout"] == 2.5
+    assert cli.main(["handoff", "Please log in"]) == 0
+    assert seen["timeout"] == viewer.DEFAULT_HANDOFF_TIMEOUT
 
 
 def test_mcp_handoff_tool_and_guide_resource(

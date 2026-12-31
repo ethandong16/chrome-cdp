@@ -7,7 +7,7 @@ import json
 import math
 import sys
 
-from .. import server, targets, viewer
+from .. import server, targets
 from . import common
 
 
@@ -17,6 +17,8 @@ def _add_name_flag(parser: argparse.ArgumentParser) -> None:
 
 def cmd_view(args: argparse.Namespace) -> int:
     """Serve the loopback live viewer until interrupted."""
+    from .. import viewer
+
     try:
         current, directory = common.require_running(args, auto_start=False)
         port = int(getattr(args, "port", 0))
@@ -81,6 +83,8 @@ def cmd_view(args: argparse.Namespace) -> int:
 
 def cmd_handoff(args: argparse.Namespace) -> int:
     """Block until a person presses Done in the handoff viewer, or timeout."""
+    from .. import viewer
+
     try:
         current, directory = common.require_running(args, auto_start=False)
         timeout = float(getattr(args, "timeout", viewer.DEFAULT_HANDOFF_TIMEOUT))
@@ -155,7 +159,7 @@ def register_viewer_parsers(sub: argparse._SubParsersAction[argparse.ArgumentPar
     handoff_p.add_argument(
         "--timeout",
         type=float,
-        default=viewer.DEFAULT_HANDOFF_TIMEOUT,
+        default=argparse.SUPPRESS,
         metavar="SECONDS",
         help="seconds to wait for Done (default: 300)",
     )

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import mcp_native, server, state
+from .. import server, state
 from . import common, mcp_config, supervisor
 
 
@@ -110,6 +110,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return mcp_config.install_mcp_client(str(install_client), server_argv, dry_run=dry_run)
 
     if backend in ("native", "slim"):
+        from .. import mcp_native
+
         ensured = False
 
         def _ensure() -> tuple[state.State, Path]:

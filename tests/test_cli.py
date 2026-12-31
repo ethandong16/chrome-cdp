@@ -82,6 +82,24 @@ def _make_state(home: Path, **overrides: Any) -> state.State:
     return state.State(**defaults)
 
 
+def test_build_parser_defers_viewer_and_native_mcp_imports() -> None:
+    # Other tests import both modules during collection, so start with a fresh interpreter.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from chrome_cdp import cli\n"
+            "cli.build_parser().parse_args(['snap'])\n"
+            "for name in ('chrome_cdp.viewer', 'chrome_cdp.mcp_native'):\n"
+            "    if name in sys.modules: print(name)",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    assert not result.stdout
+
+
 def test_settings_env_and_cli_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHROME_CDP_PORT", "9333")
     monkeypatch.setenv("CHROME_CDP_BIND", "0.0.0.0")
