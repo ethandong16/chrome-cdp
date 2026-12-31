@@ -4,13 +4,19 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.12.2] - 2027-01-01
+
 ### Changed
 - Snapshot capture reads the accessibility tree and pointer styles together. For a CSS selector, it requests the selected subtree when Chrome can return it in full. Filtered snapshots still preserve the full diff baseline.
+- Actions skip unnecessary snapshot cache reads. `snap --find` formats each node once.
 - Browser commands check for pending dialogs without waiting on an idle connection. Actions still wait for delayed dialogs and downloads.
 - The live viewer acknowledges each frame as it arrives and keeps the latest frame available to viewers.
 
 ### Fixed
-- A dialog that Chrome already dismissed can no longer interrupt the next click or key press.
+- A dismissed dialog no longer interrupts the next click or key press.
+- If a page navigates during snapshot capture, `chrome-cdp` discards the incomplete result to keep data from different pages out of the same snapshot.
+- With `--auto-restart`, the supervisor retries cleanup after a crash. A background supervisor also avoids a long wait for the instance lock during shutdown.
+- On Linux and macOS, `chrome-cdp` reaps exited Chrome child processes and rechecks whether a process is running when `ps` returns no status.
 
 ## [0.12.1] - 2026-12-28
 
