@@ -20,6 +20,8 @@ _ENDPOINT_CHECK_INTERVAL_S = 5.0
 _STABLE_UPTIME_RESET_S = 60.0
 _BACKOFF_INITIAL_S = 0.5
 _BACKOFF_MAX_S = 30.0
+_CRASH_CLEANUP_TIMEOUT_S = 1.0
+_DETACHED_SHUTDOWN_LOCK_TIMEOUT_S = 0.5
 
 
 def settings_to_supervisor_argv(settings: common.RunSettings) -> list[str]:
@@ -292,6 +294,7 @@ def supervise_loop(
             ):
                 # A console supervisor has no detached PID. `stop` removes its
                 # record under this lock, which distinguishes a stop from a crash.
+                cleanup_error: server.ServerError | None = None
                 with state.locked(directory) as acquired:
                     if not acquired:
                         _log("[supervisor] timed out waiting for the instance lock")
@@ -302,12 +305,28 @@ def supervise_loop(
                     if running and not server.owns_process(record.pid, record.user_data_dir):
                         _log(f"[supervisor] cannot verify Chrome PID {record.pid}, stopping")
                         return 1
-                    if sys.platform == "win32" and not running:
-                        server.wait_windows_tree(record.pid)
-                    else:
-                        server.stop(record.pid, profile=record.user_data_dir)
-                    common.wait_for_port_release(record)
+                    try:
+                        if sys.platform == "win32" and not running:
+                            server.wait_windows_tree(record.pid)
+                        elif not running:
+                            server.stop(
+                                record.pid,
+                                timeout=_CRASH_CLEANUP_TIMEOUT_S,
+                                profile=record.user_data_dir,
+                            )
+                        else:
+                            server.stop(record.pid, profile=record.user_data_dir)
+                        common.wait_for_port_release(record)
+                    except server.ServerError as exc:
+                        cleanup_error = exc
                 restart_count += 1
+                if cleanup_error is not None:
+                    _log(f"[supervisor] cleanup failed: {cleanup_error}")
+                    if not active_settings.auto_restart:
+                        return 1
+                    _sleep_interruptible(backoff_s, lambda: stopping)
+                    backoff_s = min(_BACKOFF_MAX_S, backoff_s * 2.0)
+                    continue
                 _log(
                     f"[supervisor] Chrome (pid {record.pid}) {restart_reason}; "
                     f"restarting in {backoff_s:.1f}s..."
@@ -322,7 +341,10 @@ def supervise_loop(
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
         if record is not None and state_path.exists():
-            with state.locked(directory) as acquired:
+            lock_timeout = (
+                _DETACHED_SHUTDOWN_LOCK_TIMEOUT_S if stopping and record_supervisor_pid else 30.0
+            )
+            with state.locked(directory, timeout=lock_timeout) as acquired:
                 if acquired and state.State.load(state_path) == record:
                     if server.alive(record.pid) and server.owns_process(
                         record.pid, record.user_data_dir

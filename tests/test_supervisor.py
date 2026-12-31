@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import signal
 import sys
 import time
 from collections.abc import Iterator
@@ -668,3 +669,138 @@ def test_launch_detached_supervisor_reuses_winning_supervisor_on_race(
     assert record.pid == 9200
     assert record.supervisor_pid == 6001
     assert info["Browser"] == "Chrome/Winner"
+
+
+def test_supervise_loop_uses_short_timeout_for_dead_browser_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    settings = _settings(auto_restart=True)
+    stop_calls: list[tuple[int, dict[str, Any]]] = []
+    launches = 0
+
+    def fake_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        nonlocal launches
+        launches += 1
+        record = _record(launches, log_path, pid=11000 + launches)
+        record.save(state_path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def stop_after_one(_seconds: float, _should_stop: Any) -> None:
+        raise _StopLoop
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(server, "stop", lambda pid, **kw: stop_calls.append((pid, kw)))
+    monkeypatch.setattr(server, "wait_port_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_one)
+
+    with pytest.raises(_StopLoop):
+        supervisor.supervise_loop(settings)
+
+    assert len(stop_calls) == 1
+    assert stop_calls[0][1]["timeout"] == supervisor._CRASH_CLEANUP_TIMEOUT_S
+
+
+def test_supervise_loop_retries_after_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    launches: list[state.State] = []
+    port_checks = 0
+
+    def fake_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        state_path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        record = _record(len(launches), log_path, pid=12000 + len(launches))
+        launches.append(record)
+        record.save(state_path)
+        return record, {"Browser": "Chrome/Test"}
+
+    def flaky_wait_port(_record: state.State) -> None:
+        nonlocal port_checks
+        port_checks += 1
+        if port_checks == 1:
+            raise server.ServerError("port 9222 is still in use after shutdown")
+
+    def stop_after_retry(_seconds: float, _should_stop: Any) -> None:
+        if len(launches) >= 2:
+            raise _StopLoop
+
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    monkeypatch.setattr(server, "alive", lambda _pid: False)
+    monkeypatch.setattr(server, "stop", lambda _pid, **_kw: None)
+    monkeypatch.setattr(server, "wait_windows_tree", lambda _pid: None)
+    monkeypatch.setattr(common, "wait_for_port_release", flaky_wait_port)
+    monkeypatch.setattr(supervisor, "_sleep_interruptible", stop_after_retry)
+
+    with pytest.raises(_StopLoop):
+        supervisor.supervise_loop(settings)
+
+    assert len(launches) == 2
+    assert "cleanup failed" in capsys.readouterr().err
+
+
+def test_supervise_loop_detached_shutdown_uses_short_lock_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHROME_CDP_HOME", str(tmp_path / "home"))
+    settings = _settings(auto_restart=True)
+    _directory, state_path, _log_path = common.state_paths(settings.name)
+    lock_timeouts: list[float | None] = []
+    handlers: dict[int, Any] = {}
+
+    def fake_signal(sig: int, handler: Any) -> Any:
+        prev = handlers.get(sig)
+        handlers[sig] = handler
+        return prev
+
+    def fake_launch(
+        _settings: common.RunSettings,
+        _directory: Path,
+        path: Path,
+        log_path: Path,
+        **_kwargs: Any,
+    ) -> tuple[state.State, dict[str, str]]:
+        record = _record(0, log_path, pid=13000)
+        record.save(path)
+        return record, {"Browser": "Chrome/Test"}
+
+    real_locked = state.locked
+
+    @contextlib.contextmanager
+    def spy_locked(directory: Path, timeout: float | None = 30.0, **kwargs: Any) -> Iterator[bool]:
+        lock_timeouts.append(timeout)
+        if timeout == supervisor._DETACHED_SHUTDOWN_LOCK_TIMEOUT_S:
+            yield False
+            return
+        with real_locked(directory, timeout=timeout, **kwargs) as acquired:
+            yield acquired
+
+    def alive_then_sigterm(_pid: int) -> bool:
+        handler = handlers.get(signal.SIGTERM)
+        if callable(handler):
+            handler(signal.SIGTERM, None)
+        return True
+
+    monkeypatch.setattr(signal, "signal", fake_signal)
+    monkeypatch.setattr(common, "launch_and_record", fake_launch)
+    monkeypatch.setattr(server, "alive", alive_then_sigterm)
+    monkeypatch.setattr(state, "locked", spy_locked)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    assert supervisor.supervise_loop(settings, record_supervisor_pid=True) == 0
+    assert lock_timeouts[-1] == supervisor._DETACHED_SHUTDOWN_LOCK_TIMEOUT_S
+    assert state_path.exists()
