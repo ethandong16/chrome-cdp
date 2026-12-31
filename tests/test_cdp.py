@@ -426,6 +426,48 @@ def test_poll_and_drain_events() -> None:
     assert client.drain_events() == []
 
 
+def test_ready_poll_stops_without_reading_an_idle_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, peer = _ws_socketpair()
+    with ws, peer:
+        root = cdp.CDPClient(ws)
+        client = cdp.CDPClient(ws, parent=root, default_session_id="s1")
+        recv_text = ws.recv_text
+        calls = 0
+
+        def read_once(*, timeout: float) -> str:
+            nonlocal calls
+            calls += 1
+            assert calls == 1
+            assert 0 < timeout <= 0.5
+            return recv_text(timeout=timeout)
+
+        monkeypatch.setattr(ws, "recv_text", read_once)
+        # A previous read can leave another message in memory with an idle socket.
+        event = {"method": "Page.javascriptDialogOpening", "sessionId": "s1"}
+        ws._buf.extend(_raw_frame(cdp.OP_TEXT, json.dumps(event).encode()))
+        assert client.poll_events(timeout=0.5, ready_only=True) == [event]
+        assert client.poll_events(timeout=0.5, ready_only=True) == []
+        assert calls == 1
+
+
+def test_ready_poll_dispatches_fragmented_and_other_session_events() -> None:
+    ws, peer = _ws_socketpair()
+    with ws, peer:
+        root = cdp.CDPClient(ws)
+        client = cdp.CDPClient(ws, parent=root, default_session_id="s1")
+        event = {"method": "Page.javascriptDialogOpening", "sessionId": "s1"}
+        other = {"method": "Page.loadEventFired", "sessionId": "s2"}
+        data = json.dumps(event).encode()
+        peer.sendall(
+            _raw_frame(cdp.OP_TEXT, json.dumps(other).encode())
+            + _raw_frame(cdp.OP_TEXT, data[:5], fin=False)
+            + _raw_frame(cdp.OP_PING, b"ping")
+            + _raw_frame(cdp.OP_CONT, data[5:])
+        )
+        assert client.poll_events(timeout=0.5, ready_only=True) == [event]
+        assert root.drain_events() == [other, event]
+
+
 def test_send_nowait_discard_response_and_invalid_json_raises_cdp_error() -> None:
     fake = _FakeWS([json.dumps({"id": 1, "result": {}})])
     client = cdp.CDPClient(cast(cdp.WebSocket, fake))

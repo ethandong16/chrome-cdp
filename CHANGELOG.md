@@ -4,6 +4,12 @@ Notable changes to `chrome-cdp`. This changelog follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+- Browser commands check for pending dialogs without waiting on an idle connection. Actions still wait for delayed dialogs and downloads.
+
+### Fixed
+- A dialog that Chrome already dismissed can no longer interrupt the next click or key press.
+
 ## [0.12.1] - 2026-12-28
 
 ### Fixed

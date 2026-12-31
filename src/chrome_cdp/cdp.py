@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import os
+import selectors
 import socket
 import ssl
 import struct
@@ -214,6 +215,21 @@ class WebSocket:
     @property
     def closed(self) -> bool:
         return self._closed
+
+    def has_pending_data(self) -> bool:
+        """Check for buffered bytes or a readable socket without consuming a frame."""
+        if self._closed:
+            raise CDPConnectionClosed("WebSocket is closed")
+        if self._buf:
+            return True
+        try:
+            if isinstance(self._sock, ssl.SSLSocket) and self._sock.pending():
+                return True
+            with selectors.DefaultSelector() as selector:
+                selector.register(self._sock, selectors.EVENT_READ)
+                return bool(selector.select(timeout=0))
+        except (OSError, ValueError) as exc:
+            raise CDPError(f"WebSocket readiness check failed: {exc}") from exc
 
     def _abort(self) -> None:
         """Mark the stream unusable and close the socket without a close frame."""
@@ -669,16 +685,21 @@ class CDPClient:
             self._responses.pop(msg_id, None)
             raise
 
-    def poll_events(self, timeout: float = 0.05) -> list[dict[str, Any]]:
-        """Read any currently arriving events up to ``timeout`` seconds."""
+    def poll_events(
+        self, timeout: float = 0.05, *, ready_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """Read events until the deadline, stopping at an idle socket if requested."""
         if self._parent is not None:
-            events = self._parent.poll_events(timeout=timeout)
+            events = self._parent.poll_events(timeout=timeout, ready_only=ready_only)
             return [ev for ev in events if ev.get("sessionId") in (None, self._default_session_id)]
         collected: list[dict[str, Any]] = []
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                break
+            # Once a message starts, allow time for any remaining fragments.
+            if ready_only and not self._ws.has_pending_data():
                 break
             try:
                 event = self._read_one(remaining)

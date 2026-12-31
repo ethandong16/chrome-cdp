@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -55,7 +56,9 @@ class _MockCDP:
             return res
         return res, None
 
-    def poll_events(self, timeout: float = 0.0) -> list[dict[str, Any]]:
+    def poll_events(
+        self, timeout: float = 0.0, *, ready_only: bool = False
+    ) -> list[dict[str, Any]]:
         return []
 
     def drain_events(self, method: str | None = None) -> list[dict[str, Any]]:
@@ -2819,6 +2822,69 @@ def test_unhandled_and_preexisting_dialogs_auto_dismiss_without_wedging_tab(
     _, snap_text = page.snap(vision_hints=False)
     assert dialog_replies == [{"accept": False}, {"accept": False}]
     assert "Trigger" in snap_text
+
+
+def test_click_only_waits_for_delayed_dialogs_after_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: Any = _MockCDP(lambda *_args: {})
+    page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+    polls: list[bool] = []
+
+    def poll_events(timeout: float, *, ready_only: bool = False) -> list[dict[str, Any]]:
+        polls.append(ready_only)
+        if not ready_only:
+            assert timeout == 0.12
+            page._on_dialog({"params": {"message": "Delayed"}})
+        return []
+
+    monkeypatch.setattr(client, "poll_events", poll_events)
+    result = page.click(xy=(5, 5), diff=False, wait_after=0.12)
+    assert polls == [True, False]
+    assert result.dialog == {"message": "Delayed", "_auto_dismissed": True}
+
+
+def test_dialog_precheck_consumes_only_the_handled_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local, peer = socket.socketpair()
+    with cdp.WebSocket(local) as ws, peer:
+        root = cdp.CDPClient(ws)
+        client = cdp.CDPClient(ws, parent=root, default_session_id="s1")
+        page = browser.BrowserPage(client, "T1", instance_dir=tmp_path)
+        method = "Page.javascriptDialogOpening"
+        opening = {"method": method, "sessionId": "s1", "params": {"message": "Again"}}
+        other = {**opening, "sessionId": "s2"}
+        calls: list[str] = []
+
+        def emit(message: dict[str, Any]) -> None:
+            peer.sendall(cdp.encode_frame(cdp.OP_TEXT, json.dumps(message).encode(), masked=False))
+
+        def reply(text: str, *, timeout: float) -> None:
+            command = json.loads(text)
+            calls.append(command["method"])
+            if command["method"] == "Page.handleJavaScriptDialog" and command["params"]["accept"]:
+                # The same prompt can reopen before the first reply arrives.
+                emit(opening)
+            emit({"id": command["id"], "result": {}})
+
+        monkeypatch.setattr(ws, "send_text", reply)
+        page.enable("Page")
+        emit(other)
+        emit(opening)
+        first = page._clear_preexisting_dialog(on_dialog="accept")
+        assert first is not None and first["_handled"] == "accepted"
+        second = page._clear_preexisting_dialog()
+        assert second is not None and second["_auto_dismissed"]
+        assert page._dispatch_key_chord("Enter") is None
+        assert calls == [
+            "Page.enable",
+            "Page.handleJavaScriptDialog",
+            "Page.handleJavaScriptDialog",
+            "Input.dispatchKeyEvent",
+            "Input.dispatchKeyEvent",
+        ]
+        assert root.drain_events() == [other]
 
 
 def test_click_saves_download_and_reports_path(tmp_path: Path) -> None:

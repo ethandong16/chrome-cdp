@@ -788,6 +788,16 @@ def test_full_headless_chrome_workflow(tmp_path: Path, local_site: str) -> None:
         r_after_alert = run_cli("snap", "--selector", "#scope-box")
         assert "Extras" in r_after_alert.stdout
 
+        # A delayed dialog still belongs to the click, including with --no-diff.
+        run_cli(
+            "eval",
+            "window.clickCount = 0; document.querySelector('#alertBtn').onclick = () => {"
+            "window.clickCount++; setTimeout(() => alert('delayed-alert'), 30); }; true",
+        )
+        delayed = run_cli("click", "--selector", "#alertBtn", "--no-diff")
+        assert "delayed-alert" in delayed.stdout
+        assert run_cli("eval", "window.clickCount").stdout.strip() == "1"
+
         # Main-document HTTP 404 notice and net --failed coverage.
         r_404 = run_cli("open", f"{local_site}/status-404")
         assert "! http-status 404:" in r_404.stdout

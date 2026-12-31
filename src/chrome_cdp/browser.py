@@ -1953,6 +1953,7 @@ class BrowserPage:
 
     def _dismiss_open_dialog(
         self,
+        dialog: dict[str, Any],
         *,
         accept: bool = False,
         prompt_text: str | None = None,
@@ -1965,7 +1966,16 @@ class BrowserPage:
         except cdp.CDPError as exc:
             _debug(f"handleJavaScriptDialog failed: {exc}")
             return False
-        self._last_dialog = None
+        # A second dialog can arrive before Chrome acknowledges the first one.
+        # Consume just the handled event so it cannot interrupt the next input.
+        with contextlib.suppress(cdp.CDPTimeoutError):
+            self.client.wait_for_event(
+                "Page.javascriptDialogOpening",
+                predicate=lambda event: event.get("params") is dialog,
+                timeout=0,
+            )
+        if self._last_dialog is dialog:
+            self._last_dialog = None
         return True
 
     def _clear_preexisting_dialog(
@@ -1976,7 +1986,8 @@ class BrowserPage:
     ) -> dict[str, Any] | None:
         try:
             self.enable("Page")
-            self.client.poll_events(timeout=0.05)
+            if self._last_dialog is None:
+                self.client.poll_events(timeout=0.05, ready_only=True)
         except cdp.CDPError as exc:
             _debug(f"dialog pre-check skipped: {exc}")
             return None
@@ -1994,13 +2005,13 @@ class BrowserPage:
         if dialog_event is None:
             return None
         if not on_dialog:
-            if self._dismiss_open_dialog(accept=False):
+            if self._dismiss_open_dialog(dialog_event, accept=False):
                 updated = dict(dialog_event)
                 updated["_auto_dismissed"] = True
                 return updated
             return dialog_event
         accept = on_dialog == "accept"
-        if not self._dismiss_open_dialog(accept=accept, prompt_text=dialog_prompt):
+        if not self._dismiss_open_dialog(dialog_event, accept=accept, prompt_text=dialog_prompt):
             return dialog_event
         updated = dict(dialog_event)
         updated["_handled"] = "accepted" if accept else "dismissed"
